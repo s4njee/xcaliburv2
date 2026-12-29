@@ -68,7 +68,7 @@ pub(crate) const NO_LETTER: &str = "usb:";
 mod windows {
     use super::{DriveError, Result};
     use std::time::Duration;
-    use xx_winapi::eject::{EjectTarget, Refused, eject_usb, hardware, holders};
+    use xx_winapi::eject::{EjectTarget, Refused, eject_usb};
 
     fn error(message: String) -> DriveError {
         DriveError {
@@ -136,14 +136,9 @@ mod windows {
             }
         }
         target.verify().map_err(|e| error(e.to_string()))?;
-        let folders: Vec<_> = (xx_winapi::volumes::drive_letters().into_iter())
-            .filter(|drive| drive.volume.is_some())
-            .filter(|drive| hardware(drive.letter).is_ok_and(|found| found.id == target.drive_id()))
-            .map(|drive| format!("{}:\\", drive.letter).into())
-            .collect();
         Err(DriveError {
             message: "It is in use".into(),
-            busy: Some(holders(&folders, Duration::from_secs(5))),
+            busy: Some(target.holders(Duration::from_secs(5))),
         })
     }
 }

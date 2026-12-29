@@ -6,10 +6,13 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::ERROR_UNRECOGNIZED_VOLUME;
+use windows_sys::Win32::Foundation::{
+    ERROR_NO_MORE_FILES, ERROR_UNRECOGNIZED_VOLUME, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
-    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, SetVolumeLabelW,
+    FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetDiskFreeSpaceExW, GetDriveTypeW,
+    GetLogicalDrives, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
+    SetVolumeLabelW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode,
@@ -261,6 +264,42 @@ pub(crate) fn volume_name(root: &[u16; 4]) -> io::Result<String> {
         .position(|&unit| unit == 0)
         .unwrap_or(name.len());
     Ok(String::from_utf16_lossy(&name[..end]))
+}
+
+/// Local volume GUID paths, including volumes with no drive letter.
+pub(crate) fn volume_names() -> io::Result<Vec<String>> {
+    struct Search(HANDLE);
+    impl Drop for Search {
+        fn drop(&mut self) {
+            // SAFETY: this owns the volume search handle.
+            unsafe { FindVolumeClose(self.0) };
+        }
+    }
+
+    let mut name = [0; 64];
+    // SAFETY: the buffer is writable and as long as specified.
+    let search = unsafe { FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32) };
+    if search == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let search = Search(search);
+    let mut names = Vec::new();
+    loop {
+        let end = name
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(name.len());
+        names.push(String::from_utf16_lossy(&name[..end]));
+        // SAFETY: the search is live and the same writable buffer is available.
+        if unsafe { FindNextVolumeW(search.0, name.as_mut_ptr(), name.len() as u32) } == 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                Ok(names)
+            } else {
+                Err(error)
+            };
+        }
+    }
 }
 
 #[cfg(test)]

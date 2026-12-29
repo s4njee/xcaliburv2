@@ -78,7 +78,8 @@ fn device_volumes(device: &str) -> Vec<Vec<u16>> {
     else {
         return Vec::new();
     };
-    let mut buffer = vec![0_u16; 32 * 1024];
+    // The driver stores the byte capacity in a UNICODE_STRING (USHORT).
+    let mut buffer = vec![0_u16; usize::from(u16::MAX) / size_of::<u16>()];
     let mut written = 0;
     // SAFETY: a synchronous query on a live handle. The only buffer is writable and
     // its byte capacity is supplied exactly.

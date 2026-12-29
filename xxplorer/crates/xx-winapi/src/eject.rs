@@ -22,7 +22,9 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_InstanceId;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE,
+    ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_DEVICE_NOT_CONNECTED, ERROR_FILE_NOT_FOUND,
+    ERROR_INVALID_FUNCTION, ERROR_NOT_READY, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND,
+    ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BusTypeFileBackedVirtual, BusTypeMmc, BusTypeSd, BusTypeUsb, FILE_FLAG_BACKUP_SEMANTICS,
@@ -525,6 +527,35 @@ impl EjectTarget {
             None => eject_medium(self),
         }
     }
+
+    /// Search the selected disk and any other disks Windows removes with this USB device.
+    pub fn holders(&self, limit: Duration) -> Vec<(u32, String)> {
+        let mut same_device = HashMap::from([(self.hardware.disk, true)]);
+        let mut folders: Vec<PathBuf> = self.name.iter().cloned().map(PathBuf::from).collect();
+        for name in crate::volumes::volume_names().unwrap_or_default() {
+            if self
+                .name
+                .as_ref()
+                .is_some_and(|selected| selected.eq_ignore_ascii_case(&name))
+            {
+                continue;
+            }
+            let Ok(number) = volume_number_by_name(&name) else {
+                continue;
+            };
+            let disk = (number.DeviceType, number.DeviceNumber);
+            if *same_device.entry(disk).or_insert_with(|| {
+                self.hardware.device.is_some()
+                    && usb_device(disk).is_some_and(|(_, id)| id == self.drive_id())
+            }) {
+                folders.push(name.into());
+            }
+        }
+        if self.name.is_none() {
+            folders.insert(0, format!("{}:\\", self.letter).into());
+        }
+        holders(&folders, limit)
+    }
 }
 
 /// Eject the volume currently assigned to this letter.
@@ -596,47 +627,78 @@ fn remove_device(device: u32) -> Result<(), Refused> {
     }
 }
 
+fn volume_device_path(name: &str) -> io::Result<&str> {
+    name.strip_suffix('\\')
+        .ok_or_else(|| io::Error::other("Windows didn't return a volume device path"))
+}
+
+fn volume_number_by_name(name: &str) -> io::Result<STORAGE_DEVICE_NUMBER> {
+    storage_number(&open_device(volume_device_path(name)?, 0)?)
+}
+
+fn open_medium_volume(name: &str) -> io::Result<File> {
+    let path = volume_device_path(name)?;
+    // A disc and a card with its lock on can't be written.
+    open_device(path, GENERIC_READ | GENERIC_WRITE).or_else(|_| open_device(path, GENERIC_READ))
+}
+
 /// Lock and unmount every volume on the disk, then eject it from its drive, or detach its image.
 fn eject_medium(target: &EjectTarget) -> Result<(), Refused> {
-    let letter = target.letter;
     let hardware = &target.hardware;
-    let selected = target
-        .name
-        .as_deref()
-        .and_then(|name| name.strip_suffix('\\'))
-        .ok_or_else(|| io::Error::other("Windows didn't return a volume device path"))?;
-    let mut volumes = Vec::new();
-    let letters = crate::volumes::letters();
-    let others = (0..26u8)
-        .filter(|bit| letters & (1 << bit) != 0)
-        .map(|bit| char::from(b'A' + bit))
-        .filter(|other| !other.eq_ignore_ascii_case(&letter));
-    for other in std::iter::once(letter).chain(others) {
-        if other != letter
-            && !volume(other, 0).is_ok_and(|v| disk_of(&v).ok() == Some(hardware.disk))
+    let selected = target.name.as_deref().ok_or_else(replaced)?;
+    let primary = open_medium_volume(selected)?;
+    let number = storage_number(&primary)?;
+    if (number.DeviceType, number.DeviceNumber) != hardware.disk {
+        return Err(replaced().into());
+    }
+    let mut partitions = BTreeSet::from([number.PartitionNumber]);
+    let mut volumes = vec![primary];
+    for name in crate::volumes::volume_names()? {
+        if selected.eq_ignore_ascii_case(&name) {
+            continue;
+        }
+        let number = match volume_number_by_name(&name) {
+            Ok(number) => number,
+            // The volume can have disappeared, be an empty reader, or belong to a provider
+            // without a storage device number. Other errors leave its disk unverified.
+            Err(error)
+                if error.raw_os_error().is_some_and(|code| {
+                    matches!(
+                        code as u32,
+                        ERROR_DEVICE_NOT_CONNECTED
+                            | ERROR_FILE_NOT_FOUND
+                            | ERROR_INVALID_FUNCTION
+                            | ERROR_NOT_READY
+                            | ERROR_NOT_SUPPORTED
+                            | ERROR_PATH_NOT_FOUND
+                    )
+                }) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if (number.DeviceType, number.DeviceNumber) != hardware.disk
+            || !partitions.insert(number.PartitionNumber)
         {
             continue;
         }
-        // A disc and a card with its lock on can't be written.
-        // Open the selected volume by GUID so remapping its letter cannot change the target.
-        let open = |access| {
-            if other == letter {
-                open_device(selected, access)
-            } else {
-                volume(other, access)
-            }
-        };
-        let volume = open(GENERIC_READ | GENERIC_WRITE).or_else(|_| open(GENERIC_READ))?;
-        if disk_of(&volume)? != hardware.disk {
+        let volume = open_medium_volume(&name)?;
+        let actual = storage_number(&volume)?;
+        if (actual.DeviceType, actual.DeviceNumber) != hardware.disk
+            || actual.PartitionNumber != number.PartitionNumber
+        {
             return Err(replaced().into());
         }
-        match ask::<(), ()>(&volume, FSCTL_LOCK_VOLUME, None) {
+        volumes.push(volume);
+    }
+    for volume in &volumes {
+        match ask::<(), ()>(volume, FSCTL_LOCK_VOLUME, None) {
             Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
                 return Err(Refused::Busy);
             }
             locked => locked?,
         }
-        volumes.push(volume);
     }
     // Nobody has a file open on any of them, and nobody can open one until they are closed.
     for volume in &volumes {
@@ -873,6 +935,14 @@ mod tests {
         assert_eq!(hardware.device, None, "{hardware:?}");
         assert!(!disk_nodes().is_empty());
         assert!(volume('1', 0).is_err());
+        let name = volume_name_for_letter(system.chars().next().unwrap()).unwrap();
+        let found = crate::volumes::volume_names()
+            .unwrap()
+            .into_iter()
+            .find(|found| found.eq_ignore_ascii_case(&name))
+            .unwrap();
+        let number = volume_number_by_name(&found).unwrap();
+        assert_eq!((number.DeviceType, number.DeviceNumber), hardware.disk);
     }
 
     #[test]
@@ -880,7 +950,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let inside = dir.path().join("folder");
         std::fs::create_dir(&inside).unwrap();
-        let here = [dir.path().to_path_buf()];
+        let root = crate::volumes::root_of(dir.path()).unwrap();
+        let name = crate::drive_health::mount_volume(&root).unwrap();
+        let relative = dir.path().canonicalize().unwrap();
+        // The process uses the ordinary path, as it would through a folder mount.
+        let here = [PathBuf::from(name).join(relative.strip_prefix(&root).unwrap())];
         let limit = Duration::from_secs(20);
         assert_eq!(holders(&here, limit), []);
         // It works in the folder until its input ends.

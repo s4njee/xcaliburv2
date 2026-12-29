@@ -317,17 +317,28 @@ jobs:
           exit ($failed -bor $LASTEXITCODE)
       - name: Eject
         id: eject
-        # Two volumes on one disk image, which the test ejects.
+        # Three volumes on one disk image, one mounted only at a folder.
         if: success() || failure()
         shell: pwsh
         run: |
           $image = Join-Path $env:RUNNER_TEMP 'eject.vhdx'
-          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+          $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'eject-mounted')
+          $mount = $folder.FullName + '\'
+          @(('create vdisk file="{0}" maximum=400' -f $image), 'attach vdisk',
             'create partition primary size=100', 'format fs=ntfs label=XXONE quick', 'assign letter=U',
-            'create partition primary', 'format fs=exfat label=XXTWO quick',
-            'assign letter=V') | diskpart | Out-Host
+            'create partition primary size=100', 'format fs=exfat label=XXTWO quick', 'assign letter=V',
+            'create partition primary', 'format fs=ntfs label=XXTHREE quick',
+            ('assign mount="{0}"' -f $folder.FullName)) | diskpart | Out-Host
           if ($LASTEXITCODE) { exit 1 }
+          $disk = Get-DiskImage -ImagePath $image | Get-Disk
+          $partition = Get-Partition -DiskNumber $disk.Number |
+            Where-Object { $_.AccessPaths -contains $mount }
+          if (!$partition -or $partition.DriveLetter -match '^[A-Z]$' -or
+              (Get-Volume -Partition $partition).FileSystemLabel -cne 'XXTHREE') {
+            throw 'The disposable folder-only eject volume was not created'
+          }
           $env:XXPLORER_TEST_EJECT = 'U:\;V:\'
+          $env:XXPLORER_TEST_EJECT_MOUNT = $mount
           $env:XXPLORER_TEST_EJECT_IMAGE = $image
           cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture volumes
           $failed = $LASTEXITCODE

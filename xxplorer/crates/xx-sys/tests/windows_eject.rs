@@ -1,5 +1,6 @@
-//! Ejecting a disk image: `XXPLORER_TEST_EJECT` names two drives on one, `U:\;V:\`, with nothing
-//! on them. They are gone afterwards. A real USB drive takes another way out, which needs one.
+//! Ejecting a disk image: `XXPLORER_TEST_EJECT` names two drives on one, `U:\;V:\`, and
+//! `XXPLORER_TEST_EJECT_MOUNT` names a third volume mounted only in a folder. A real USB drive
+//! uses a different removal path.
 #![cfg(windows)]
 
 use std::ffi::OsStr;
@@ -95,6 +96,9 @@ fn a_device_goes_while_its_folder_is_watched() {
 fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
     let drives = std::env::var("XXPLORER_TEST_EJECT").expect("XXPLORER_TEST_EJECT names them");
     let (first, second) = drives.split_once(';').unwrap();
+    let mounted = std::env::var_os("XXPLORER_TEST_EJECT_MOUNT")
+        .expect("XXPLORER_TEST_EJECT_MOUNT names the folder-only mount");
+    let mounted = Path::new(&mounted);
     let (one, two) = (soon(|| volume(first)), soon(|| volume(second)));
     assert!(
         one.can_eject && one.image && two.can_eject,
@@ -167,8 +171,32 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
     let busy = refused.unwrap_err().busy.expect("it is in use");
     assert!(busy.iter().any(|(id, _)| *id == child.id()), "{busy:?}");
 
+    // A folder-only sibling also has to be locked, and its holder named.
+    let held = mounted.join("held");
+    let mut child = Command::new("cmd.exe")
+        .args(["/d", "/q", "/k"])
+        .stdin(Stdio::piped())
+        .stdout(std::fs::File::create(&held).unwrap())
+        .spawn()
+        .unwrap();
+    let refused = xx_sys::drives::eject_volume(&one);
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    let busy = refused
+        .unwrap_err()
+        .busy
+        .expect("the folder-only volume is in use");
+    assert!(
+        busy.iter()
+            .any(|(id, name)| *id == child.id() && name.eq_ignore_ascii_case("cmd.exe")),
+        "{busy:?}"
+    );
+    assert!(volume(first).is_some() && volume(second).is_some());
+    std::fs::write(&held, "still attached").unwrap();
+
     xx_sys::drives::eject_volume(&one).unwrap();
     assert!(volume(first).is_none() && volume(second).is_none());
+    assert!(!held.exists(), "the folder-only volume stayed mounted");
     watched.hears(first, |what| *what == Heard::Ended);
     drop(watched);
 
