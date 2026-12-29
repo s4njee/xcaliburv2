@@ -714,6 +714,30 @@ the Mac busy (load average about 50 on 10 cores), so there is room on a quiet on
 | Idle, window showing | < 2 % of a core, < 130 wakeups/s | 0.9 %, 122/s |
 | Idle, window hidden | < 0.3 % of a core, < 5 wakeups/s | 0.01 %, 1/s |
 
+On Windows (WIN-CI05), `windows_budgets.rs` measures the window and `windows_speed.rs` the copies,
+both in a release build. Measured on GitHub's `windows-2025` machine on 2026-12-29, the best of four
+or five. Opening is measured from the start of a second `xxplorer.exe` that hands the folder over,
+which has 80 ms more for that:
+
+| Metric | Budget | Measured |
+|---|---|---|
+| Launch to a folder of 200 items, files already cached | < 400 ms | 175 ms |
+| Open 1,000 items | < 130 ms | 40 ms |
+| Open 100,000 items, first ones / all | < 180 ms / < 880 ms | 42 ms / 439 ms |
+| Memory with 200 items / added by 100,000 | < 150 MB / < 120 MB | 58 MB / 59 MB |
+| Idle, window showing | < 2 % of a core | 0.4 to 1.4 % |
+
+| Copy or move | xxplorer | robocopy |
+|---|---|---|
+| 256 MB in one file | 1.6 to 1.7 s | 0.1 s |
+| A folder with 2,000 files of 8 kB | 7.6 to 9.7 s (12.9 to 13.7 s before) | 1.0 to 1.4 s |
+| 300 files of 8 kB, each selected | 5.6 to 7.3 s (10.2 s before) | 0.1 to 0.2 s |
+| 1,000 files into the Recycle Bin / back | 6.5 to 10.1 s / 25 to 38 s | |
+
+robocopy is done once Windows has the files in memory. xxplorer waits until they are on the disk
+(WIN-O04), and one small write takes that machine's disk about 4 ms. An SSD in a PC is much quicker
+at that, but nobody has measured one yet.
+
 Benchmarks live in `xtask bench` (directory fixtures generated on tmpfs) and run on every PR;
 regressions >10% fail CI.
 
@@ -1518,3 +1542,4 @@ user's file associations. Its implementation and verification are tracked under
 | 2026-12-28 | **On Windows, a file that is changed in place is replaced by its new version in one step** (WIN-T04). Rotate and new song tags write the whole new file into a hidden folder beside it, give it the old one's access rules, attributes, streams and creation date, and then rename it over the old one, while no other program can write to that. NTFS and ReFS do this atomically; FAT, exFAT and some shares only know the plain replacing rename. Undo keeps just the bytes that changed. The file has a new ID afterwards, so the edit records both, and older steps of Undo still find their file. A file with several names is refused, because the others would keep the old version, and so is WebDAV, where we can't tell whether a file changed. A file that NTFS had compressed is no longer compressed. The emptied hidden folder is known by its ID and creation date, not by its other dates, because a Samba server shows those late. |
 | 2026-12-29 | **On shares and sticks on Windows, a folder is known by its ID, creation date and attributes, not by its other dates** (WIN-N04). Windows answers questions about a folder on a share from memory for a while, so a job could find another date than when it was planned, and stop with "Source changed since planning", again on every retry. What matters is what is in the folder. A move compares that item by item before it removes the original, and an archive reads the list of names twice. Files are still compared by all their dates. Undo stays strict: a folder whose date changed after a copy isn't removed. |
 | 2026-12-29 | **On Windows, shortcuts take the place of the Mac's aliases** (V4, WIN-O09). A file called `.lnk` is one; a listing doesn't look inside, because that would take too long in a folder full of them. xxplorer opens a shortcut to a folder itself. All others go to Windows, which knows their arguments and working folder and looks for a target that was moved. "Change target…" changes the shortcut file in place and keeps its other settings. A symbolic link or a junction is replaced by a new one. The Recycle Bin takes no links, so the Undo journal keeps where the old one led, on disk before it goes. A junction stays a junction, which needs no administrator, and can only lead to a folder on a drive. |
+| 2026-12-29 | **On Windows, the files of a copied folder are made sure of together** (WIN-CI05, WIN-O04). Flushing each file on its own wrote its data and NTFS's notes about it each time, and flushing several at once was no quicker. Now each file's data goes to the drive, and one full flush of a small extra file at the end takes the notes about all of them along. git does the same on Windows (`core.fsyncMethod=batch`). Nothing gets its name, and no original is removed, before that flush. The power cut tests cover it with 400 small files, for copies and moves. ReFS, sticks and shares keep a flush for each file. A job also no longer waits for two of its notes per item, which a retry can work out again if they are lost. |
