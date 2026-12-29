@@ -1,4 +1,4 @@
-//! Tags (M7, plan §6.9): add and remove `user.xdg.tags` on files, the store behind the
+//! Tags (M7, plan §6.9): add and remove tags on files, the store behind the
 //! sidebar's Tags section, and each tag's colour. On a Mac the tags and colours are Finder's
 //! (MAC-S1).
 
@@ -201,7 +201,7 @@ pub fn learn(paths: &[PathBuf], name: &str, cx: &mut App) {
 /// couldn't be changed, with why.
 pub fn apply(paths: &[PathBuf], tag: &str, on: bool, cx: &mut App) -> Vec<(PathBuf, String)> {
     let mut tag = tag.trim().to_owned();
-    if cfg!(target_os = "linux") {
+    if !cfg!(target_os = "macos") {
         tag.retain(|c| c != ',');
     }
     if tag.is_empty() {
@@ -260,6 +260,9 @@ pub fn forget(name: &str, cx: &mut App) {
 }
 
 fn plain(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        return "this disk can't keep tags".into();
+    }
     match error.raw_os_error() {
         // EOPNOTSUPP on Linux; ENOTSUP on macOS.
         Some(95 | 45) => "this filesystem keeps no tags".into(),

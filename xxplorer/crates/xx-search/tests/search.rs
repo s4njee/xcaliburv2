@@ -164,9 +164,8 @@ fn content_is_case_insensitive_text_only() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn tags_come_from_the_xattr() {
+fn tags_come_from_the_files() {
     let dir = tree();
     let file = dir.path().join("docs/notes.md");
     if xx_core::tags::write(&file, &["Invoice".into(), "2026".into()]).is_err() {

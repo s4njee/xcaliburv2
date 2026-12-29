@@ -1,4 +1,4 @@
-//! The comment and rating in Properties on Linux, kept where Dolphin keeps them. A Mac has
+//! The comment and rating in Properties on Linux and Windows (`xx_core::notes`). A Mac has
 //! Finder's comment instead (`get_info`); tests build this there too.
 
 use xx_core::notes;

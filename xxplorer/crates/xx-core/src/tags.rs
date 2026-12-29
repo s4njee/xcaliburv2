@@ -1,7 +1,8 @@
 //! File tags (plan §6.9): the `user.xdg.tags` extended attribute, a comma-separated list, exactly
 //! as Dolphin and Baloo store it, so tags round-trip between the apps. On a Mac tags are Finder's
 //! ([`finder`], MAC-S1), and the attribute is only read to bring older tags over.
-//! Windows keeps only the index so far; where the tags themselves go is WIN-DEC4.
+//! On Windows it is a named stream of the file, `xdg.tags`, with the same text (WIN-DEC4). A Linux
+//! that mounts the drive with NTFS-3G shows such a stream as `user.xdg.tags`.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -20,6 +21,8 @@ pub mod finder;
 
 #[cfg(unix)]
 pub const XATTR: &str = "user.xdg.tags";
+#[cfg(windows)]
+const STREAM: &str = "xdg.tags";
 
 /// A tag on a file. Only Finder keeps a colour with it, 1 to 7; 0 is none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,15 +63,15 @@ pub fn of(path: &Path) -> Vec<Tag> {
     return finder::read(path);
     #[cfg(target_os = "linux")]
     return read_xdg(path).iter().map(|name| Tag::new(name)).collect();
-    // Where Windows would keep them isn't decided (WIN-DEC4).
     #[cfg(windows)]
     {
-        let _ = path;
-        Vec::new()
+        let text = xx_winapi::side_streams::read(path, STREAM);
+        let names = parse(&text.ok().flatten().unwrap_or_default());
+        names.iter().map(|name| Tag::new(name)).collect()
     }
 }
 
-/// Replace a file's tags; no tags removes the attribute.
+/// Replace a file's tags; no tags removes what kept them.
 pub fn set(path: &Path, tags: &[Tag]) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     return finder::write(path, tags);
@@ -79,11 +82,8 @@ pub fn set(path: &Path, tags: &[Tag]) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        let _ = (path, tags);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "tags aren't available on Windows yet",
-        ))
+        let names: Vec<String> = tags.iter().map(|tag| tag.name.clone()).collect();
+        xx_winapi::side_streams::write(path, STREAM, format(&names).as_bytes())
     }
 }
 
@@ -385,6 +385,26 @@ fn render_store(tags: &[KnownTag]) -> String {
     }
     doc.insert("tag", Item::ArrayOfTables(tables));
     doc.to_string()
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_keeps_its_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(read(&file).is_empty());
+        write(&file, &["Rechnung für Tee".into(), "a,b".into()]).unwrap();
+        assert_eq!(read(&file), ["Rechnung für Tee", "ab"]);
+        let moved = dir.path().join("g");
+        std::fs::rename(&file, &moved).unwrap();
+        assert_eq!(read(&moved).len(), 2);
+        write(&moved, &[]).unwrap();
+        assert!(read(&moved).is_empty());
+    }
 }
 
 #[cfg(all(test, unix))]

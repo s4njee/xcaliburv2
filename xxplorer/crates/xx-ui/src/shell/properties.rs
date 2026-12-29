@@ -35,7 +35,7 @@ mod details;
 #[cfg(target_os = "macos")]
 mod get_info;
 mod look;
-#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg(any(not(target_os = "macos"), test))]
 mod notes;
 #[cfg(windows)]
 mod windows;
@@ -172,7 +172,7 @@ pub(crate) struct PropertiesView {
     /// What only a Mac has, once read.
     #[cfg(target_os = "macos")]
     get_info: Option<get_info::GetInfo>,
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     notes: Entity<notes::NotesPanel>,
     /// Once read.
     #[cfg(target_os = "linux")]
@@ -252,7 +252,7 @@ impl PropertiesView {
             .map(|field| cx.observe(field, |_, _, cx| cx.notify()))
             .collect();
         subscribers.push(cx.observe(&recursive, |_, _, cx| cx.notify()));
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let notes = cx.new(|cx| notes::NotesPanel::new(paths.clone(), cx));
         let mut view = Self {
             path,
@@ -285,7 +285,7 @@ impl PropertiesView {
             preferred: None,
             #[cfg(target_os = "macos")]
             get_info: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             notes,
             #[cfg(target_os = "linux")]
             access: None,
