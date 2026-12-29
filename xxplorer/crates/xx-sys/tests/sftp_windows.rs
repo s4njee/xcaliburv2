@@ -295,8 +295,9 @@ fn dates_modes_links_and_large_folders() {
     assert_eq!(names(&at.join("two")), ["file"]);
     assert!(fs::symlink_metadata(at.join("three")).is_ok());
     assert!(fs::metadata(at.join("three")).is_err());
-    // Outside the folder that was opened: the server decides, as with `sftp`.
-    println!("out: {:?}", fs::read(at.join("out")));
+    // Nothing leads out of the folder that was opened.
+    let out = fs::read(at.join("out")).unwrap_err();
+    assert_eq!(out.kind(), ErrorKind::PermissionDenied);
     // The link goes, and not what it points at.
     fs::remove_file(at.join("one")).unwrap();
     fs::remove_dir(at.join("two")).unwrap();

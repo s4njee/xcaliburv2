@@ -22,6 +22,9 @@ xxplorer --download https://example.org/a.iso --to ~/Downloads &
 
 Never put a password into an address: others can read it in the process list. `xxplorer` asks the person.
 
+On Windows, `sftp://` needs WinFsp 2.2 or later, which the person installs: WinFsp - Windows File System Proxy, Copyright
+(C) Bill Zissimopoulos, <https://github.com/winfsp/winfsp>.
+
 To download a file yourself, use `xs URL DIR/`. It tells you whether it worked.
 
 ## xxdu: what fills a disk
