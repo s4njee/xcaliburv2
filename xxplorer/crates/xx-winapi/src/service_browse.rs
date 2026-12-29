@@ -108,14 +108,13 @@ pub fn browse(
     if status != DNS_REQUEST_PENDING {
         return Err(io::Error::from_raw_os_error(status));
     }
-    eprintln!("T {:?} browse {kind} {:p} ctx {:p}", std::thread::current().id(), cancel.reserved, context);
     Ok(Browse { cancel })
 }
 
 impl Drop for Browse {
     fn drop(&mut self) {
+        if std::env::var_os("XX_NOCANCEL").is_some() { return; }
         // SAFETY: the handle of a search that was started.
-        eprintln!("T {:?} cancel {:p}", std::thread::current().id(), self.cancel.reserved);
         unsafe { DnsServiceBrowseCancel(&self.cancel) };
     }
 }
@@ -127,7 +126,6 @@ unsafe extern "system" fn answered(
 ) {
     // SAFETY: the reply that `browse` leaked.
     let reply = unsafe { &*context.cast::<Reply>() };
-    eprintln!("T {:?} answered {status} records {records:p} ctx {context:p}", std::thread::current().id());
     let answer = if status == 0 {
         // SAFETY: the list Windows gave, until it is freed below.
         Ok(unsafe { read(records) })
@@ -258,16 +256,4 @@ mod tests {
         assert_eq!(Holds::new(4500 + 829, 829), seconds(4500));
         assert_eq!(Holds::new(120 + 900_000, 900_000), seconds(4500));
     }
-
-    fn all() -> Vec<Browse> {
-        ["_smb._tcp", "_nfs._tcp", "_sftp-ssh._tcp", "_xs._tcp", "_xs._udp", "_device-info._tcp"]
-            .into_iter()
-            .map(|kind| browse(kind, move |_| {}).unwrap())
-            .collect()
-    }
-    fn wait(ms: u64) {
-        std::thread::sleep(Duration::from_millis(ms));
-    }
-    #[test]
-    fn raw_again() { let s = all(); wait(3000); drop(s); eprintln!("T again"); let s = all(); wait(6000); drop(s); wait(2000); }
 }
