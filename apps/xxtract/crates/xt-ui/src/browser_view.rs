@@ -404,6 +404,12 @@ impl Browser {
                             .child(widgets::empty_state(locked.message.title, p))
                             .child(
                                 div()
+                                    .id("archive-password-status")
+                                    .role(Role::Alert)
+                                    .aria_label(format!(
+                                        "{}. {}",
+                                        locked.message.title, locked.message.body
+                                    ))
                                     .text_center()
                                     .text_color(p.text_secondary)
                                     .child(locked.message.body.clone()),

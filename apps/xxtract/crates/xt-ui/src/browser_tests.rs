@@ -118,22 +118,34 @@ fn add_dialog_publishes_encrypted_zip_and_7z_without_recording_the_password(
                 io::Write as _,
                 process::{Command, Stdio},
             };
-            let mut command = Command::new(seven_zip)
-                .args(["t", "-sccUTF-8"])
-                .arg(&archive)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            {
-                let mut stdin = command.stdin.take().unwrap();
-                stdin.write_all(password.expose()).unwrap();
-                stdin.write_all(b"\n").unwrap();
+            let extracted = scratch.path().join(format!("reference-{suffix}"));
+            for operation in ["t", "x"] {
+                let mut command = Command::new(&seven_zip);
+                command
+                    .args([operation, "-sccUTF-8"])
+                    .arg(&archive)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                if operation == "x" {
+                    let mut destination = std::ffi::OsString::from("-o");
+                    destination.push(&extracted);
+                    command.arg(destination);
+                }
+                let mut child = command.spawn().unwrap();
+                {
+                    let mut stdin = child.stdin.take().unwrap();
+                    stdin.write_all(password.expose()).unwrap();
+                    stdin.write_all(b"\n").unwrap();
+                }
+                assert!(
+                    child.wait().unwrap().success(),
+                    "7-Zip failed operation {operation} for the encrypted {suffix} fixture"
+                );
             }
-            assert!(
-                command.wait().unwrap().success(),
-                "7-Zip could not test the encrypted {suffix} fixture"
+            assert_eq!(
+                fs::read(extracted.join("notes.txt")).unwrap(),
+                b"encrypted share"
             );
         }
         wait_for_job_state(&view, cx, |_| {
