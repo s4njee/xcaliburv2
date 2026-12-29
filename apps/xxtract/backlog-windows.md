@@ -100,6 +100,8 @@ groups, with generic labels when the selection spans folders or includes the out
   a damaged 7z and a password-protected ZIP together. Show a result for each, with
   the failing member when known. Keep errors visible and offer Copy details.
   The unpacked Windows candidate passed the [mixed Test batch](docs/m4-verification.md#xwin-04-and-xwin-06-testing-encrypted-archives), including a password retry after the damaged member.
+  [Single-file compressed streams](docs/m4-verification.md#xwin-04-and-xwin-05-windows-format-verification)
+  are tested through the full decoder without writing a destination file.
 
 ## P0 — Trust the result
 
@@ -113,7 +115,10 @@ groups, with generic labels when the selection spans folders or includes the out
   compared relative names, timestamps and bytes with 7-Zip 26.06 on NTFS.
   The [0.0.3.18 replay](docs/m4-verification.md#windows-00318-candidate)
   also covered a ZIP64 member and a trailing local header beyond 4 GiB.
-  The clean-machine run without 7-Zip remains open.
+  The [format matrix replay](docs/m4-verification.md#xwin-04-and-xwin-05-windows-format-verification)
+  covers the ZIP methods, solid and non-solid 7z, RAR4/RAR5, compressed TAR,
+  bare streams and failure classification. The clean-machine run without
+  7-Zip remains open.
 
 | Fixture | Required result |
 | --- | --- |

@@ -1517,3 +1517,59 @@ from a second account need separate checks.
   Clippy and tests still reached Unix-only code outside xxtract.
   The signed install, Narrator walkthrough, and KWin artboard comparison
   remain open.
+
+### XWIN-04 and XWIN-05 Windows format verification
+
+- The unpacked `0.0.3.19` candidate created Stored ZIP through the Add
+  dialog and Deflate ZIP and solid LZMA2 7z through the Quick commands.
+  The ZIP method and the 7z block layout matched 7-Zip 26.06's listings.
+  xxtract browsed the output archives. 7-Zip tested and extracted
+  matching Unicode paths, file bytes, an empty directory, and UTC file
+  modification times.
+- The same package repeated the 515-file exchange with Stored ZIP,
+  Deflate ZIP and solid 7z made by 7-Zip. Browse, Test and Extract also
+  passed for a non-solid LZMA2 7z from 7-Zip, the legacy compressed
+  binary RAR4 fixture, and the RAR5 fixture. RAR payloads matched 7-Zip.
+  The RAR4 sample's local member time matched the reference listing.
+- The unpacked Shell handler recognized PAX TAR inside gzip, xz and
+  Zstandard streams. The browser showed the archive tree, Test passed
+  and extraction preserved names, file hashes, the empty directory and
+  UTC modification times. Bare gzip, bzip2, xz and Zstandard opened
+  with **Decompress** and restored one file beside the original stream.
+- The package opened and tested a ZIP renamed to `.payload`. Test
+  identified a missing central-directory end record as truncation and
+  identified WavPack as an unsupported ZIP method, naming the member.
+  A split 7z with a missing volume named `split.7z.002`. These checks
+  left the original archives intact.
+- The `0.0.3.19` package offered **Test archive** on a bare gzip but
+  reported that the stream contained no TAR. The xc engine now reads a
+  recognized bare stream through the codec to completion and reports
+  one tested file. It retains TAR structural validation for compressed
+  archives with either a compound or a bare suffix.
+- The Windows 11 x64 build 26300 and NTFS replay used `0.0.3.20`.
+  Scoped formatting, strict app Clippy, focused engine Clippy, 142 app
+  tests, 40 engine tests and both package checks passed.
+  [Source commit 725af542](https://github.com/s4njee/xcaliburv2/commit/725af542b0e4212ebf4b03e6b53e69a8798f3210)
+- The unpacked `0.0.3.20` Shell handler browsed and tested each bare
+  gzip, bzip2, xz and Zstandard fixture. Test reported one checked
+  file and wrote no output. Extract Here then produced the original
+  bytes. Test detected a bad gzip checksum and a corrupt TAR header
+  in a compressed TAR named `.gz`. It rejected bare data named
+  `.tar.gz`. No failed test changed its input or wrote a file.
+- The package repeated Stored ZIP, Deflate ZIP and solid 7z creation and
+  the compressed TAR, non-solid 7z and RAR read cases. Renamed, truncated
+  and unsupported ZIP checks passed again, and the incomplete split 7z
+  named `split.7z.002`. The browser showed the large file and trailing
+  Unicode member in both ZIP64 archives from `0.0.3.18`. Both archives
+  passed Test and kept their original hashes.
+- The unsigned MSIX SHA-256 is
+  `12ee1644b33bf40002d6cda6804fdf6f503f3ce2e2735d3124d5cbc4471f8240`.
+  The portable ZIP SHA-256 is
+  `f828b7081bcc7b1f60ea779e3bd92da5422ab9defb231a0aed15673d03fc74fd`.
+  The clean-machine replay without 7-Zip and the signed installation
+  remain open.
+- Workspace formatting reported differences in `tools/xdis`. Workspace
+  Clippy and tests hit `xct`'s missing POSIX `regex.h` and existing
+  Unix-only APIs. The engine's all-targets Clippy check also encountered
+  Unix-only test targets. The affected engine library and its integrity
+  test passed strict Clippy separately.
