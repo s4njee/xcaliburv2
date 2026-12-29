@@ -704,7 +704,7 @@ impl Shell {
                 .iter()
                 .find(|(p, _)| *p == e.path)
                 .map_or("folder", |(_, n)| *n)
-        } else if e.is_alias {
+        } else if e.is_alias && cfg!(not(windows)) {
             kind_icons::for_kind(e.kind)
         } else if let (Some(mime), Some(desktop)) = (e.mime.as_deref(), desktop) {
             kind_icons::pick(&desktop.mime.icon_names(mime))
@@ -993,7 +993,11 @@ fn decorate(
         emblems.push(("lock", "Can't be opened", p.text));
     }
     if e.is_alias {
-        emblems.push(("link", "Alias", p.text));
+        emblems.push((
+            "link",
+            crate::words::on_windows("Shortcut", "Alias"),
+            p.text,
+        ));
     } else if e.is_symlink {
         emblems.push(("link", "Link", p.text));
     } else if e.mount_point {
