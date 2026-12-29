@@ -23,202 +23,27 @@ use nessie_nfsserve::nfs::{
 };
 use nessie_nfsserve::vfs::{DirEntry, NFSFileSystem, ReadDirResult, VFSCapabilities};
 
+use super::far::{
+    Attr, Change, Fault, Ids, Kind, ROOT, Remote, child, local_link, parent, plain_name, within,
+};
+
 /// How long a listing answers for its children, and attributes for their file.
 const FRESH: Duration = Duration::from_secs(1);
-const ROOT: fileid3 = 1;
 /// The file system id the Mac sees ("xx").
 const FSID: u64 = 0x7878;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    File,
-    Dir,
-    Link,
-}
-
-/// What the far side says about one item (seconds since the epoch, as SFTP has them).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Attr {
-    pub kind: Kind,
-    pub size: u64,
-    pub mode: u32,
-    pub uid: u32,
-    pub gid: u32,
-    pub atime: u32,
-    pub mtime: u32,
-}
-
-/// An attribute change; `None` leaves that attribute as it is.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Change {
-    pub size: Option<u64>,
-    pub mode: Option<u32>,
-    /// Owner and group, both given (SFTP sets them together).
-    pub owner: Option<(u32, u32)>,
-    /// Access and modification times, both given.
-    pub times: Option<(u32, u32)>,
-}
-
-impl Change {
-    fn is_empty(&self) -> bool {
-        *self == Change::default()
-    }
-}
-
-/// The far side, path by path. Paths are absolute remote paths, as bytes. A read-only remote
-/// leaves the changing calls at their default, which refuses.
-#[async_trait]
-pub(crate) trait Remote: Send + Sync + 'static {
-    fn read_only(&self) -> bool {
-        false
-    }
-    /// The item itself, never what a link points at.
-    async fn lstat(&self, path: &[u8]) -> Result<Attr, nfsstat3>;
-    /// The folder's entries without `.` and `..`, in any order.
-    async fn list(&self, path: &[u8]) -> Result<Vec<(Vec<u8>, Attr)>, nfsstat3>;
-    /// Up to `count` bytes from `offset`; fewer only at the end of the file.
-    async fn read(&self, path: &[u8], offset: u64, count: u32) -> Result<Vec<u8>, nfsstat3>;
-    /// Where the link at `path` leads, as an absolute remote path with every link resolved.
-    async fn resolve(&self, path: &[u8]) -> Result<Vec<u8>, nfsstat3>;
-    async fn write(&self, _path: &[u8], _offset: u64, _data: &[u8]) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-    /// Create a file, or with `exclusive` only a new one; `truncate` empties an existing one.
-    async fn create(
-        &self,
-        _path: &[u8],
-        _exclusive: bool,
-        _mode: Option<u32>,
-        _truncate: bool,
-    ) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-    async fn mkdir(&self, _path: &[u8]) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-    async fn remove(&self, _path: &[u8], _dir: bool) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-    /// Rename, replacing what is at `to` as POSIX rename does.
-    async fn rename(&self, _from: &[u8], _to: &[u8]) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-    async fn symlink(&self, _path: &[u8], _target: &[u8]) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-    async fn hard_link(&self, _from: &[u8], _to: &[u8]) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-    /// Change attributes of an item that is not a link.
-    async fn set(&self, _path: &[u8], _change: &Change) -> Result<(), nfsstat3> {
-        Err(nfsstat3::NFS3ERR_ROFS)
-    }
-    /// Make the file's written data durable, where the far side can.
-    async fn sync(&self, _path: &[u8]) -> Result<(), nfsstat3> {
-        Ok(())
-    }
-}
-
-/// Whether `path` is `prefix` or lies inside it.
-fn within(path: &[u8], prefix: &[u8]) -> bool {
-    path == prefix
-        || (path.starts_with(prefix)
-            && (prefix.ends_with(b"/") || path.get(prefix.len()) == Some(&b'/')))
-}
-
-pub(crate) fn child(dir: &[u8], name: &[u8]) -> Vec<u8> {
-    let mut path = dir.to_vec();
-    if !path.ends_with(b"/") {
-        path.push(b'/');
-    }
-    path.extend_from_slice(name);
-    path
-}
-
-fn parent(path: &[u8]) -> &[u8] {
-    match path.iter().rposition(|&b| b == b'/') {
-        Some(0) => b"/",
-        Some(at) => &path[..at],
-        None => path,
-    }
-}
-
-/// A single name: not empty, `.` or `..`, and without `/` or NUL.
-pub(crate) fn plain_name(name: &[u8]) -> bool {
-    !name.is_empty() && name != b"." && name != b".." && !name.contains(&b'/') && !name.contains(&0)
-}
-
-/// File ids for remote paths, stable for the session: they follow renames, and a removed
-/// item's id goes stale rather than being reused (the job engine identifies items by id).
-struct Ids {
-    root: Vec<u8>,
-    next: fileid3,
-    by_path: HashMap<Vec<u8>, fileid3>,
-    paths: HashMap<fileid3, Vec<u8>>,
-}
-
-impl Ids {
-    fn new(root: Vec<u8>) -> Self {
-        Ids {
-            root,
-            next: ROOT + 1,
-            by_path: HashMap::new(),
-            paths: HashMap::new(),
-        }
-    }
-
-    fn id(&mut self, path: Vec<u8>) -> fileid3 {
-        if path == self.root {
-            return ROOT;
-        }
-        if let Some(&id) = self.by_path.get(&path) {
-            return id;
-        }
-        let id = self.next;
-        self.next += 1;
-        self.paths.insert(id, path.clone());
-        self.by_path.insert(path, id);
-        id
-    }
-
-    fn path(&self, id: fileid3) -> Result<Vec<u8>, nfsstat3> {
-        if id == ROOT {
-            return Ok(self.root.clone());
-        }
-        self.paths
-            .get(&id)
-            .filter(|path| !path.is_empty())
-            .cloned()
-            .ok_or(nfsstat3::NFS3ERR_STALE)
-    }
-
-    fn rename(&mut self, from: &[u8], to: &[u8]) {
-        self.remove(to);
-        let moved: Vec<(Vec<u8>, fileid3)> = self
-            .by_path
-            .iter()
-            .filter(|(path, _)| within(path, from))
-            .map(|(path, id)| (path.clone(), *id))
-            .collect();
-        for (old, id) in moved {
-            let mut new = to.to_vec();
-            new.extend_from_slice(&old[from.len()..]);
-            self.by_path.remove(&old);
-            self.by_path.insert(new.clone(), id);
-            self.paths.insert(id, new);
-        }
-    }
-
-    fn remove(&mut self, path: &[u8]) {
-        let gone: Vec<(Vec<u8>, fileid3)> = self
-            .by_path
-            .iter()
-            .filter(|(p, _)| within(p, path))
-            .map(|(p, id)| (p.clone(), *id))
-            .collect();
-        for (p, id) in gone {
-            self.by_path.remove(&p);
-            self.paths.insert(id, Vec::new());
+impl From<Fault> for nfsstat3 {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::NoEntry => Self::NFS3ERR_NOENT,
+            Fault::Access => Self::NFS3ERR_ACCES,
+            Fault::NotPermitted => Self::NFS3ERR_PERM,
+            Fault::Exists => Self::NFS3ERR_EXIST,
+            Fault::NotEmpty => Self::NFS3ERR_NOTEMPTY,
+            Fault::Unsupported => Self::NFS3ERR_NOTSUPP,
+            Fault::ReadOnly => Self::NFS3ERR_ROFS,
+            Fault::Stale => Self::NFS3ERR_STALE,
+            Fault::Lost | Fault::Io => Self::NFS3ERR_IO,
         }
     }
 }
@@ -327,7 +152,7 @@ impl<R: Remote> Export<R> {
     }
 
     fn path(&self, id: fileid3) -> Result<Vec<u8>, nfsstat3> {
-        self.ids.lock().unwrap().path(id)
+        Ok(self.ids.lock().unwrap().path(id)?)
     }
 
     fn root(&self) -> Vec<u8> {
@@ -430,32 +255,6 @@ impl<R: Remote> Export<R> {
         cache.listings.insert(dir, (now, listing.clone()));
         Ok(listing)
     }
-}
-
-/// A link's target as the Mac should see it: relative, and inside the folder. Anything that
-/// leads out of the folder, or can't be written as plain names, is `None`.
-pub(crate) fn local_link(root: &[u8], link: &[u8], target: &[u8]) -> Option<Vec<u8>> {
-    if !within(link, root) || !within(target, root) {
-        return None;
-    }
-    let inside = |path: &[u8]| -> Vec<Vec<u8>> {
-        path[root.len()..]
-            .split(|&b| b == b'/')
-            .filter(|part| !part.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
-    };
-    let target_parts = inside(target);
-    if target_parts.iter().any(|part| !plain_name(part)) {
-        return None;
-    }
-    let depth = inside(parent(link)).len();
-    let mut relative: Vec<Vec<u8>> = vec![b"..".to_vec(); depth];
-    relative.extend(target_parts);
-    if relative.is_empty() {
-        return Some(b".".to_vec());
-    }
-    Some(relative.join(&b'/'))
 }
 
 #[async_trait]
@@ -598,7 +397,7 @@ impl<R: Remote> NFSFileSystem for Export<R> {
     /// Writes reply UNSTABLE (the default `write_stable`), so COMMIT makes them durable.
     async fn commit(&self, id: fileid3, _offset: u64, _count: u32) -> Result<(), nfsstat3> {
         let path = self.path(id)?;
-        self.remote.sync(&path).await
+        Ok(self.remote.sync(&path).await?)
     }
 
     async fn create(
@@ -1016,26 +815,26 @@ mod mount {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
 
     /// A local folder standing in for the far side, with the same contract SFTP keeps.
-    struct Local;
+    pub(in crate::network) struct Local;
 
     fn os(path: &[u8]) -> &Path {
         Path::new(std::ffi::OsStr::from_bytes(path))
     }
 
-    fn status(error: std::io::Error) -> nfsstat3 {
+    fn status(error: std::io::Error) -> Fault {
         match error.kind() {
-            std::io::ErrorKind::NotFound => nfsstat3::NFS3ERR_NOENT,
-            std::io::ErrorKind::AlreadyExists => nfsstat3::NFS3ERR_EXIST,
-            std::io::ErrorKind::PermissionDenied => nfsstat3::NFS3ERR_ACCES,
-            std::io::ErrorKind::DirectoryNotEmpty => nfsstat3::NFS3ERR_NOTEMPTY,
-            _ => nfsstat3::NFS3ERR_IO,
+            std::io::ErrorKind::NotFound => Fault::NoEntry,
+            std::io::ErrorKind::AlreadyExists => Fault::Exists,
+            std::io::ErrorKind::PermissionDenied => Fault::Access,
+            std::io::ErrorKind::DirectoryNotEmpty => Fault::NotEmpty,
+            _ => Fault::Io,
         }
     }
 
@@ -1059,10 +858,10 @@ mod tests {
 
     #[async_trait]
     impl Remote for Local {
-        async fn lstat(&self, path: &[u8]) -> Result<Attr, nfsstat3> {
+        async fn lstat(&self, path: &[u8]) -> Result<Attr, Fault> {
             Ok(attr(&std::fs::symlink_metadata(os(path)).map_err(status)?))
         }
-        async fn list(&self, path: &[u8]) -> Result<Vec<(Vec<u8>, Attr)>, nfsstat3> {
+        async fn list(&self, path: &[u8]) -> Result<Vec<(Vec<u8>, Attr)>, Fault> {
             let mut out = Vec::new();
             for entry in std::fs::read_dir(os(path)).map_err(status)? {
                 let entry = entry.map_err(status)?;
@@ -1071,7 +870,7 @@ mod tests {
             }
             Ok(out)
         }
-        async fn read(&self, path: &[u8], offset: u64, count: u32) -> Result<Vec<u8>, nfsstat3> {
+        async fn read(&self, path: &[u8], offset: u64, count: u32) -> Result<Vec<u8>, Fault> {
             use std::io::{Read, Seek};
             let mut file = std::fs::File::open(os(path)).map_err(status)?;
             file.seek(std::io::SeekFrom::Start(offset))
@@ -1082,14 +881,14 @@ mod tests {
                 .map_err(status)?;
             Ok(data)
         }
-        async fn resolve(&self, path: &[u8]) -> Result<Vec<u8>, nfsstat3> {
+        async fn resolve(&self, path: &[u8]) -> Result<Vec<u8>, Fault> {
             Ok(std::fs::canonicalize(os(path))
                 .map_err(status)?
                 .as_os_str()
                 .as_bytes()
                 .to_vec())
         }
-        async fn write(&self, path: &[u8], offset: u64, data: &[u8]) -> Result<(), nfsstat3> {
+        async fn write(&self, path: &[u8], offset: u64, data: &[u8]) -> Result<(), Fault> {
             use std::os::unix::fs::FileExt;
             let file = std::fs::OpenOptions::new()
                 .write(true)
@@ -1103,7 +902,7 @@ mod tests {
             exclusive: bool,
             mode: Option<u32>,
             truncate: bool,
-        ) -> Result<(), nfsstat3> {
+        ) -> Result<(), Fault> {
             use std::os::unix::fs::OpenOptionsExt;
             let mut options = std::fs::OpenOptions::new();
             options.write(true).truncate(truncate);
@@ -1115,26 +914,26 @@ mod tests {
             options.mode(mode.unwrap_or(0o644));
             options.open(os(path)).map(drop).map_err(status)
         }
-        async fn mkdir(&self, path: &[u8]) -> Result<(), nfsstat3> {
+        async fn mkdir(&self, path: &[u8]) -> Result<(), Fault> {
             std::fs::create_dir(os(path)).map_err(status)
         }
-        async fn remove(&self, path: &[u8], dir: bool) -> Result<(), nfsstat3> {
+        async fn remove(&self, path: &[u8], dir: bool) -> Result<(), Fault> {
             if dir {
                 std::fs::remove_dir(os(path)).map_err(status)
             } else {
                 std::fs::remove_file(os(path)).map_err(status)
             }
         }
-        async fn rename(&self, from: &[u8], to: &[u8]) -> Result<(), nfsstat3> {
+        async fn rename(&self, from: &[u8], to: &[u8]) -> Result<(), Fault> {
             std::fs::rename(os(from), os(to)).map_err(status)
         }
-        async fn symlink(&self, path: &[u8], target: &[u8]) -> Result<(), nfsstat3> {
+        async fn symlink(&self, path: &[u8], target: &[u8]) -> Result<(), Fault> {
             std::os::unix::fs::symlink(os(target), os(path)).map_err(status)
         }
-        async fn hard_link(&self, from: &[u8], to: &[u8]) -> Result<(), nfsstat3> {
+        async fn hard_link(&self, from: &[u8], to: &[u8]) -> Result<(), Fault> {
             std::fs::hard_link(os(from), os(to)).map_err(status)
         }
-        async fn set(&self, path: &[u8], change: &Change) -> Result<(), nfsstat3> {
+        async fn set(&self, path: &[u8], change: &Change) -> Result<(), Fault> {
             if let Some(size) = change.size {
                 std::fs::OpenOptions::new()
                     .write(true)
@@ -1568,7 +1367,7 @@ mod tests {
             fn read_only(&self) -> bool {
                 true
             }
-            async fn lstat(&self, _: &[u8]) -> Result<Attr, nfsstat3> {
+            async fn lstat(&self, _: &[u8]) -> Result<Attr, Fault> {
                 Ok(Attr {
                     kind: Kind::Dir,
                     size: 0,
@@ -1579,13 +1378,13 @@ mod tests {
                     mtime: 0,
                 })
             }
-            async fn list(&self, _: &[u8]) -> Result<Vec<(Vec<u8>, Attr)>, nfsstat3> {
+            async fn list(&self, _: &[u8]) -> Result<Vec<(Vec<u8>, Attr)>, Fault> {
                 Ok(Vec::new())
             }
-            async fn read(&self, _: &[u8], _: u64, _: u32) -> Result<Vec<u8>, nfsstat3> {
+            async fn read(&self, _: &[u8], _: u64, _: u32) -> Result<Vec<u8>, Fault> {
                 Ok(Vec::new())
             }
-            async fn resolve(&self, path: &[u8]) -> Result<Vec<u8>, nfsstat3> {
+            async fn resolve(&self, path: &[u8]) -> Result<Vec<u8>, Fault> {
                 Ok(path.to_vec())
             }
         }

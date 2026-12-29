@@ -1,21 +1,21 @@
-//! An SFTP session as the far side of the loopback NFS bridge (MAC-N5): the Mac's counterpart
-//! of `filesystem.rs`, which mounts the same session through FUSE on Linux.
+//! An SFTP session as a [`Remote`], for the loopback NFS bridge on a Mac (MAC-N5) and the drive
+//! on Windows (WIN-N06): the counterpart of `filesystem.rs`, which mounts the same session
+//! through FUSE on Linux.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use nessie_nfsserve::nfs::nfsstat3;
 use russh_sftp::client::{SftpSession, error::Error, fs::File};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use super::SymlinkOrder;
-use crate::network::nfs_bridge::{Attr, Change, Kind, Remote};
+use crate::network::far::{Attr, Change, Fault, Kind, Remote};
 
-/// Files kept open between NFS calls, which name a file afresh each time.
+/// Files kept open between calls, which name a file afresh each time.
 const OPEN_FILES: usize = 8;
 
 /// How much a file read in order is read at a time, and how many such pieces are kept. The Mac
@@ -108,23 +108,32 @@ pub(super) struct SftpRemote {
     _held: Box<dyn std::any::Any + Send + Sync>,
 }
 
-pub(super) fn status(error: Error) -> nfsstat3 {
+pub(super) fn status(error: Error) -> Fault {
     match error {
         Error::Status(status) => match status.status_code {
-            StatusCode::NoSuchFile => nfsstat3::NFS3ERR_NOENT,
-            StatusCode::PermissionDenied => nfsstat3::NFS3ERR_ACCES,
-            StatusCode::OpUnsupported => nfsstat3::NFS3ERR_NOTSUPP,
-            _ => nfsstat3::NFS3ERR_IO,
+            StatusCode::NoSuchFile => Fault::NoEntry,
+            StatusCode::PermissionDenied => Fault::Access,
+            StatusCode::OpUnsupported => Fault::Unsupported,
+            StatusCode::NoConnection | StatusCode::ConnectionLost => Fault::Lost,
+            _ => Fault::Io,
         },
-        _ => nfsstat3::NFS3ERR_IO,
+        Error::Timeout | Error::IO(_) => Fault::Lost,
+        // What it says once the task that talks to the server has ended.
+        Error::UnexpectedBehavior(text)
+            if text.starts_with("SendError") || text.starts_with("RecvError") =>
+        {
+            Fault::Lost
+        }
+        _ => Fault::Io,
     }
 }
 
-fn io_status(error: std::io::Error) -> nfsstat3 {
+fn io_status(error: std::io::Error) -> Fault {
     match error.kind() {
-        std::io::ErrorKind::NotFound => nfsstat3::NFS3ERR_NOENT,
-        std::io::ErrorKind::PermissionDenied => nfsstat3::NFS3ERR_ACCES,
-        _ => nfsstat3::NFS3ERR_IO,
+        std::io::ErrorKind::NotFound => Fault::NoEntry,
+        std::io::ErrorKind::PermissionDenied => Fault::Access,
+        std::io::ErrorKind::TimedOut => Fault::Lost,
+        _ => Fault::Io,
     }
 }
 
@@ -161,7 +170,7 @@ impl SftpRemote {
     }
 
     /// An open file for `path`; a writable one serves reads too.
-    async fn file(&self, path: &[u8], write: bool) -> Result<Arc<Mutex<Stream>>, nfsstat3> {
+    async fn file(&self, path: &[u8], write: bool) -> Result<Arc<Mutex<Stream>>, Fault> {
         {
             let mut open = self.open.lock().unwrap();
             if let Some(at) = open
@@ -218,7 +227,7 @@ impl SftpRemote {
         }
     }
 
-    async fn exists(&self, path: &[u8]) -> Result<bool, nfsstat3> {
+    async fn exists(&self, path: &[u8]) -> Result<bool, Fault> {
         match self.sftp.symlink_metadata(path.to_vec()).await {
             Ok(_) => Ok(true),
             Err(Error::Status(s)) if s.status_code == StatusCode::NoSuchFile => Ok(false),
@@ -229,7 +238,7 @@ impl SftpRemote {
 
 #[async_trait]
 impl Remote for SftpRemote {
-    async fn lstat(&self, path: &[u8]) -> Result<Attr, nfsstat3> {
+    async fn lstat(&self, path: &[u8]) -> Result<Attr, Fault> {
         let meta = self
             .sftp
             .symlink_metadata(path.to_vec())
@@ -238,7 +247,12 @@ impl Remote for SftpRemote {
         Ok(attr(&meta))
     }
 
-    async fn list(&self, path: &[u8]) -> Result<Vec<(Vec<u8>, Attr)>, nfsstat3> {
+    async fn follow(&self, path: &[u8]) -> Result<Attr, Fault> {
+        let meta = self.sftp.metadata(path.to_vec()).await.map_err(status)?;
+        Ok(attr(&meta))
+    }
+
+    async fn list(&self, path: &[u8]) -> Result<Vec<(Vec<u8>, Attr)>, Fault> {
         let entries = self.sftp.read_dir(path.to_vec()).await.map_err(status)?;
         Ok(entries
             .map(|entry| {
@@ -250,13 +264,13 @@ impl Remote for SftpRemote {
             .collect())
     }
 
-    async fn read(&self, path: &[u8], offset: u64, count: u32) -> Result<Vec<u8>, nfsstat3> {
+    async fn read(&self, path: &[u8], offset: u64, count: u32) -> Result<Vec<u8>, Fault> {
         let file = self.file(path, false).await?;
         let mut file = file.lock().await;
         file.read(offset, count as usize).await.map_err(io_status)
     }
 
-    async fn resolve(&self, path: &[u8]) -> Result<Vec<u8>, nfsstat3> {
+    async fn resolve(&self, path: &[u8]) -> Result<Vec<u8>, Fault> {
         let target = self
             .sftp
             .canonicalize(path.to_vec())
@@ -265,7 +279,7 @@ impl Remote for SftpRemote {
         Ok(target.as_bytes().to_vec())
     }
 
-    async fn write(&self, path: &[u8], offset: u64, data: &[u8]) -> Result<(), nfsstat3> {
+    async fn write(&self, path: &[u8], offset: u64, data: &[u8]) -> Result<(), Fault> {
         let file = self.file(path, true).await?;
         self.stale(path).await;
         let mut stream = file.lock().await;
@@ -286,7 +300,7 @@ impl Remote for SftpRemote {
         exclusive: bool,
         mode: Option<u32>,
         truncate: bool,
-    ) -> Result<(), nfsstat3> {
+    ) -> Result<(), Fault> {
         let mut flags = OpenFlags::WRITE | OpenFlags::CREATE;
         if exclusive {
             flags |= OpenFlags::EXCLUDE;
@@ -308,21 +322,21 @@ impl Remote for SftpRemote {
             // SFTP reports an existing file as a plain failure.
             Err(error) if exclusive && matches!(self.exists(path).await, Ok(true)) => {
                 drop(error);
-                Err(nfsstat3::NFS3ERR_EXIST)
+                Err(Fault::Exists)
             }
             Err(error) => Err(status(error)),
         }
     }
 
-    async fn mkdir(&self, path: &[u8]) -> Result<(), nfsstat3> {
+    async fn mkdir(&self, path: &[u8]) -> Result<(), Fault> {
         match self.sftp.create_dir(path.to_vec()).await {
             Ok(()) => Ok(()),
-            Err(_) if matches!(self.exists(path).await, Ok(true)) => Err(nfsstat3::NFS3ERR_EXIST),
+            Err(_) if matches!(self.exists(path).await, Ok(true)) => Err(Fault::Exists),
             Err(error) => Err(status(error)),
         }
     }
 
-    async fn remove(&self, path: &[u8], dir: bool) -> Result<(), nfsstat3> {
+    async fn remove(&self, path: &[u8], dir: bool) -> Result<(), Fault> {
         self.forget(path);
         if dir {
             self.sftp
@@ -330,7 +344,7 @@ impl Remote for SftpRemote {
                 .await
                 .map_err(|error| match status(error) {
                     // SFTP reports a folder that isn't empty as a plain failure.
-                    nfsstat3::NFS3ERR_IO => nfsstat3::NFS3ERR_NOTEMPTY,
+                    Fault::Io => Fault::NotEmpty,
                     other => other,
                 })
         } else {
@@ -338,7 +352,7 @@ impl Remote for SftpRemote {
         }
     }
 
-    async fn rename(&self, from: &[u8], to: &[u8]) -> Result<(), nfsstat3> {
+    async fn rename(&self, from: &[u8], to: &[u8]) -> Result<(), Fault> {
         self.forget(from);
         self.forget(to);
         let supported = self
@@ -351,7 +365,7 @@ impl Remote for SftpRemote {
         }
         if self.exists(to).await? {
             // Replacing in one step needs posix-rename@openssh.com.
-            return Err(nfsstat3::NFS3ERR_NOTSUPP);
+            return Err(Fault::Unsupported);
         }
         self.sftp
             .rename(from.to_vec(), to.to_vec())
@@ -359,9 +373,20 @@ impl Remote for SftpRemote {
             .map_err(status)
     }
 
-    async fn symlink(&self, path: &[u8], target: &[u8]) -> Result<(), nfsstat3> {
+    /// SFTP's own rename, which replaces nothing.
+    async fn rename_new(&self, from: &[u8], to: &[u8]) -> Result<(), Fault> {
+        self.forget(from);
+        match self.sftp.rename(from.to_vec(), to.to_vec()).await {
+            Ok(()) => Ok(()),
+            // SFTP says only that it failed.
+            Err(_) if matches!(self.exists(to).await, Ok(true)) => Err(Fault::Exists),
+            Err(error) => Err(status(error)),
+        }
+    }
+
+    async fn symlink(&self, path: &[u8], target: &[u8]) -> Result<(), Fault> {
         if self.symlinks != SymlinkOrder::OpenSsh {
-            return Err(nfsstat3::NFS3ERR_PERM);
+            return Err(Fault::NotPermitted);
         }
         // russh-sftp sends its arguments in draft order; swap them for OpenSSH.
         self.sftp
@@ -370,12 +395,12 @@ impl Remote for SftpRemote {
             .map_err(status)?;
         let made = self.sftp.read_link(path.to_vec()).await;
         if !made.is_ok_and(|link| link.as_bytes() == target) {
-            return Err(nfsstat3::NFS3ERR_IO);
+            return Err(Fault::Io);
         }
         Ok(())
     }
 
-    async fn hard_link(&self, from: &[u8], to: &[u8]) -> Result<(), nfsstat3> {
+    async fn hard_link(&self, from: &[u8], to: &[u8]) -> Result<(), Fault> {
         let supported = self
             .sftp
             .hardlink(from.to_vec(), to.to_vec())
@@ -384,11 +409,11 @@ impl Remote for SftpRemote {
         if supported {
             Ok(())
         } else {
-            Err(nfsstat3::NFS3ERR_NOTSUPP)
+            Err(Fault::Unsupported)
         }
     }
 
-    async fn set(&self, path: &[u8], change: &Change) -> Result<(), nfsstat3> {
+    async fn set(&self, path: &[u8], change: &Change) -> Result<(), Fault> {
         let mut attributes = FileAttributes::empty();
         attributes.size = change.size;
         attributes.permissions = change.mode;
@@ -410,8 +435,16 @@ impl Remote for SftpRemote {
         Ok(())
     }
 
+    async fn space(&self, path: &[u8]) -> Result<Option<(u64, u64)>, Fault> {
+        let stat = self.sftp.fs_info(path.to_vec()).await.map_err(status)?;
+        Ok(stat.map(|stat| {
+            let bytes = |blocks: u64| blocks.saturating_mul(stat.fragment_size);
+            (bytes(stat.blocks), bytes(stat.blocks_avail))
+        }))
+    }
+
     /// `fsync@openssh.com`; without it the data is as safe as the server's own write-back.
-    async fn sync(&self, path: &[u8]) -> Result<(), nfsstat3> {
+    async fn sync(&self, path: &[u8]) -> Result<(), Fault> {
         let file = {
             let open = self.open.lock().unwrap();
             open.iter()
@@ -430,15 +463,15 @@ impl Remote for SftpRemote {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, symlink};
     use std::process::Stdio;
 
     use nessie_nfsserve::nfs::{
-        fattr3, filename3, ftype3, sattr3, set_atime, set_gid3, set_mode3, set_mtime, set_size3,
-        set_uid3,
+        fattr3, filename3, ftype3, nfsstat3, sattr3, set_atime, set_gid3, set_mode3, set_mtime,
+        set_size3, set_uid3,
     };
     use nessie_nfsserve::vfs::NFSFileSystem;
 

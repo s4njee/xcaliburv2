@@ -3,7 +3,6 @@
 use std::fs::File;
 use std::io::{self, BufReader};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,8 +23,11 @@ use super::{Authentication, Credentials, Protocol, Server, xs};
 pub(crate) mod filesystem;
 #[cfg(target_os = "linux")]
 pub use filesystem::Mount;
-#[cfg(any(target_os = "macos", test))]
-mod nfs;
+#[cfg(any(target_os = "macos", windows, test))]
+#[cfg_attr(windows, allow(dead_code, reason = "no links are made there"))]
+mod session;
+#[cfg(windows)]
+pub use super::drive::Mount;
 #[cfg(target_os = "macos")]
 pub use super::nfs_bridge::{Mount, sweep};
 
@@ -141,7 +143,7 @@ impl Connection {
             .or_else(|| (!from_url.is_empty()).then_some(from_url.as_str()))
             .or(config.user.as_deref())
             .map(str::to_owned)
-            .or_else(|| std::env::var("USER").ok())
+            .or_else(|| std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok())
             .context("Missing SSH username")?;
         let root = if url.path().is_empty() {
             b".".to_vec()
@@ -240,6 +242,19 @@ impl client::Handler for VerifyHost {
     }
 }
 
+/// The system's own agent for SSH keys, if it runs.
+#[cfg(unix)]
+async fn agent() -> anyhow::Result<AgentClient<tokio::net::UnixStream>> {
+    Ok(AgentClient::connect_env().await?)
+}
+
+#[cfg(windows)]
+async fn agent() -> anyhow::Result<AgentClient<tokio::net::windows::named_pipe::NamedPipeClient>> {
+    let connect = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent");
+    // It waits as long as the pipe is busy.
+    Ok(tokio::time::timeout(Duration::from_secs(2), connect).await??)
+}
+
 async fn authenticate(
     handle: &mut client::Handle<VerifyHost>,
     connection: &Connection,
@@ -256,7 +271,7 @@ async fn authenticate(
     }
     if connection.config.pubkey_authentication != Some(false) {
         let rsa = handle.best_supported_rsa_hash().await?.flatten();
-        if let Ok(mut agent) = AgentClient::connect_env().await
+        if let Ok(mut agent) = agent().await
             && let Ok(identities) = agent.request_identities().await
         {
             for identity in identities {
@@ -327,6 +342,8 @@ pub fn connect(
         server.protocol() == Protocol::Sftp,
         "Expected an SFTP address"
     );
+    #[cfg(windows)]
+    super::drive::ready()?;
     let connection = Connection::from_server(server, &directories, credentials.as_ref())?;
     // A password was supplied: if signing in still fails, the sheet says it was refused.
     let tried = credentials
@@ -367,14 +384,12 @@ pub fn connect(
             let sftp = SftpSession::new(channel.into_stream()).await?;
             sftp.set_timeout(20);
             let root: SftpString = sftp.canonicalize(connection.root.clone()).await?;
-            let root = PathBuf::from(std::ffi::OsString::from_vec(root.as_bytes().to_vec()));
+            let root = root.as_bytes().to_vec();
             ensure!(
-                root.is_absolute(),
+                root.starts_with(b"/"),
                 "The server returned an invalid SFTP path"
             );
-            let there = sftp
-                .metadata(root.as_os_str().as_encoded_bytes().to_vec())
-                .await?;
+            let there = sftp.metadata(root.clone()).await?;
             ensure!(there.is_dir(), "The SFTP path is not a folder");
             Ok::<_, anyhow::Error>(Some((handle, sftp, root, there.mtime)))
         })
@@ -394,6 +409,10 @@ pub fn connect(
             saving_supported: false,
         }));
     };
+    #[cfg(unix)]
+    let root: PathBuf =
+        <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(root).into();
+    #[cfg(unix)]
     let far = root.clone();
     let symlinks = SymlinkOrder::for_server(&server_id.lock().unwrap());
     #[cfg(target_os = "linux")]
@@ -416,20 +435,58 @@ pub fn connect(
         &server.label(),
         &directories.runtime,
     )?;
-    let at = mounted.path().to_path_buf();
-    let probe = xs::Probe {
-        mount: at.clone(),
-        root: far,
-        modified,
-        label: server.label(),
-        host: connection.alias,
-        user: connection.user,
-        port: connection.port,
-        known_hosts: connection.known_hosts,
-        config_dir: directories.data.join("xs"),
-    };
-    let mounted = mounted.hold(Box::new(xs::Registered(at)));
-    Ok(Outcome::Mounted(mounted, probe))
+    #[cfg(windows)]
+    {
+        let _ = modified;
+        let at = match connection.port {
+            22 => format!("{}@{}", connection.user, connection.alias),
+            port => format!("{}@{}-{port}", connection.user, connection.alias),
+        };
+        let mounted = mount_drive(runtime, ssh, sftp, root, symlinks, &at, &server.title())?;
+        Ok(Outcome::Mounted(mounted, xs::Probe))
+    }
+    #[cfg(unix)]
+    {
+        let at = mounted.path().to_path_buf();
+        let probe = xs::Probe {
+            mount: at.clone(),
+            root: far,
+            modified,
+            label: server.label(),
+            host: connection.alias,
+            user: connection.user,
+            port: connection.port,
+            known_hosts: connection.known_hosts,
+            config_dir: directories.data.join("xs"),
+        };
+        let mounted = mounted.hold(Box::new(xs::Registered(at)));
+        Ok(Outcome::Mounted(mounted, probe))
+    }
+}
+
+/// The user and group that own the account's home folder: what is the account's own on the server.
+#[cfg(any(target_os = "macos", windows))]
+async fn own_ids(sftp: &SftpSession) -> Result<(u32, u32), russh_sftp::client::error::Error> {
+    let home = sftp.canonicalize(".").await?;
+    let meta = sftp.metadata(home.as_bytes().to_vec()).await?;
+    Ok((meta.uid.unwrap_or_default(), meta.gid.unwrap_or_default()))
+}
+
+/// Show the session's folder as a drive (WIN-N06).
+#[cfg(windows)]
+fn mount_drive(
+    runtime: tokio::runtime::Runtime,
+    ssh: client::Handle<VerifyHost>,
+    sftp: SftpSession,
+    root: Vec<u8>,
+    symlinks: SymlinkOrder,
+    account: &str,
+    label: &str,
+) -> anyhow::Result<Mount> {
+    // Without a home folder the account's number stays unknown.
+    let me = runtime.block_on(own_ids(&sftp)).ok().map(|(user, _)| user);
+    let far = session::SftpRemote::new(sftp, symlinks, Box::new(ssh));
+    super::drive::mount(runtime, far, root, me, account, label)
 }
 
 /// Serve the session from the loopback NFS server and mount it (MAC-N5).
@@ -449,20 +506,13 @@ fn mount_nfs(
 
     let root = root.as_os_str().as_bytes().to_vec();
     // The account's own files are those owned as its home folder is.
-    let remote = runtime.block_on(async {
-        let home = sftp.canonicalize(".").await?;
-        let meta = sftp.metadata(home.as_bytes().to_vec()).await?;
-        Ok::<_, russh_sftp::client::error::Error>((
-            meta.uid.unwrap_or_default(),
-            meta.gid.unwrap_or_default(),
-        ))
-    })?;
+    let remote = runtime.block_on(own_ids(&sftp))?;
     let local = (
         rustix::process::getuid().as_raw(),
         rustix::process::getgid().as_raw(),
     );
     let owner = Owner { remote, local };
-    let far = nfs::SftpRemote::new(sftp, symlinks, Box::new(ssh));
+    let far = session::SftpRemote::new(sftp, symlinks, Box::new(ssh));
     let export = Export::new(far, root, owner, secret()?);
     mount(runtime, export, label, mount_root)
 }

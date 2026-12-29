@@ -31,6 +31,13 @@ xx-core.workspace = true
 raw-window-handle = "0.6"
 serde = { workspace = true, features = ["derive"] }
 xx-winapi.workspace = true
+# SFTP sessions, shown as drives through WinFsp (WIN-N06).
+async-trait = "0.1"
+russh = { workspace = true, features = ["ring", "rsa"] }
+russh-sftp = { workspace = true, features = ["raw-string"] }
+ssh2-config.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation"] }
 # The icons of apps, as files, and pictures on the clipboard.
 image = { workspace = true, features = ["bmp", "png"] }
 

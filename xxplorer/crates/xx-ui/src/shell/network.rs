@@ -1179,11 +1179,12 @@ impl Shell {
             .strip_prefix(&mount)
             .map(Path::to_path_buf)
             .unwrap_or_default();
-        // The same folder, not the one behind its drive letter.
+        // The same folder, not the one behind its drive letter. An SFTP folder comes back under
+        // another letter.
         #[cfg(windows)]
-        let inside = {
-            let _ = (mount, inside);
-            self.location.clone()
+        let inside = match server.protocol() {
+            Protocol::Sftp => inside,
+            _ => self.location.clone(),
         };
         self.reconnect_to = Some(inside);
         self.connect_server(
