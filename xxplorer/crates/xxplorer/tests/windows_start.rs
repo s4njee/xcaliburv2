@@ -1638,6 +1638,64 @@ fn a_shortcut_to_a_folder_opens_here_and_leads_elsewhere() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// A new tag from the menu goes to the file, shows in the sidebar and finds the file again.
+#[test]
+#[ignore = "opens a window and takes the keyboard and the mouse"]
+fn a_file_is_tagged_and_found_by_its_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let file = work.join("letter.txt");
+    fs::write(&file, "x").unwrap();
+    let before = fs::metadata(&file).unwrap().modified().unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &work.display().to_string(), 1);
+    let item = |name: &str| {
+        let at = until(name, 10, || {
+            // One with a tick is no "menu item" to Windows.
+            mouse.find(name, false)
+        });
+        click(at.0, at.1);
+        thread::sleep(Duration::from_millis(500));
+    };
+    mouse.menu_at(mouse.wait("letter.txt", false));
+    item("Tags");
+    picture("tags menu");
+    item("New tag…");
+    // Nobody else has this one.
+    let tag = format!("test{}", windows.key);
+    answer(&tag);
+    until("the tag", 15, || {
+        (xx_core::tags::read(&file) == [tag.as_str()]).then_some(())
+    });
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), before);
+    picture("tagged");
+    mouse.sidebar(&tag);
+    let found = until("the file by its tag", 60, || {
+        let lines = windows.pipe.locations().unwrap_or_default();
+        let line = lines.first()?.clone();
+        (line.starts_with("search:") && line.split('\t').nth(1) == Some("1")).then_some(line)
+    });
+    assert!(found.contains(&format!("?tag:{tag}")), "{found}");
+    mouse.wait("letter.txt", false);
+    picture("found by its tag");
+
+    windows.open(&[&work]);
+    windows.counts("back", &work.display().to_string(), 1);
+    mouse.menu_at(mouse.wait("letter.txt", false));
+    item("Tags");
+    picture("ticked tag");
+    item(&tag);
+    until("no tag", 15, || {
+        xx_core::tags::read(&file).is_empty().then_some(())
+    });
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// A picture is converted in the Convert dialog, with the libvips that the user has. The original
 /// goes to the Recycle Bin and comes back with Undo.
 #[test]

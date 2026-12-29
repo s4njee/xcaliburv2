@@ -11,6 +11,7 @@ pub mod console;
 pub mod crash;
 pub mod directory;
 pub mod drag_out;
+pub mod drive_dialogs;
 mod drive_leaving;
 pub mod drops;
 pub mod eject;
@@ -41,6 +42,7 @@ pub mod shell_item;
 pub mod shell_new;
 mod shell_recycle;
 pub mod shortcut;
+pub mod side_streams;
 pub mod taskbar;
 #[cfg(feature = "test-cloud")]
 pub mod test_cloud;

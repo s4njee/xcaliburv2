@@ -632,6 +632,9 @@ impl Shell {
                 nav = nav.child(
                     div()
                         .id(("tag-row", i))
+                        .role(gpui::Role::Button)
+                        .aria_label(name.clone())
+                        .aria_selected(active)
                         .h(px(28.))
                         .flex()
                         .items_center()
@@ -1170,9 +1173,13 @@ impl Shell {
                 }
                 // Format… (2026-12-03): removable drives udisks2 knows (diskutil on a Mac,
                 // MAC-D5); the dialog says why when one can't be formatted after all.
-                // Not on Windows yet (WIN-H06).
+                // Windows brings its own dialog, also for a drive that it can't read (WIN-H06).
                 if self.attached
-                    && cfg!(not(windows))
+                    && (cfg!(not(windows))
+                        // Only one with a letter, `E:`.
+                        || !volume.image
+                            && volume.media != xx_sys::mounts::Media::Disc
+                            && volume.block.as_ref().is_some_and(|block| block.len() == 2))
                     && volume.block.is_some()
                     && (volume.removable || volume.can_eject)
                     && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some())
@@ -1501,6 +1508,9 @@ impl Shell {
             ("sb-flash", SidebarItem::Volume(volume)) => self.flash_volume(&volume, None, cx),
             ("sb-save-image", SidebarItem::Volume(volume)) => self.save_drive(&volume, window, cx),
             ("sb-format", SidebarItem::Volume(volume)) => {
+                #[cfg(windows)]
+                self.format_in_windows(volume, cx);
+                #[cfg(not(windows))]
                 self.prompt_format(volume.block, window, cx)
             }
             ("sb-import-photos", SidebarItem::Volume(volume)) => {

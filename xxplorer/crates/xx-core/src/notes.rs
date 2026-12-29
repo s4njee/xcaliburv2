@@ -1,5 +1,6 @@
 //! A file's comment and rating (plan §6.9), as the extended attributes that Dolphin and Baloo
-//! read: `user.xdg.comment`, and `user.baloo.rating` from 1 to 10, two for each star.
+//! read: `user.xdg.comment`, and `user.baloo.rating` from 1 to 10, two for each star. On Windows
+//! they are named streams without the `user.`, as tags are.
 
 use std::io;
 use std::path::Path;
@@ -51,18 +52,24 @@ pub fn stars(rating: u8) -> String {
     }
 }
 
-/// Where Windows would keep them isn't decided (WIN-DEC4).
 #[cfg(windows)]
-fn get(_: &Path, _: &str) -> Option<Vec<u8>> {
-    None
+fn stream(name: &str) -> &str {
+    name.strip_prefix("user.").unwrap_or(name)
 }
 
 #[cfg(windows)]
-fn set(_: &Path, _: &str, _: &str) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "comments and ratings aren't available on Windows yet",
-    ))
+fn get(path: &Path, name: &str) -> Option<Vec<u8>> {
+    xx_winapi::side_streams::read(path, stream(name)).ok()?
+}
+
+#[cfg(windows)]
+fn set(path: &Path, name: &str, value: &str) -> io::Result<()> {
+    crate::shares::refuse_writes(path)?;
+    let done = xx_winapi::side_streams::write(path, stream(name), value.as_bytes());
+    done.map_err(|error| match error.kind() {
+        io::ErrorKind::Unsupported => io::Error::other("this disk can't keep comments or ratings"),
+        _ => error,
+    })
 }
 
 #[cfg(unix)]
@@ -104,7 +111,7 @@ fn set(path: &Path, name: &str, value: &str) -> io::Result<()> {
     })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

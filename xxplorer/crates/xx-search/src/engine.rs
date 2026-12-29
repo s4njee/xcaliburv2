@@ -390,7 +390,7 @@ impl FileProbe {
 
 impl Probe for FileProbe {
     fn tags(&mut self, path: &Path) -> Vec<String> {
-        crate::tags::read(path)
+        xx_core::tags::read(path)
     }
 
     fn contains(&mut self, path: &Path, needle: &str) -> bool {
