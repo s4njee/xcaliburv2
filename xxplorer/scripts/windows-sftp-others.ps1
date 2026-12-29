@@ -10,7 +10,7 @@ icacls $folder /grant '*S-1-1-0:(OI)(CI)F' | Out-Null
 $who = [pscredential]::new("$env:COMPUTERNAME\xxother", $key)
 'mine' | Set-Content "${env:XXDRIVE}secret.txt"
 $name = (Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:XXDRIVE.Substring(0, 2))'").ProviderName
-foreach ($at in @($name, "\\xxplorer\xxsftp@$env:XXHOST-2222", $env:XXDRIVE) | Where-Object { $_ }) {
+foreach ($at in @($name, "\\xxplorer\xxsftp@$env:XXHOST-2222", $env:XXDRIVE) | Where-Object { $_ } | Select-Object -Unique) {
   $file = $at.TrimEnd('\') + '\secret.txt'
   echo "--- $file"
   Get-Content $file | Out-Host
