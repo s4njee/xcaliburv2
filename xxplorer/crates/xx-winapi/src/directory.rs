@@ -569,7 +569,7 @@ impl Directory {
 
     fn flush_limit(&self) -> io::Result<Option<FlushLimit>> {
         let characteristics = self.device_characteristics()?;
-        if characteristics & FILE_REMOTE_DEVICE != 0 {
+        if characteristics & FILE_REMOTE_DEVICE != 0 || self.0.is_unnamed() {
             return Ok(Some(FlushLimit::Remote));
         }
         Ok(match self.0.file_system()? {
@@ -608,9 +608,10 @@ impl Directory {
         ))
     }
 
-    /// On a network share.
+    /// On a network share, or a drive that a program makes: see
+    /// [`is_unnamed`](crate::volumes::is_unnamed).
     pub fn is_remote(&self) -> io::Result<bool> {
-        Ok(self.device_characteristics()? & FILE_REMOTE_DEVICE != 0)
+        Ok(self.device_characteristics()? & FILE_REMOTE_DEVICE != 0 || self.0.is_unnamed())
     }
 
     /// See [`Reliability::InPlace`].

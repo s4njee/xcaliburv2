@@ -389,20 +389,33 @@ impl MetadataHandle {
         }
     }
 
-    /// What stands for the volume when this is on a network share: the share's address.
+    /// What stands for the volume when this is on a network share: the share's address. On a
+    /// drive that a program makes it is the letter.
     fn share(&self) -> Option<VolumeGuid> {
+        self.share_path().and_then(|path| share_key(&path))
+    }
+
+    fn share_path(&self) -> Option<PathBuf> {
         let path = self.final_path(VOLUME_NAME_DOS | FILE_NAME_OPENED).ok()?;
-        share_key(&path)
+        match path.components().next()? {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::VerbatimUNC(..) => Some(path),
+                Prefix::VerbatimDisk(letter) if crate::volumes::is_unnamed(letter) => Some(path),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// On a drive that a program makes: see [`is_unnamed`](crate::volumes::is_unnamed).
+    pub(crate) fn is_unnamed(&self) -> bool {
+        self.volume_path().is_err()
+            && (self.share_path()).is_some_and(|path| !crate::file_identity::is_unc(&path))
     }
 
     /// Where to find this again: by volume GUID, or on a network share by its address.
     pub(crate) fn locator(&self) -> io::Result<PathBuf> {
-        self.volume_path().or_else(|error| {
-            self.final_path(VOLUME_NAME_DOS | FILE_NAME_OPENED)
-                .ok()
-                .filter(|path| share_key(path).is_some())
-                .ok_or(error)
-        })
+        (self.volume_path()).or_else(|error| self.share_path().ok_or(error))
     }
 
     pub(crate) fn diagnostic_drive_path(&self) -> io::Result<PathBuf> {
@@ -713,13 +726,26 @@ pub(crate) fn validate_path(path: &Path) -> io::Result<()> {
     }
 }
 
-/// An ID made from the server and the share in a `\\?\UNC\` path, the same in either case.
+fn is_unc(path: &Path) -> bool {
+    matches!(path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimUNC(..)))
+}
+
+/// An ID made from the server and the share in a `\\?\UNC\` path, the same in either case, or
+/// from the letter of a drive that a program makes.
 fn share_key(path: &Path) -> Option<VolumeGuid> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return None;
     };
-    let Prefix::VerbatimUNC(server, share) = prefix.kind() else {
-        return None;
+    let letter;
+    let (server, share) = match prefix.kind() {
+        Prefix::VerbatimUNC(server, share) => (server, share),
+        // No server has such a name.
+        Prefix::VerbatimDisk(drive) => {
+            letter = char::from(drive).to_string();
+            (OsStr::new(":"), OsStr::new(&letter))
+        }
+        _ => return None,
     };
     if server.is_empty() || share.is_empty() {
         return None;
