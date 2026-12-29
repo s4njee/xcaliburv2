@@ -83,7 +83,7 @@ mod tests {
             crate::settings::install(Default::default(), cx);
             cx.set_global(Visits(Frecency::load(file.clone())));
             visit(&one, cx);
-            assert_eq!(ranked(5, cx), [one.clone()]);
+            assert_eq!(ranked(5, cx), std::slice::from_ref(&one));
             assert!(top(5, cx).is_empty(), "ranking does not check the path");
             let kept = std::fs::read(&file).unwrap();
             let mut prefs = crate::settings::general(cx);

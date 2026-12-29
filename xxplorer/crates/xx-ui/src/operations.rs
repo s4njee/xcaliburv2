@@ -3317,12 +3317,14 @@ impl Render for Operations {
                     .iter()
                     .filter(|&(id, _)| {
                         #[cfg(windows)]
-                        if !self.dismissed.show && self.dismissed.hidden.contains(id) {
-                            return false;
+                        {
+                            self.dismissed.show || !self.dismissed.hidden.contains(id)
                         }
                         #[cfg(unix)]
-                        let _ = id;
-                        true
+                        {
+                            let _ = id;
+                            true
+                        }
                     })
                     .map(|(&id, card)| {
                         let (status, controls) = match &card.state {
