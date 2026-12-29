@@ -131,6 +131,9 @@ groups, with generic labels when the selection spans folders or includes the out
   WinZip AES, ZipCrypto, and 7z with encrypted data or headers. The packaged AES
   batch reports **Skipped** when the user declines the password and continues
   to the next archive.
+  The [0.0.3.19 replay](docs/m4-verification.md#xwin-06-windows-00319-encryption-and-accessibility)
+  exercised all four formats through Open, Test and Extract, checked encrypted
+  RAR diagnostics, and verified the locked tab with Windows UI Automation.
 - [ ] Create AES ZIP and encrypted 7z with hidden names through engine capabilities.
   Explain which names stay visible. Verify with 7-Zip, including a non-ASCII password.
 - [ ] Use only `xc_core::questions::Secret`. Reuse passwords within a batch only by

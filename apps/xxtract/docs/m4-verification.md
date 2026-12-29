@@ -1478,3 +1478,42 @@ from a second account need separate checks.
   7-Zip, remains open. A completed drag into File Explorer, installed
   taskbar progress and notification activation, and the KWin comparison
   also remain open.
+
+### XWIN-06 Windows 0.0.3.19 encryption and accessibility
+
+- The Windows 11 x64 build 26300 verifier passed scoped formatting,
+  strict Clippy, 142 app tests, 34 engine tests, isolated registration,
+  and the exact MSIX and portable package checks.
+  [Source commit 33e033a9](https://github.com/s4njee/xcaliburv2/commit/33e033a99a30e7fe3a4b576f1bb909b1d28f8552)
+- The unsigned MSIX SHA-256 is
+  `dd1c5a21ef488a8bac0319fb89c903562ea8653e1a1e93b6856eec49beac8b1a`.
+  The portable ZIP SHA-256 is
+  `44f382bf924266b9d2e5c8e1132955f6d923c32c7176c826034ad7538725fab1`.
+- The unpacked Explorer handler opened ZipCrypto and AES ZIP, plus 7z
+  with encrypted data or headers. Windows UI Automation read **Password
+  needed** and **Wrong password** in the header-encrypted 7z browser tab.
+  Retry exposed the expected member name. The rejected attempt kept the
+  archive locked.
+- On NTFS the packaged Test commands rejected an incorrect answer and
+  passed on retry for all four formats. Cancelling Extract to folder
+  after a rejected password left the source directory unchanged.
+  Successful extraction produced the same paths and SHA-256 values as
+  7-Zip 26.06. The input archives stayed unchanged, and the Test and
+  Extract jobs ran with only the Shell probe and xxtract in their process
+  groups. The fixture passwords were absent from the sampled histories,
+  settings and logs.
+- Test and Extract reported **Encrypted RAR is unsupported** through
+  the engine's unsupported-method result and an accessible explanation.
+  Neither operation prompted for a password or published files.
+- The packaged Add dialog created AES-256 ZIP with a visible Unicode
+  filename and 7z with encrypted filenames. 7-Zip could list the ZIP
+  filename without the password and required a password to list the
+  7z members. It extracted matching bytes from both archives. AES ZIP
+  used an ASCII password and 7z used a non-ASCII password, passed via the
+  reference tool's standard input. A non-ASCII AES ZIP test worked in
+  xc but failed 7-Zip's Windows integrity check, consistent with the
+  Windows sharing guidance.
+- Workspace formatting reported changes under `tools/xdis`. Workspace
+  Clippy and tests still reached Unix-only code outside xxtract.
+  The signed install, Narrator walkthrough, and KWin artboard comparison
+  remain open.
