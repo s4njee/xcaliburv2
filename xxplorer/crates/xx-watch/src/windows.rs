@@ -15,6 +15,7 @@ use std::sync::{Arc, mpsc::Sender};
 
 use notify::event::Flag;
 use notify::{Event, EventKind, RecursiveMode};
+use xx_winapi::directory::{Directory, rename::NameCase};
 use xx_winapi::folder_watch::{FolderWatch, Heard};
 use xx_winapi::volumes::is_remote;
 
@@ -45,7 +46,7 @@ struct Wanted {
     /// The path asked for, which is `folder` or a file in it.
     whole: PathBuf,
     folder: PathBuf,
-    only: Option<OsString>,
+    only: Option<(OsString, NameCase)>,
     below: bool,
     events: Sender<notify::Result<Event>>,
 }
@@ -55,8 +56,8 @@ impl Wanted {
         let paths: Vec<_> = names
             .into_iter()
             .filter(|name| {
-                (self.only.as_ref()).is_none_or(|only| {
-                    only.to_string_lossy().to_lowercase() == name.to_string_lossy().to_lowercase()
+                (self.only.as_ref()).is_none_or(|(only, case)| {
+                    case.same_name(only, name).unwrap_or_else(|_| only == name)
                 })
             })
             .map(|name| match &self.only {
@@ -98,7 +99,12 @@ impl Native {
     pub(crate) fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
         // A file is watched through its folder.
         let (folder, only) = match path.parent().zip(path.file_name()) {
-            Some((folder, name)) if path.is_file() => (folder.to_owned(), Some(name.to_owned())),
+            Some((folder, name)) if path.is_file() => {
+                let case = Directory::open_verbatim(folder)
+                    .and_then(|directory| directory.name_case())
+                    .unwrap_or(NameCase::Insensitive);
+                (folder.to_owned(), Some((name.to_owned(), case)))
+            }
             _ => (path.to_owned(), None),
         };
         let wanted = Wanted {
@@ -181,5 +187,73 @@ impl Folder for Wanted {
         let _ = self.events.send(Ok(Event::new(EventKind::Other)
             .set_flag(Flag::Rescan)
             .add_path(self.whole.clone())));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::windows::ffi::OsStringExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn a_file_watch_follows_windows_case_matching() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let on_disk = temp.path().join("\u{03c3}.txt");
+        let watched = temp.path().join("\u{03a3}.txt");
+        fs::write(&on_disk, b"original")?;
+        assert!(
+            watched.is_file(),
+            "Windows resolves both spellings to the file"
+        );
+        let (tx, rx) = mpsc::channel();
+        let mut watch = native(tx).map_err(io::Error::other)?;
+        watch
+            .watch(&watched, RecursiveMode::NonRecursive)
+            .map_err(io::Error::other)?;
+        fs::write(&on_disk, b"updated")?;
+        let event = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert!(!event.paths.is_empty() && event.paths.iter().all(|path| path == &watched));
+        assert!(!event.need_rescan());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_watch_keeps_distinct_utf16_names_distinct() {
+        let (tx, rx) = mpsc::channel();
+        let folder = PathBuf::from(r"C:\fixture");
+        let watched = OsString::from_wide(&[0xd800]);
+        let whole = folder.join(&watched);
+        let wanted = Wanted {
+            whole: whole.clone(),
+            folder,
+            only: Some((watched.clone(), NameCase::Insensitive)),
+            below: false,
+            events: tx,
+        };
+        wanted.changed(vec![OsString::from_wide(&[0xd801])]);
+        assert!(rx.try_recv().is_err());
+        wanted.changed(vec![watched]);
+        assert_eq!(rx.try_recv().unwrap().unwrap().paths, [whole]);
+    }
+
+    #[test]
+    fn a_file_watch_uses_the_parent_case_policy() {
+        let (tx, rx) = mpsc::channel();
+        let folder = PathBuf::from(r"C:\fixture");
+        let whole = folder.join("notes");
+        let wanted = Wanted {
+            whole: whole.clone(),
+            folder,
+            only: Some(("notes".into(), NameCase::Sensitive)),
+            below: false,
+            events: tx,
+        };
+        wanted.changed(vec!["Notes".into()]);
+        assert!(rx.try_recv().is_err());
+        wanted.changed(vec!["notes".into()]);
+        assert_eq!(rx.try_recv().unwrap().unwrap().paths, [whole]);
     }
 }
