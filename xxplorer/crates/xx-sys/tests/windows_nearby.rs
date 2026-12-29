@@ -48,24 +48,3 @@ fn a_computer_is_found_until_it_leaves() {
     wait("gone", &|found| found.is_none());
     assert!(other.wait().unwrap().success());
 }
-
-#[test]
-#[ignore = "TEMPORARY"]
-fn raw_goodbyes() {
-    let start = Instant::now();
-    let mut searches = Vec::new();
-    for kind in ["_smb._tcp", "_sftp-ssh._tcp", "_nfs._tcp"] {
-        searches.push(
-            xx_winapi::service_browse::browse(kind, move |answer| {
-                println!("{:>6} {kind} {answer:?}", start.elapsed().as_millis())
-            })
-            .unwrap(),
-        );
-    }
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/announce-computer.py");
-    let mut other = Command::new("python").args([script, "Raw"]).stdin(Stdio::piped()).spawn().unwrap();
-    std::thread::sleep(Duration::from_secs(6));
-    println!("---- bye {:?}", start.elapsed());
-    drop(other.stdin.take());
-    std::thread::sleep(Duration::from_secs(25));
-}

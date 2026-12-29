@@ -12,7 +12,7 @@ use std::net::{Ipv4Addr, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use xx_winapi::service_browse::{self, Browse, Data, Record};
+use xx_winapi::service_browse::{self, Browse, Data, Holds, Record};
 
 use super::{Computer, Neighbourhood, Service};
 
@@ -27,6 +27,7 @@ const SERVICES: [Option<Service>; 6] = [
 ];
 /// How long the computers have to answer a new search.
 const ANSWER: Duration = Duration::from_secs(10);
+const SOON: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(30);
 /// Lookups at a time. Anyone can announce any number of names.
 const LOOKUPS: usize = 32;
@@ -208,11 +209,17 @@ impl Nearby {
             Event::AddressesChanged => {
                 // Perhaps another network: what is still here answers. Several come at a time.
                 for until in self.until.values_mut() {
-                    *until = (*until).min(now + ANSWER + Duration::from_secs(2));
+                    *until = (*until).min(now + ANSWER + SOON);
                 }
-                self.again = Some(now + Duration::from_secs(1));
+                self.ask_again(now);
             }
         }
+    }
+
+    /// Search anew once no more of what led to it comes, for which Windows also forgets what was
+    /// taken back.
+    fn ask_again(&mut self, now: Instant) {
+        self.again = Some(now + SOON);
     }
 
     fn hear(&mut self, service: Option<Service>, records: &[Record], now: Instant) {
@@ -242,12 +249,22 @@ impl Nearby {
                 continue;
             };
             let key = (name.to_owned(), service);
-            if record.seconds == 0 {
-                self.lose(&key);
-                continue;
-            }
+            let until = match record.holds {
+                Holds::For(time) => now + time,
+                Holds::Gone => {
+                    self.lose(&key);
+                    continue;
+                }
+                Holds::PerhapsGone => {
+                    self.ask_again(now);
+                    // It goes unless it answers.
+                    if let Some(until) = self.until.get_mut(&key) {
+                        *until = (*until).min(now + ANSWER + SOON);
+                    }
+                    continue;
+                }
+            };
             self.place.found(name, service, 0);
-            let until = now + Duration::from_secs(record.seconds.into());
             self.until.insert(key.clone(), until);
             let Some((host, port)) =
                 (records.iter().filter(of)).find_map(|record| match &record.data {
@@ -347,11 +364,11 @@ fn address((name, service): &Key, at: &At) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn announced(name: &str, kind: &str, seconds: u32, ip: [u8; 4]) -> Vec<Record> {
+    fn announced(name: &str, kind: &str, holds: Holds, ip: [u8; 4]) -> Vec<Record> {
         let full = format!("{name}.{kind}.local");
         let record = |name: &str, data| Record {
             name: name.to_owned(),
-            seconds,
+            holds,
             data,
         };
         vec![
@@ -386,18 +403,27 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let kind = Service::Sftp.kind();
+        let two_minutes = Holds::For(Duration::from_secs(120));
         let here = |at: &str| vec![("Sam's box v2.1".to_owned(), format!("sftp://{at}:2222"))];
-        let first = announced("Sam's box v2.1", kind, 120, [10, 0, 0, 1]);
+        let first = announced("Sam's box v2.1", kind, two_minutes, [10, 0, 0, 1]);
         assert_eq!(listed(&mut nearby, &first, true), here("10.0.0.1"));
         // The same again isn't looked up again; this computer isn't listed.
         assert_eq!(listed(&mut nearby, &first, false), here("10.0.0.1"));
-        let me = announced("me", kind, 120, [10, 0, 0, 9]);
+        let me = announced("me", kind, two_minutes, [10, 0, 0, 9]);
         assert_eq!(listed(&mut nearby, &me, true), here("10.0.0.1"));
-        let moved = announced("Sam's box v2.1", kind, 120, [10, 0, 0, 2]);
+        let moved = announced("Sam's box v2.1", kind, two_minutes, [10, 0, 0, 2]);
         assert_eq!(listed(&mut nearby, &moved, true), here("10.0.0.2"));
-        let gone = announced("Sam's box v2.1", kind, 0, [10, 0, 0, 2]);
+        let gone = announced("Sam's box v2.1", kind, Holds::Gone, [10, 0, 0, 2]);
         assert_eq!(listed(&mut nearby, &gone, false), []);
         assert_eq!(listed(&mut nearby, &moved, true), here("10.0.0.2"));
+
+        // It may have left: it is asked for, and stays if it answers.
+        let perhaps = announced("Sam's box v2.1", kind, Holds::PerhapsGone, [10, 0, 0, 2]);
+        assert_eq!(listed(&mut nearby, &perhaps, false), here("10.0.0.2"));
+        assert!(nearby.search_is_due(now + SOON));
+        assert_eq!(nearby.until.values().max(), Some(&(now + ANSWER + SOON)));
+        nearby.again = None;
+        assert_eq!(listed(&mut nearby, &moved, false), here("10.0.0.2"));
 
         // Its announcement ends. Shortly before that it is asked for again.
         nearby.began = now;

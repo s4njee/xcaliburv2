@@ -5,6 +5,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{DNS_REQUEST_PENDING, HANDLE};
 use windows_sys::Win32::NetworkManagement::Dns::{
@@ -18,7 +19,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
 use windows_sys::Win32::System::SystemInformation::{
-    ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GetTickCount64,
 };
 
 /// One line of an announcement.
@@ -26,9 +27,37 @@ use windows_sys::Win32::System::SystemInformation::{
 pub struct Record {
     /// Whose it is: `_sftp-ssh._tcp.local`, `FREYA._sftp-ssh._tcp.local` or `freya.local`.
     pub name: String,
-    /// For how many seconds it holds. 0 takes it back.
-    pub seconds: u32,
+    pub holds: Holds,
     pub data: Data,
+}
+
+/// How long a line holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds {
+    For(Duration),
+    /// It is taken back.
+    Gone,
+    /// It may have been taken back. Only another search tells.
+    PerhapsGone,
+}
+
+/// What mDNS recommends, and the longest that is believed.
+const LONGEST: u64 = 4500;
+
+impl Holds {
+    /// `seconds` is what Windows says, `uptime` how many seconds it has been running. When one
+    /// packet announces several services, Windows adds the uptime to the time of all but one (seen
+    /// on Windows Server 2025), so that 0 arrives as the uptime.
+    fn new(seconds: u32, uptime: u64) -> Self {
+        let seconds = u64::from(seconds);
+        if seconds == 0 {
+            Self::Gone
+        } else if seconds.abs_diff(uptime) <= 2 {
+            Self::PerhapsGone
+        } else {
+            Self::For(Duration::from_secs(seconds.min(LONGEST)))
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +142,8 @@ unsafe extern "system" fn answered(
 /// `record` is null or the first of a list from Windows.
 unsafe fn read(mut record: *const DNS_RECORDW) -> Vec<Record> {
     let mut records = Vec::new();
+    // SAFETY: only reads a clock.
+    let uptime = unsafe { GetTickCount64() } / 1000;
     while !record.is_null() {
         // SAFETY: a record of the list; the type says which part of the union is there.
         let one = unsafe { &*record };
@@ -140,7 +171,7 @@ unsafe fn read(mut record: *const DNS_RECORDW) -> Vec<Record> {
             records.push(Record {
                 // SAFETY: a text of Windows.
                 name: unsafe { text(one.pName) },
-                seconds: one.dwTtl,
+                holds: Holds::new(one.dwTtl, uptime),
                 data,
             });
         }
@@ -208,4 +239,20 @@ pub fn computer_name() -> Option<String> {
         )
     };
     (ok != 0 && length > 0).then(|| String::from_utf16_lossy(&name[..length as usize]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_with_the_uptime_in_it_is_doubted() {
+        let seconds = |seconds| Holds::For(Duration::from_secs(seconds));
+        assert_eq!(Holds::new(0, 829), Holds::Gone);
+        assert_eq!(Holds::new(829, 829), Holds::PerhapsGone);
+        assert_eq!(Holds::new(828, 829), Holds::PerhapsGone);
+        assert_eq!(Holds::new(120, 829), seconds(120));
+        assert_eq!(Holds::new(4500 + 829, 829), seconds(4500));
+        assert_eq!(Holds::new(120 + 900_000, 900_000), seconds(4500));
+    }
 }

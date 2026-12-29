@@ -1791,7 +1791,7 @@ fn a_computer_nearby_is_shown_until_it_leaves() {
 
     drop(other.stdin.take());
     assert!(other.wait().unwrap().success());
-    until("it is gone", 20, || {
+    until("it is gone", 30, || {
         mouse.find(name, true).is_none().then_some(())
     });
     assert!(app.0.try_wait().unwrap().is_none());
@@ -2034,6 +2034,51 @@ fn names_in_every_script_are_drawn() {
     }
     let _app = with_the_keyboard(&folder);
     picture("names");
+}
+
+/// WIN-A01, WIN-A04: Compress, Extract Here and Convert are in the menu of files that they
+/// are for.
+#[test]
+#[ignore = "opens windows, types and takes the mouse"]
+fn the_menu_compresses_and_extracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let letter = work.join("letter.txt");
+    fs::write(&letter, "dear reader").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    mouse.menu_at(mouse.wait("letter.txt", false));
+    picture("menu compress");
+    assert!(mouse.find("Convert", false).is_none());
+    mouse.click("Compress\u{2026}");
+    mouse.click("ZIP");
+    thread::sleep(Duration::from_millis(700));
+    picture("compress");
+    press(VK_RETURN);
+    windows.counts("the archive", &work.display().to_string(), 2);
+    let names = || -> Vec<String> {
+        let entries = fs::read_dir(&work).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.ends_with(".zip")).collect()
+    };
+    let [archive] = &names()[..] else {
+        panic!("{:?}", names());
+    };
+
+    fs::remove_file(&letter).unwrap();
+    windows.counts("the archive alone", &work.display().to_string(), 1);
+    mouse.menu_at(mouse.wait(archive, false));
+    picture("menu extract");
+    mouse.click("Extract Here");
+    until("the letter is back", 20, || {
+        (fs::read(&letter).ok()? == b"dear reader").then_some(())
+    });
+    picture("extracted from the menu");
+    assert!(app.0.try_wait().unwrap().is_none());
 }
 
 /// WIN-A05: Extract Here with the keyboard, and Undo.
