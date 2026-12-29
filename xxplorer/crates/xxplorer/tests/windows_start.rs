@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetPixel, ReleaseDC, SRCCOPY,
@@ -23,11 +23,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_SPACE, VK_TAB, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
-    SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SWP_NOACTIVATE, SendMessageTimeoutW,
-    SetCursorPos, SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WM_CLOSE,
-    WM_SETTINGCHANGE,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, PostMessageW,
+    SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SWP_NOACTIVATE,
+    SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos, SystemParametersInfoW,
+    WM_CLOSE, WM_SETTINGCHANGE,
 };
 use windows_sys::core::BOOL;
 use xx_core::session::SessionStore;
@@ -1748,6 +1748,52 @@ fn an_sftp_folder_opens_as_a_drive() {
         (!lines.first()?.starts_with(drive.to_str()?)).then_some(())
     });
     picture("disconnected");
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// WIN-N06: a computer that announces SMB and SFTP is under Network and in Connect via SFTP, where a
+/// click fills in its address. It goes when it leaves.
+#[test]
+#[ignore = "needs Python, opens a window and takes the keyboard and the mouse"]
+fn a_computer_nearby_is_shown_until_it_leaves() {
+    let name = "Xx made-up box";
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/announce-computer.py");
+    let mut other = Command::new("python")
+        .arg(script)
+        .arg(name)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let mut app = with_the_keyboard(&work);
+    let mouse = Mouse::new(&app);
+    mouse.wait(name, true);
+    picture("computer nearby");
+
+    let mut window = RECT::default();
+    // SAFETY: the app's window.
+    assert_ne!(unsafe { GetWindowRect(mouse.window, &mut window) }, 0);
+    mouse.menu_at((window.right - 200, window.bottom - 200));
+    mouse.click("Tools");
+    mouse.click("Connect via SFTP\u{2026}");
+    mouse.click(&format!("{name}, SFTP"));
+    until("its address", 20, || {
+        (mouse.reader.read(mouse.window).iter())
+            .find(|node| node.value.starts_with("sftp://") && node.value.ends_with(":2022"))
+            .map(|node| println!("{}", node.value))
+    });
+    picture("address filled in");
+    press(VK_ESCAPE);
+
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+    until("it is gone", 20, || {
+        mouse.find(name, true).is_none().then_some(())
+    });
     assert!(app.0.try_wait().unwrap().is_none());
 }
 

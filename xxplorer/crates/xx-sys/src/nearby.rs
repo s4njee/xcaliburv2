@@ -8,7 +8,8 @@
 //! feeds it from `dns_sd` (mDNSResponder) on a thread of its own. On Linux (share backlog N13)
 //! it is fed from Avahi (SMB and NFS, `_nfs._tcp`) and from WS-Discovery, which is how Windows
 //! machines announce themselves; there a machine is listed once its address is resolved, as
-//! Linux can't open a Bonjour service name as a host.
+//! Linux can't open a Bonjour service name as a host. Windows is fed from its own DNS service (SMB,
+//! NFS, SFTP and xs) in the same way, without WS-Discovery.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -117,26 +118,27 @@ pub struct Remote {
     pub xs: bool,
     /// The announcement that says where it is.
     pub through: Service,
-    /// Where it is, once resolved (Linux); [`remote_address`] finds it otherwise.
+    /// Where it is, once resolved (Linux and Windows); [`remote_address`] finds it otherwise.
     pub address: Option<String>,
 }
 
 /// `host` as `xs://` or `sftp://`, for Connect via SFTP. Anyone on the network can announce
 /// anything, so a name that isn't a plain host is refused.
-#[cfg_attr(windows, allow(dead_code, reason = "nothing looks for them there yet"))]
 fn ssh_address(xs: bool, host: &str, port: u16) -> Option<String> {
-    let host = host.trim_end_matches('.');
-    let plain = !host.is_empty()
-        && !host.starts_with('-')
-        && (host.bytes()).all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b));
     let service = if xs { Service::Xs } else { Service::Sftp };
-    plain.then(|| resolved_address(service, host, port, None))
+    plain_host(host).then(|| resolved_address(service, host, port, None))
+}
+
+fn plain_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    !host.is_empty()
+        && !host.starts_with('-')
+        && (host.bytes()).all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b))
 }
 
 /// The host of a computer that only `xs-helper` announces: its own name, `freya.local`, if this
 /// computer can look that up. What the announcement gives (`xs-1a2b3c.local`) lasts only as long
 /// as the server runs, and isn't the name whose SSH key is known.
-#[cfg(unix)]
 fn xs_host(name: &str, announced: &str) -> String {
     use std::net::ToSocketAddrs;
     let own = format!("{name}.local");
@@ -178,7 +180,7 @@ pub struct Neighbourhood {
     models: HashMap<String, String>,
     /// Where each service of each machine is, once resolved: `smb://freya.local`.
     addresses: HashMap<(String, Service), String>,
-    /// List a machine only once a service of it is resolved (Linux): its Bonjour name isn't a
+    /// List a machine only once a service of it is resolved (Linux and Windows): its Bonjour name isn't a
     /// host there.
     resolving: bool,
     /// This computer's own names: it is under Locations already, not under Network.
@@ -193,7 +195,7 @@ impl Neighbourhood {
         }
     }
 
-    /// As [`Neighbourhood::new`], listing machines only once resolved (Linux).
+    /// As [`Neighbourhood::new`], listing machines only once resolved (Linux and Windows).
     pub fn resolving(own: impl IntoIterator<Item = String>) -> Self {
         Self {
             resolving: true,
@@ -260,8 +262,12 @@ impl Neighbourhood {
     /// `name`'s `_device-info._tcp` TXT record.
     pub fn device_info(&mut self, name: &str, txt: &[u8]) {
         if let Some(model) = txt_value(txt, "model") {
-            self.models.insert(name.to_owned(), model);
+            self.model(name, model);
         }
+    }
+
+    fn model(&mut self, name: &str, model: String) {
+        self.models.insert(name.to_owned(), model);
     }
 
     /// The computers, by name as people read it (case aside), without this one.
@@ -398,11 +404,10 @@ pub mod wsd;
 #[cfg(target_os = "linux")]
 pub use avahi::watch;
 
-/// Not looked for on Windows yet.
 #[cfg(windows)]
-pub fn watch(_: impl Fn(Vec<Computer>) + Send + 'static) -> std::io::Result<()> {
-    Ok(())
-}
+mod windows;
+#[cfg(windows)]
+pub use windows::watch;
 
 #[cfg(target_os = "macos")]
 mod macos {

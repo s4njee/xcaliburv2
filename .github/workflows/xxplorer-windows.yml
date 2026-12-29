@@ -4,51 +4,37 @@ on:
     branches: ['claude/xxplorer-windows-8-test']
 permissions:
   contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+defaults:
+  run:
+    shell: bash
 jobs:
-  probe:
+  sys:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - run: rustup toolchain install && xxplorer/scripts/fetch-libarchive.sh
+      - run: cargo test --locked -p xx-sys --lib nearby -- --nocapture
+      - if: success() || failure()
+        run: cargo test --locked -p xx-sys --test windows_nearby -- --ignored --nocapture
+  app:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - run: rustup toolchain install && xxplorer/scripts/fetch-libarchive.sh
+      - env:
+          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
+          XXPLORER_TEST_ACCOUNT: 1
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 a_computer_nearby
+      - if: success() || failure()
+        uses: actions/upload-artifact@v4
         with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - run: cargo test --locked -p xx-winapi --lib --no-run
-      - shell: pwsh
-        run: |
-          Get-NetConnectionProfile | Format-List Name,NetworkCategory,InterfaceAlias
-          (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters').EnableMDNS
-          @'
-          """Announces a computer as another machine would, answers searches for it, and takes it back."""
-          import socket, struct, sys, time
-          GROUP = ("224.0.0.251", 5353)
-          def name(s):
-              out = b""
-              for part in s:
-                  b = part.encode(); out += bytes([len(b)]) + b
-              return out + b"\0"
-          kind = ["_sftp-ssh", "_tcp", "local"]
-          me = ["Other box v2.1"] + kind
-          host = ["xx-other", "local"]
-          def rr(n, t, data, ttl, flush=True):
-              return name(n) + struct.pack(">HHIH", t, 0x8001 if flush else 1, ttl, len(data)) + data
-          def packet(ttl):
-              r = [rr(kind, 12, name(me), ttl, False), rr(me, 33, struct.pack(">HHH", 0, 0, 2022) + name(host), ttl), rr(me, 16, b"\x09path=/srv", ttl), rr(host, 1, bytes([10, 9, 8, 7]), ttl)]
-              return struct.pack(">HHHHHH", 0, 0x8400, 0, len(r), 0, 0) + b"".join(r)
-          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("", 5353))
-          mine = socket.gethostbyname(socket.gethostname())
-          s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(GROUP[0]) + socket.inet_aton(mine))
-          s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(mine)); s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
-          print("from", mine, flush=True)
-          t0 = time.time(); life = float(sys.argv[1]); s.settimeout(0.5); last = 0
-          while time.time() - t0 < life:
-              if time.time() - last > 5: s.sendto(packet(120), GROUP); last = time.time()
-              try: data, at = s.recvfrom(9000)
-              except socket.timeout: continue
-              if not data[2] & 0x80 and b"_sftp-ssh" in data:
-                  print(round(time.time() - t0, 1), "asked by", at, flush=True); s.sendto(packet(120), GROUP)
-          s.sendto(packet(0), GROUP); print(round(time.time() - t0, 1), "taken back", flush=True)
-          '@ | Set-Content "$env:RUNNER_TEMP\mdns.py" -Encoding utf8
-          $other = Start-Process python "$env:RUNNER_TEMP\mdns.py 60" -PassThru -NoNewWindow -RedirectStandardOutput "$env:RUNNER_TEMP\other.txt" -RedirectStandardError "$env:RUNNER_TEMP\err.txt"
-          cargo test --locked -p xx-winapi --lib service_browse -- --nocapture
-          Get-Content "$env:RUNNER_TEMP\other.txt", "$env:RUNNER_TEMP\err.txt"
+          name: shots
+          path: ${{ runner.temp }}/shots

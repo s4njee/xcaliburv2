@@ -6,11 +6,19 @@ use std::ffi::c_void;
 use std::io;
 use std::net::Ipv4Addr;
 
-use windows_sys::Win32::Foundation::DNS_REQUEST_PENDING;
+use windows_sys::Win32::Foundation::{DNS_REQUEST_PENDING, HANDLE};
 use windows_sys::Win32::NetworkManagement::Dns::{
     DNS_QUERY_REQUEST_VERSION1, DNS_RECORDW, DNS_SERVICE_BROWSE_REQUEST,
     DNS_SERVICE_BROWSE_REQUEST_0, DNS_SERVICE_CANCEL, DNS_TYPE_A, DNS_TYPE_PTR, DNS_TYPE_SRV,
     DNS_TYPE_TEXT, DnsFree, DnsFreeRecordList, DnsServiceBrowse, DnsServiceBrowseCancel,
+};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW, MibParameterNotification,
+    NotifyUnicastIpAddressChange,
+};
+use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+use windows_sys::Win32::System::SystemInformation::{
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW,
 };
 
 /// One line of an announcement.
@@ -154,50 +162,50 @@ unsafe fn text(at: *const u16) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-    use windows_sys::Win32::NetworkManagement::Dns::*;
-
-    unsafe extern "system" fn done(status: u32, context: *const c_void, _: *const DNS_SERVICE_INSTANCE) {
-        let tx = unsafe { &*context.cast::<mpsc::Sender<u32>>() };
-        let _ = tx.send(status);
+/// Call `changed` whenever this computer gets or loses an address, for as long as the program runs.
+pub fn when_addresses_change(changed: impl Fn() + Send + Sync + 'static) -> io::Result<()> {
+    type Changed = Box<dyn Fn() + Send + Sync>;
+    unsafe extern "system" fn told(
+        changed: *const c_void,
+        _: *const MIB_UNICASTIPADDRESS_ROW,
+        what: MIB_NOTIFICATION_TYPE,
+    ) {
+        // A lease that was only renewed is a changed parameter.
+        if what != MibParameterNotification {
+            // SAFETY: leaked below.
+            unsafe { (*changed.cast::<Changed>())() };
+        }
     }
-
-    #[test]
-    fn probe() {
-        let start = Instant::now();
-        let show = move |what: &str, answer: io::Result<Vec<Record>>| println!("{:>6} ms {what} {answer:#?}", start.elapsed().as_millis());
-        let first = browse("_sftp-ssh._tcp", move |a| show("sftp", a)).unwrap();
-        let _smb = browse("_smb._tcp", move |a| show("smb", a)).unwrap();
-        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let (tx, rx) = mpsc::channel::<u32>();
-        let tx: &'static _ = Box::leak(Box::new(tx));
-        let (name, host) = (wide("Sam's gr\u{fc}n v1.2._sftp-ssh._tcp.local"), wide("xx-test.local"));
-        let ip = u32::from_ne_bytes([10, 1, 2, 3]);
-        let (k, v) = (wide("path"), wide("/srv"));
-        let (ks, vs) = ([k.as_ptr()], [v.as_ptr()]);
-        let instance = unsafe { DnsServiceConstructInstance(name.as_ptr(), host.as_ptr(), &ip, std::ptr::null(), 2222, 0, 0, 1, ks.as_ptr(), vs.as_ptr()) };
-        assert!(!instance.is_null());
-        let request = DNS_SERVICE_REGISTER_REQUEST { Version: 1, pServiceInstance: instance, pRegisterCompletionCallback: Some(done), pQueryContext: (tx as *const mpsc::Sender<u32>).cast_mut().cast(), ..Default::default() };
-        println!("register {}", unsafe { DnsServiceRegister(&request, std::ptr::null_mut()) });
-        println!("registered {:?} at {:?}", rx.recv_timeout(Duration::from_secs(20)), start.elapsed());
-        std::thread::sleep(Duration::from_secs(8));
-        println!("---- second search at {:?}", start.elapsed());
-        let second = browse("_sftp-ssh._tcp", move |a| show("sftp2", a)).unwrap();
-        std::thread::sleep(Duration::from_secs(4));
-        use std::net::ToSocketAddrs;
-        println!("lookup {:?}", ("xx-test.local", 22).to_socket_addrs().map(|a| a.collect::<Vec<_>>()));
-        println!("deregister {} at {:?}", unsafe { DnsServiceDeRegister(&request, std::ptr::null_mut()) }, start.elapsed());
-        println!("gone {:?}", rx.recv_timeout(Duration::from_secs(20)));
-        std::thread::sleep(Duration::from_secs(5));
-        println!("---- stop at {:?}", start.elapsed());
-        drop((first, second));
-        // From here the packets of another machine, sent by the script.
-        std::thread::sleep(Duration::from_secs(2));
-        let _third = browse("_sftp-ssh._tcp", move |a| show("sftp3", a)).unwrap();
-        std::thread::sleep(Duration::from_secs(40));
+    let changed: Changed = Box::new(changed);
+    let changed: &'static Changed = Box::leak(Box::new(changed));
+    let mut handle: HANDLE = std::ptr::null_mut();
+    // SAFETY: the callback's context lives on, and so does the notification.
+    let error = unsafe {
+        NotifyUnicastIpAddressChange(
+            AF_UNSPEC,
+            Some(told),
+            (changed as *const Changed).cast(),
+            false,
+            &mut handle,
+        )
+    };
+    match error {
+        0 => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
     }
+}
+
+/// This computer's name, without its domain.
+pub fn computer_name() -> Option<String> {
+    let mut name = [0u16; 256];
+    let mut length = name.len() as u32;
+    // SAFETY: a buffer and its length.
+    let ok = unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            name.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    (ok != 0 && length > 0).then(|| String::from_utf16_lossy(&name[..length as usize]))
 }

@@ -317,7 +317,7 @@ impl Shell {
                         Some(address) => this.connect_address(address, window, cx),
                         #[cfg(target_os = "macos")]
                         None => this.share_screen_of(clicked.name.clone(), cx),
-                        // Linux lists only machines with an address.
+                        // Linux and Windows list only machines with an address.
                         #[cfg(not(target_os = "macos"))]
                         None => {}
                     }),
