@@ -1459,10 +1459,29 @@ impl Job {
             let item = self.plan.items[index].clone();
             self.return_source(index, &item, &item.source.open()?)?;
         }
+        let stage = self.open_stage(index, Side::Target, target)?;
         if self.states[index].published.is_none() {
+            if let Some(stage) = &stage
+                && look(stage, OsStr::new(ITEM))?.is_some()
+            {
+                let item = &self.plan.items[index];
+                let original = || -> anyhow::Result<bool> {
+                    let source = item.source.open()?;
+                    let name = decode(&item.name)?;
+                    let Some(live) = look(&source, &name)? else {
+                        return Ok(false);
+                    };
+                    Ok(Proof::capture(live)? == item.original)
+                };
+                ensure!(
+                    original().unwrap_or(false),
+                    "The original could not be verified. The staged copy was kept in {}",
+                    self.stage_path(index, Side::Target).join(ITEM).display()
+                );
+            }
             self.return_replaced(index, target)?;
         }
-        if let Some(stage) = self.open_stage(index, Side::Target, target)? {
+        if let Some(stage) = stage {
             clear(&stage, ITEM)?;
             clear(&stage, UPLOAD)?;
             clear(&stage, SYNC)?;
@@ -2023,6 +2042,41 @@ fn numbered(name: &OsStr, count: usize) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discard_keeps_a_staged_copy_when_the_original_is_gone() -> anyhow::Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let source = scratch.path().join("file.bin");
+        let payload = b"contents only in the stage after the source is removed";
+        fs::write(&source, payload)?;
+        let destination = scratch.path().join("destination");
+        fs::create_dir(&destination)?;
+        let jobs = scratch.path().join("jobs");
+        let mut job = Job::create(
+            &jobs,
+            std::slice::from_ref(&source),
+            &destination,
+            Transfer::Copy,
+            |_| Ok(()),
+        )?;
+        job.run(|event| match event {
+            JobProgress::Ready { .. } => Err(io::ErrorKind::Interrupted.into()),
+            _ => Ok(()),
+        })
+        .expect_err("stop with an unpublished copy");
+        let journal = job.path().to_owned();
+        let stage = job.stage_path(0, Side::Target).join(ITEM);
+        fs::remove_file(source)?;
+        drop(job);
+
+        let mut job = Job::open(&journal)?;
+        assert!(job.skip(0).unwrap_err().to_string().contains("was kept"));
+        assert!(job.discard().unwrap_err().to_string().contains("was kept"));
+        assert_eq!(fs::read(&stage)?, payload);
+        assert_eq!(job.run(|_| Ok(()))?.completed, 1);
+        assert_eq!(fs::read(destination.join("file.bin"))?, payload);
+        Ok(())
+    }
 
     #[test]
     fn resume_budgets_a_missing_stage_but_not_a_copy_that_already_landed() -> anyhow::Result<()> {

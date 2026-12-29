@@ -47,13 +47,18 @@ pub fn clear(cx: &mut App) -> std::io::Result<()> {
 
 /// The `n` best folders that still exist.
 pub fn top(n: usize, cx: &App) -> Vec<PathBuf> {
-    cx.try_global::<Visits>()
-        .map(|visits| visits.0.top(n * 2, now()))
-        .unwrap_or_default()
+    ranked(n * 2, cx)
         .into_iter()
         .filter(|path| path.is_dir())
         .take(n)
         .collect()
+}
+
+/// Ranked candidates without checking that their disks or servers are reachable.
+pub(crate) fn ranked(n: usize, cx: &App) -> Vec<PathBuf> {
+    cx.try_global::<Visits>()
+        .map(|visits| visits.0.top(n, now()))
+        .unwrap_or_default()
 }
 
 /// The `n` folders opened last, newest first. Not checked for existence: a menu built while the
@@ -78,6 +83,8 @@ mod tests {
             crate::settings::install(Default::default(), cx);
             cx.set_global(Visits(Frecency::load(file.clone())));
             visit(&one, cx);
+            assert_eq!(ranked(5, cx), [one.clone()]);
+            assert!(top(5, cx).is_empty(), "ranking does not check the path");
             let kept = std::fs::read(&file).unwrap();
             let mut prefs = crate::settings::general(cx);
             prefs.record_recent = false;

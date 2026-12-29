@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, BorrowAppContext, Global};
 use xx_core::pinned::{Pinned, default_file};
 
-struct Store(Pinned);
+pub(crate) struct Store(Pinned);
 impl Global for Store {}
 
 /// Load `pinned.toml` once, at startup.

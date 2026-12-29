@@ -6,12 +6,13 @@
 //! work as they do there. Going anywhere ends the page. Right-click a section's heading to hide
 //! or show sections; the choice is kept with the pinned files (`xx_core::pinned`).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::*,
+    MouseDownEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Task,
+    Window, div, prelude::*,
 };
 use mkit::context_menu::MenuItem;
 use xx_core::dates::{DateFormat, format_date};
@@ -74,10 +75,17 @@ impl Section {
     }
 }
 
-/// The page while it's shown: recent files load in the background.
+/// The page while it's shown. Dropping it also drops the callbacks for its background reads.
+#[derive(Default)]
 pub(super) struct Page {
     recent: Vec<Recent>,
     loaded: bool,
+    frequent: Option<Vec<PathBuf>>,
+    pinned: Vec<PathBuf>,
+    pinned_sizes: HashMap<PathBuf, Option<u64>>,
+    recent_task: Option<Task<()>>,
+    frequent_task: Option<Task<()>>,
+    pinned_task: Option<Task<()>>,
 }
 
 /// A saved network place (Connect to Server's "Save in Network"), shown with the drives.
@@ -139,16 +147,15 @@ impl Shell {
         self.listing.set_filter("");
         self.listing.clear_facets();
         self.listing.clear_selection();
-        self.computer = Some(Page {
-            recent: Vec::new(),
-            loaded: false,
-        });
+        self.computer = Some(Page::default());
+        self.load_computer_frequent(cx);
+        self.load_computer_pins(cx);
         let by_activity = crate::recents::by_activity(cx);
         let load = cx.background_spawn(async move {
             let all = crate::recents::all(by_activity);
             xx_desktop::recent::files(&crate::recents::readable(all), RECENT_LIMIT)
         });
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let recent = load.await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(page) = &mut this.computer {
@@ -158,14 +165,93 @@ impl Shell {
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        });
+        if let Some(page) = &mut self.computer {
+            page.recent_task = Some(task);
+        }
         self.publish(cx);
         cx.notify();
     }
 
+    pub(super) fn observe_computer(cx: &mut Context<Self>) {
+        if cx.has_global::<crate::pinned::Store>() {
+            cx.observe_global::<crate::pinned::Store>(Self::load_computer_pins)
+                .detach();
+        }
+        if cx.has_global::<crate::visits::Visits>() {
+            cx.observe_global::<crate::visits::Visits>(Self::load_computer_frequent)
+                .detach();
+        }
+    }
+
+    fn load_computer_frequent(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.computer else {
+            return;
+        };
+        let candidates: Vec<_> = crate::visits::ranked(FREQUENT_LIMIT * 2, cx)
+            .into_iter()
+            .map(|path| {
+                let network = super::network::on_network_volume(&path, cx);
+                (path, network)
+            })
+            .collect();
+        let load = cx.background_spawn(async move {
+            candidates
+                .into_iter()
+                .filter(|(path, network)| *network || path.is_dir())
+                .map(|(path, _)| path)
+                .take(FREQUENT_LIMIT)
+                .collect()
+        });
+        page.frequent_task = Some(cx.spawn(async move |this, cx| {
+            let folders = load.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.computer {
+                    page.frequent = Some(folders);
+                    this.publish(cx);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn load_computer_pins(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.computer else {
+            return;
+        };
+        let paths = crate::pinned::files(cx);
+        if paths == page.pinned {
+            return;
+        }
+        page.pinned = paths;
+        let local = page
+            .pinned
+            .iter()
+            .filter(|path| !super::network::on_network_volume(path, cx))
+            .cloned()
+            .collect::<Vec<_>>();
+        let load = cx.background_spawn(async move {
+            local
+                .into_iter()
+                .map(|path| {
+                    let size = std::fs::metadata(&path).ok().map(|metadata| metadata.len());
+                    (path, size)
+                })
+                .collect()
+        });
+        page.pinned_task = Some(cx.spawn(async move |this, cx| {
+            let sizes = load.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.computer {
+                    page.pinned_sizes = sizes;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     /// The `Locations` line while the page is shown: `computer:`, the number of items on it,
-    /// "…" while recent files load.
+    /// "…" while the visible lists load.
     pub(super) fn computer_location(&self, cx: &gpui::App) -> Option<(String, usize, bool)> {
         let page = self.computer.as_ref()?;
         let shown = |s: Section| !crate::pinned::section_hidden(s.token(), cx);
@@ -177,7 +263,7 @@ impl Shell {
             n += visible_volumes(cx).len() + saved_servers(cx).len();
         }
         if shown(Section::Frequent) {
-            n += crate::visits::top(FREQUENT_LIMIT, cx).len();
+            n += page.frequent.as_ref().map_or(0, Vec::len);
         }
         if shown(Section::Files) {
             n += crate::pinned::files(cx).len();
@@ -185,7 +271,9 @@ impl Shell {
         if shown(Section::Recent) {
             n += page.recent.len();
         }
-        Some(("computer:".into(), n, !page.loaded))
+        let loading = shown(Section::Recent) && !page.loaded
+            || shown(Section::Frequent) && page.frequent.is_none();
+        Some(("computer:".into(), n, loading))
     }
 
     /// The status bar on the page.
@@ -256,8 +344,8 @@ impl Shell {
             let element = match section {
                 Section::Folders => self.folders_section(p, cx),
                 Section::Drives => self.drives_section(p, cx),
-                Section::Frequent => self.frequent_section(p, cx),
-                Section::Files => self.files_section(p, cx),
+                Section::Frequent => self.frequent_section(page, p, cx),
+                Section::Files => self.files_section(page, p, cx),
                 Section::Recent => self.recent_section(page, p, window, cx),
             };
             if matches!(section, Section::Frequent | Section::Files) {
@@ -624,8 +712,8 @@ impl Shell {
             .into_any_element()
     }
 
-    fn frequent_section(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let folders = crate::visits::top(FREQUENT_LIMIT, cx);
+    fn frequent_section(&self, page: &Page, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let folders = page.frequent.as_deref().unwrap_or_default();
         let rows: Vec<AnyElement> =
             folders
                 .iter()
@@ -653,39 +741,38 @@ impl Shell {
             .min_w(px(300.))
             .child(self.heading(Section::Frequent, None, None, p))
             .when(rows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(p.text_muted)
-                        .child("Folders you open often show here."),
-                )
+                d.child(div().text_size(px(12.)).text_color(p.text_muted).child(
+                    if page.frequent.is_none() {
+                        "Loading…"
+                    } else {
+                        "Folders you open often show here."
+                    },
+                ))
             })
             .children(rows)
             .into_any_element()
     }
 
-    fn files_section(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn files_section(&self, page: &Page, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let files = crate::pinned::files(cx);
         let rows: Vec<AnyElement> = files
             .iter()
             .enumerate()
             .map(|(i, path)| {
-                let meta = std::fs::metadata(path).ok();
-                let size = meta
-                    .as_ref()
-                    .map(|m| format_size(m.len()))
-                    .unwrap_or_else(|| "missing".into());
+                let size = page.pinned_sizes.get(path).copied();
                 let (open, unpin) = (path.clone(), path.clone());
                 let trailing = div()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(p.text_muted)
-                            .child(size),
-                    )
+                    .when_some(size, |row, size| {
+                        row.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.text_muted)
+                                .child(size.map(format_size).unwrap_or_else(|| "missing".into())),
+                        )
+                    })
                     .child(
                         div()
                             .id(("computer-unpin", i))
@@ -716,7 +803,7 @@ impl Shell {
                     i % 2 == 1,
                     p,
                 )
-                .when(meta.is_none(), |d| d.opacity(0.6))
+                .when(size == Some(None), |d| d.opacity(0.6))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.open_or_run(open.clone(), window, cx)
                 }))

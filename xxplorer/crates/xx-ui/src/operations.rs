@@ -7,6 +7,8 @@ mod compare;
 mod conversion_notice;
 mod conversion_queue;
 mod conversion_sleep;
+#[cfg(windows)]
+mod dismissed;
 mod remove;
 mod speed;
 mod system;
@@ -51,6 +53,13 @@ pub(crate) struct JobUi(Entity<Operations>);
 impl Global for JobUi {}
 
 pub(crate) fn job_directory() -> PathBuf {
+    #[cfg(windows)]
+    if std::env::var("XXPLORER_WINDOWS_TEST_PIPE").is_ok_and(|key| key.parse::<u64>().is_ok())
+        && let Some(path) = std::env::var_os("XXPLORER_WINDOWS_TEST_JOBS").map(PathBuf::from)
+        && path.is_absolute()
+    {
+        return path;
+    }
     xx_desktop::xdg::state_home().join("xxplorer/jobs")
 }
 
@@ -69,6 +78,8 @@ pub(crate) fn init_in(dir: PathBuf, cx: &mut App) {
         expanded: BTreeSet::new(),
         expand_new: false,
         reopen: BTreeMap::new(),
+        #[cfg(windows)]
+        dismissed: dismissed::Dismissed::default(),
     });
     cx.set_global(JobUi(operations));
 }
@@ -79,7 +90,7 @@ pub(crate) fn init(cx: &mut App) {
         let root = dir.clone();
         let task = cx.background_spawn(async move {
             (
-                xx_ops::pending_jobs(&root),
+                pending_transfers(&root),
                 archive::pending_archives(&root),
                 xx_ops::pending_attribute_jobs(&root),
                 load_templates(),
@@ -89,8 +100,14 @@ pub(crate) fn init(cx: &mut App) {
             let (pending, archives, attributes, templates) = task.await;
             let _ = this.update(cx, |this: &mut Operations, cx| {
                 this.templates = templates;
-                for job in pending {
-                    this.recover(job);
+                for (job, hidden) in pending {
+                    let id = this.recover(job);
+                    #[cfg(windows)]
+                    if let Some(id) = id.filter(|_| hidden) {
+                        this.dismissed.hidden.insert(id);
+                    }
+                    #[cfg(unix)]
+                    let _ = (id, hidden);
                 }
                 for job in archives {
                     this.recover_archive(job);
@@ -114,11 +131,26 @@ pub(crate) fn init(cx: &mut App) {
             expanded: BTreeSet::new(),
             expand_new: false,
             reopen: BTreeMap::new(),
+            #[cfg(windows)]
+            dismissed: dismissed::Dismissed::default(),
         };
         operations.open_conversion_queue(cx);
         operations
     });
     cx.set_global(JobUi(operations));
+}
+
+fn pending_transfers(root: &Path) -> Vec<(PendingJob, bool)> {
+    xx_ops::pending_jobs(root)
+        .into_iter()
+        .map(|job| {
+            #[cfg(windows)]
+            let hidden = dismissed::marker(&job.journal).is_file();
+            #[cfg(unix)]
+            let hidden = false;
+            (job, hidden)
+        })
+        .collect()
 }
 
 /// How long a cleanly finished transfer's card stays, with its Undo (B17).
@@ -959,6 +991,8 @@ pub(crate) struct Operations {
     /// EXT-JOBS: what clicking a card does to show its job's dialog again; it holds the dialog,
     /// so the dialog's console keeps up while it is closed. Dropped with the card.
     reopen: BTreeMap<usize, Reopen>,
+    #[cfg(windows)]
+    dismissed: dismissed::Dismissed,
 }
 
 /// Shows a job's dialog again, in the window the card was clicked in.
@@ -1006,15 +1040,15 @@ impl Operations {
         cx.notify();
     }
 
-    fn recover(&mut self, job: PendingJob) {
+    fn recover(&mut self, job: PendingJob) -> Option<usize> {
         if self
             .jobs
             .values()
             .any(|card| card.journal.as_ref() == Some(&job.journal))
         {
-            return;
+            return None;
         }
-        self.insert(Card {
+        Some(self.insert(Card {
             operation: CardOperation::Transfer(job.operation),
             destination: job.destination,
             sources: Vec::new(),
@@ -1029,7 +1063,7 @@ impl Operations {
                 ),
                 errors: Vec::new(),
             },
-        });
+        }))
     }
 
     fn recover_attributes(&mut self, job: xx_ops::PendingAttributeJob) {
@@ -1192,6 +1226,10 @@ impl Operations {
     }
 
     fn resume(&mut self, id: usize, resolution: Resolution, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.dismissed.hidden.contains(&id) || self.dismissed.saving.contains(&id) {
+            return;
+        }
         let Some(card) = self.jobs.get_mut(&id) else {
             return;
         };
@@ -3263,15 +3301,29 @@ impl Render for Operations {
         // A card that went takes its dialog with it.
         let jobs = &self.jobs;
         self.reopen.retain(|id, _| jobs.contains_key(id));
+        #[cfg(windows)]
+        let dismissed = self.dismissed.toggle(cx);
+        #[cfg(unix)]
+        let dismissed = None::<Button>;
         div()
             .id("file-operations")
             .max_h(px(244.))
             .overflow_y_scroll()
             .flex_none()
             .child(self.conversion_recovery_view(cx))
+            .children(dismissed)
             .children(
                 self.jobs
                     .iter()
+                    .filter(|&(id, _)| {
+                        #[cfg(windows)]
+                        if !self.dismissed.show && self.dismissed.hidden.contains(id) {
+                            return false;
+                        }
+                        #[cfg(unix)]
+                        let _ = id;
+                        true
+                    })
                     .map(|(&id, card)| {
                         let (status, controls) = match &card.state {
                             State::ConversionQueued => {
@@ -3331,6 +3383,15 @@ impl Render for Operations {
                                         status.clone()
                                     },
                                     controls,
+                                )
+                            }
+                            #[cfg(windows)]
+                            State::Recoverable { status, .. }
+                                if self.dismissed.hidden.contains(&id) =>
+                            {
+                                (
+                                    status.clone(),
+                                    div().child(self.dismissed_button(id, false, cx)),
                                 )
                             }
                             State::Recoverable { status, errors } => {
@@ -3467,6 +3528,12 @@ impl Render for Operations {
                                             this.resume(id, Resolution::Discard, cx);
                                         }),
                                     ));
+                                #[cfg(windows)]
+                                let controls = controls.children(
+                                    (matches!(card.operation, CardOperation::Transfer(_))
+                                        && card.journal.is_some())
+                                    .then(|| self.dismissed_button(id, true, cx)),
+                                );
                                 // MAC-E2: a drive pulled out says so, not "No such file".
                                 let gone = std::iter::once(&card.destination)
                                     .chain(&card.sources)

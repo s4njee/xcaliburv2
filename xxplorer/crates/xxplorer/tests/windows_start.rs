@@ -298,7 +298,10 @@ fn files_are_dragged_to_a_browser_and_back() {
             .map(|(window, _)| window)
     });
 
-    let app = with_the_keyboard(&folder);
+    let windows = Windows::new();
+    let jobs = root.join("jobs");
+    let mut command = windows.command(&[]);
+    let app = with_the_keyboard_from(command.env("XXPLORER_WINDOWS_TEST_JOBS", &jobs), &folder);
     let mouse = Mouse::new(&app);
     // SAFETY: this only queries the primary screen width.
     let screen_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
@@ -420,6 +423,11 @@ fn files_are_dragged_to_a_browser_and_back() {
     assert_eq!(&dropped[..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!(&dropped[12..16], b"IHDR");
     assert_eq!(&dropped[16..24], &[0, 0, 0, 24, 0, 0, 0, 18]);
+    assert!(fs::read_dir(jobs).unwrap().flatten().any(|job| {
+        job.file_name()
+            .to_string_lossy()
+            .ends_with(".windows-v1.jsonl")
+    }));
 }
 
 /// Dragged out of one window, dropped on another: through Windows, as to any program.

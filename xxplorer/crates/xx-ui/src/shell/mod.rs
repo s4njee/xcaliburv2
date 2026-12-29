@@ -784,6 +784,7 @@ impl Shell {
             cx.observe_global::<crate::volumes::Volumes>(Self::volumes_changed)
                 .detach();
         }
+        Self::observe_computer(cx);
         Self::observe_remote_changes(cx);
         Self::observe_drafts(cx);
         Self::observe_libraries(cx);
