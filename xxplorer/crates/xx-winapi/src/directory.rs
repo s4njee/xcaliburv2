@@ -34,10 +34,11 @@ use std::ptr;
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{
-        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_INFORMATION_CLASS, FILE_NON_DIRECTORY_FILE,
-        FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
-        FileFsDeviceInformation, FileRenameInformation, NTCREATEFILE_CREATE_DISPOSITION,
-        NtCreateFile, NtQueryVolumeInformationFile, NtSetInformationFile,
+        FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_DIRECTORY_FILE, FILE_INFORMATION_CLASS,
+        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
+        FILE_SYNCHRONOUS_IO_NONALERT, FileFsDeviceInformation, FileRenameInformation,
+        NTCREATEFILE_CREATE_DISPOSITION, NtCreateFile, NtFlushBuffersFileEx,
+        NtQueryVolumeInformationFile, NtSetInformationFile,
     },
     System::SystemServices::{
         FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE, FILE_REMOVABLE_MEDIA,
@@ -96,6 +97,20 @@ pub enum FlushLimit {
     AccessDenied,
 }
 
+/// How sure a flush has to be when it returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flush {
+    /// It is on the disk.
+    Now,
+    /// It has gone to the drive, whose own memory may still hold it. That is much sooner for many
+    /// small files. Nothing may rely on them before [`Directory::sync_drive`]. Only NTFS makes a
+    /// difference; anywhere else this is [`Now`](Self::Now).
+    ToDrive,
+}
+
+/// The file that [`Directory::sync_drive`] makes for a moment.
+pub const SYNC: &str = ".xxpart-sync";
+
 /// A newly created staging file. Flush the same data handle before closing it, rather than
 /// opening an existing file for write access just to flush it. That open can itself alter NTFS
 /// change time, which the publication and journal must continue to check exactly.
@@ -133,7 +148,11 @@ impl FinishedFile {
 
 impl StagedWriter<'_> {
     pub fn finish(self) -> io::Result<FinishedFile> {
-        let native_status = flush_result(self.writer.0.sync_all())?;
+        self.finish_with(Flush::Now)
+    }
+
+    fn finish_with(self, flush: Flush) -> io::Result<FinishedFile> {
+        let native_status = self.parent.flush_file(&self.writer.0, flush)?;
         let flush_status = self
             .parent
             .flush_limit()?
@@ -454,6 +473,61 @@ impl Directory {
     /// Request a namespace flush on the same directory object without reopening its path.
     /// Missing support or rights downgrades the assurance. Device I/O errors are propagated.
     pub fn flush_namespace(&self) -> io::Result<FlushStatus> {
+        self.flush_namespace_with(Flush::Now)
+    }
+
+    /// Have the drive itself store what [`Flush::ToDrive`] gave it.
+    pub fn sync_drive(&self) -> io::Result<FlushStatus> {
+        if let Some(limit) = self.flush_limit()? {
+            return Ok(FlushStatus::Unconfirmed(limit));
+        }
+        if !matches!(self.0.file_system()?, FileSystem::Ntfs) {
+            return Ok(FlushStatus::Acknowledged);
+        }
+        // Windows says of files that flushing one does this. It doesn't say so of folders.
+        let mut file = self.relative(
+            OsStr::new(SYNC),
+            GENERIC_WRITE | DELETE | ENTRY_ACCESS,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE,
+            FILE_CREATE,
+            0,
+        )?;
+        file.write_all(b"x")?;
+        flush_result(file.sync_all())
+    }
+
+    fn flush_file(&self, file: &File, flush: Flush) -> io::Result<FlushStatus> {
+        /// Neither ReFS nor a server is said to know it.
+        const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+        if flush == Flush::Now
+            || !matches!(self.0.file_system()?, FileSystem::Ntfs)
+            || self.is_remote()?
+        {
+            return flush_result(file.sync_all());
+        }
+        let mut io_status = IO_STATUS_BLOCK::default();
+        // SAFETY: a live synchronous handle and a writable status block. The call takes no
+        // parameters yet, which is said with none of length 0.
+        let status = unsafe {
+            NtFlushBuffersFileEx(
+                file.as_raw_handle(),
+                FLUSH_FLAGS_NO_SYNC,
+                ptr::null(),
+                0,
+                &mut io_status,
+            )
+        };
+        if status == 0 {
+            Ok(FlushStatus::Acknowledged)
+        } else {
+            // Whatever it was, the full one says it better, or does it.
+            flush_result(file.sync_all())
+        }
+    }
+
+    /// [`flush_namespace`](Self::flush_namespace), or only to the drive.
+    pub fn flush_namespace_with(&self, flush: Flush) -> io::Result<FlushStatus> {
         if let Some(limit) = self.flush_limit()? {
             return Ok(FlushStatus::Unconfirmed(limit));
         }
@@ -491,7 +565,7 @@ impl Directory {
                 "Could not recheck the Windows directory flush handle",
             ));
         }
-        flush_result(reopened.0.0.sync_all())
+        self.flush_file(&reopened.0.0, flush)
     }
 
     fn flush_limit(&self) -> io::Result<Option<FlushLimit>> {

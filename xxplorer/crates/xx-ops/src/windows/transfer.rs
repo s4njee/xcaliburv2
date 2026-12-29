@@ -22,6 +22,7 @@ use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::rename::RenameStamp;
+use xx_winapi::directory::{Flush, SYNC};
 use xx_winapi::file_identity::Stamp;
 
 use super::blame::Blame;
@@ -861,6 +862,7 @@ impl Job {
         // What an interrupted copy left. It starts again.
         clear(&stage, ITEM)?;
         clear(&stage, UPLOAD)?;
+        clear(&stage, SYNC)?;
         let mut copier = Copier {
             index,
             report,
@@ -874,12 +876,16 @@ impl Job {
             Path::new(""),
             Path::new(&name),
         )?;
-        let Copier { copied, lost, .. } = copier;
+        let Copier {
+            copied, mut lost, ..
+        } = copier;
         ensure!(
             self.plan.operation == Transfer::Copy || !lost.streams,
             "Moving it would lose data that this disk can't store. The original was kept"
         );
         stage.flush_namespace()?;
+        // Until now the drive's own memory may have held some of it.
+        lost.unconfirmed |= stage.0.sync_drive()? != FlushStatus::Acknowledged;
         let staged = Proof::capture(stage.0.inspect_rename(OsStr::new(ITEM))?)?;
         let mut records = Vec::new();
         if self.plan.operation == Transfer::Move {
@@ -1394,6 +1400,7 @@ impl Job {
         if let Some(stage) = self.open_stage(index, Side::Target, target)? {
             clear(&stage, ITEM)?;
             clear(&stage, UPLOAD)?;
+            clear(&stage, SYNC)?;
             if self.states[index].published.is_some() {
                 clear(&stage, DISPLACED)?;
             }
@@ -1784,7 +1791,7 @@ impl Copier<'_> {
             let before = self.bytes;
             let report = &mut *self.report;
             let copy = to
-                .copy_regular_from(from, name, stamp, new, |count| {
+                .copy_regular_with(from, name, stamp, new, Flush::ToDrive, |count| {
                     report(JobProgress::Copying {
                         index,
                         bytes: before.saturating_add(count),
@@ -1813,7 +1820,8 @@ impl Copier<'_> {
                 &shown,
             )?;
         }
-        self.lost.unconfirmed |= made.flush_namespace()? != FlushStatus::Acknowledged;
+        let flushed = made.0.flush_namespace_with(Flush::ToDrive)?;
+        self.lost.unconfirmed |= flushed != FlushStatus::Acknowledged;
         drop(made);
         self.lost.add(&to.0.finish_directory_copy(new, &source.0)?);
         self.copied.push((below.to_owned(), proof));

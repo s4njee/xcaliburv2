@@ -10,19 +10,12 @@ use std::time::{Duration, Instant};
 
 use xx_ops::{Job, Transfer, Trash, UndoHistory};
 
-fn ours(root: &Path, from: &Path, run: usize) -> Duration {
+fn ours(root: &Path, sources: &[PathBuf], run: usize) -> Duration {
     let to = root.join(format!("ours {run}"));
     fs::create_dir(&to).unwrap();
     let start = Instant::now();
-    let sources = [from.to_owned()];
-    let mut job = Job::create(
-        &root.join("jobs"),
-        &sources,
-        &to,
-        Transfer::Copy,
-        |_| Ok(()),
-    )
-    .unwrap();
+    let mut job =
+        Job::create(&root.join("jobs"), sources, &to, Transfer::Copy, |_| Ok(())).unwrap();
     let outcome = job.run(|_| Ok(())).unwrap();
     let took = start.elapsed();
     assert!(outcome.errors.is_empty(), "{outcome:?}");
@@ -71,14 +64,23 @@ fn copies_take_about_as_long_as_robocopys() {
             fs::write(folder.join(format!("file {file}")), &noise[..8_000]).unwrap();
         }
     }
-    for (what, from) in [
-        ("256 MB in one file", &large),
-        ("2,000 files of 8 kB", &small),
+    let separate = root.join("separate");
+    fs::create_dir(&separate).unwrap();
+    let each: Vec<PathBuf> = (0..300)
+        .map(|file| separate.join(format!("file {file}")))
+        .collect();
+    for file in &each {
+        fs::write(file, &noise[..8_000]).unwrap();
+    }
+    for (what, from, sources) in [
+        ("256 MB in one file", &large, std::slice::from_ref(&large)),
+        ("2,000 files of 8 kB", &small, std::slice::from_ref(&small)),
+        ("300 files of 8 kB, each selected", &separate, &each),
     ] {
         // In turns, so that a slow moment of the PC meets both.
         let mut times: [Vec<f64>; 2] = Default::default();
         for run in 0..4 {
-            times[0].push(ours(&root, from, run).as_secs_f64());
+            times[0].push(ours(&root, sources, run).as_secs_f64());
             times[1].push(robocopy(&root, from, run).as_secs_f64());
         }
         let best = times
