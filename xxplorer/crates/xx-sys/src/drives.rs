@@ -40,12 +40,16 @@ pub use xx_winapi::drive_dialogs::{
     Formatted, format as format_dialog, has_tools, tools as tools_dialog,
 };
 
+/// Before the USB device in the `block` of a drive that has no letter.
+#[cfg(windows)]
+pub(crate) const NO_LETTER: &str = "usb:";
+
 /// Drives by their letters, `E:`.
 #[cfg(windows)]
 mod windows {
     use super::{DriveError, Result};
     use std::time::Duration;
-    use xx_winapi::eject::{Refused, eject as let_go, hardware, holders};
+    use xx_winapi::eject::{Refused, eject as let_go, eject_usb, hardware, holders};
 
     fn error(message: String) -> DriveError {
         DriveError {
@@ -91,6 +95,12 @@ mod windows {
     }
 
     pub(super) fn eject(block: &str) -> Result<()> {
+        if let Some(usb) = block.strip_prefix(super::NO_LETTER) {
+            return eject_usb(usb).map_err(|refused| match refused {
+                Refused::Busy => error("It is in use".into()),
+                Refused::Failed(e) => error(e.to_string()),
+            });
+        }
         let letter = letter(block)?;
         // Asked while it is there.
         let same = hardware(letter).map_err(|e| error(e.to_string()))?.id;
@@ -424,6 +434,20 @@ pub fn unreadable(v: &Volume) -> Option<String> {
         return None;
     }
     if cfg!(windows) {
+        let made_for = match v.fs_type.as_str() {
+            "zfs" => "it has a ZFS pool. Open it on a Linux computer",
+            LINUX => "it was formatted for Linux",
+            LUKS => "it is encrypted with LUKS, which is made for Linux",
+            LVM => "it is part of a Linux volume group (LVM)",
+            "apfs" | "hfs" => "it was formatted for a Mac",
+            _ => "",
+        };
+        if !made_for.is_empty() {
+            return Some(format!(
+                "Windows can't read “{}”: {made_for}. Nothing on it was changed.",
+                v.label
+            ));
+        }
         return (!v.locked).then(|| {
             format!(
                 "Windows can't read “{}”: it isn't formatted, or it was formatted for Linux or a Mac.",

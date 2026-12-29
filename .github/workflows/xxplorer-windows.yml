@@ -38,13 +38,14 @@ jobs:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
         XXPLORER_TEST_ACCOUNT: 1
       run: |
-        $image = Join-Path $env:RUNNER_TEMP "format.vhdx"
-        @("create vdisk file=`"$image`" maximum=300", "attach vdisk", "create partition primary", "format fs=exfat label=XXTEST quick", "assign letter=S") | diskpart | Out-Host
-        $env:XXPLORER_TEST_FORMAT = "S:\"
-        cargo test --locked -p xx-winapi --test windows_drive_dialogs -- --ignored --nocapture
+        foreach ($kind in "6a898cc3-1dd2-11b2-99a6-080020736631", "0fc63daf-8483-4772-8e79-3d69d8477de4") {
+          $image = Join-Path $env:RUNNER_TEMP "$kind.vhdx"
+          @("create vdisk file=`"$image`" maximum=100", "attach vdisk", "convert gpt", "create partition primary id=$kind") | diskpart | Out-Host
+        }
+        Get-Partition | Out-Host
+        cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture made_for_linux
         $failed = $LASTEXITCODE
-        Get-Volume S | Out-Host
-        cargo test --locked -p xx-winapi --lib drive_dialogs
+        cargo test --locked -p xx-sys -p xx-winapi --lib
         $failed += $LASTEXITCODE
         exit $failed
       shell: pwsh

@@ -1173,9 +1173,13 @@ impl Shell {
                 }
                 // Format… (2026-12-03): removable drives udisks2 knows (diskutil on a Mac,
                 // MAC-D5); the dialog says why when one can't be formatted after all.
-                // Windows brings its own dialog, which doesn't take disk images (WIN-H06).
+                // Windows brings its own dialog, also for a drive that it can't read (WIN-H06).
                 if self.attached
-                    && (cfg!(not(windows)) || volume.mount_point.is_some() && !volume.image)
+                    && (cfg!(not(windows))
+                        // Only one with a letter, `E:`.
+                        || !volume.image
+                            && volume.media != xx_sys::mounts::Media::Disc
+                            && volume.block.as_ref().is_some_and(|block| block.len() == 2))
                     && volume.block.is_some()
                     && (volume.removable || volume.can_eject)
                     && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some())

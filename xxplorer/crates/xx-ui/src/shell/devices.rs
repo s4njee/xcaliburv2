@@ -489,11 +489,13 @@ impl Shell {
     #[cfg(windows)]
     pub(super) fn format_in_windows(&mut self, v: Volume, cx: &mut Context<Self>) {
         use xx_sys::drives::Formatted;
-        let Some(mount) = v.mount_point.clone() else {
+        // A drive that Windows can't read has a letter, but isn't open anywhere.
+        let Some(letter) = &v.block else {
             return;
         };
+        let drive = PathBuf::from(format!("{letter}\\"));
         let label = v.label.clone();
-        let mounts = vec![mount.clone()];
+        let mounts = vec![drive.clone()];
         if crate::operations::running_on(&mounts, cx) > 0 {
             self.status_notice(
                 format!("Couldn't format {label}: a job is still using it"),
@@ -502,7 +504,7 @@ impl Shell {
             return;
         }
         self.leave_first(mounts, cx, move |_, cx| {
-            let task = cx.background_spawn(async move { xx_sys::drives::format_dialog(&mount) });
+            let task = cx.background_spawn(async move { xx_sys::drives::format_dialog(&drive) });
             cx.spawn(async move |this, cx| {
                 let text = match task.await {
                     Ok(Formatted::Done) => format!("{label} was formatted"),
