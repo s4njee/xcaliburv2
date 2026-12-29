@@ -762,6 +762,72 @@ pub fn mac_drive_tools(mount: &Path) -> Option<Tools> {
     })
 }
 
+/// The Drive tab on Windows (WIN-H07): the health of the disks under a drive letter. Windows trims
+/// and checks its drives by itself, and "Check or Optimize…" opens its own tools for that.
+#[cfg(windows)]
+pub fn windows_drive_tools(drive: &Path) -> Option<Tools> {
+    let drives: Vec<Health> = (xx_winapi::drive_health::disks(drive).ok()?.into_iter())
+        .map(windows_health)
+        .collect();
+    // Most sticks and virtual disks have nothing to say.
+    let says = |d: &Health| d.verdict != Verdict::Unknown || d.temperature_c.is_some();
+    drives.iter().any(says).then(|| Tools {
+        mount: drive.to_owned(),
+        volume: Volume::Other {
+            fs_type: String::new(),
+        },
+        drives,
+        scrub: None,
+        trim: None,
+    })
+}
+
+#[cfg(windows)]
+fn windows_health(disk: xx_winapi::drive_health::Disk) -> Health {
+    use xx_winapi::drive_health::Verdict as Says;
+    let log = disk.nvme;
+    let from_log = log.map(|log| {
+        // The bits of the NVMe specification, in udisks2's words.
+        let names = [
+            "spare",
+            "temperature",
+            "degraded",
+            "readonly",
+            "volatile_mem",
+            "pmr_readonly",
+        ];
+        let critical: Vec<String> = (names.iter().enumerate())
+            .filter(|(bit, _)| log.critical & (1 << bit) != 0)
+            .map(|(_, name)| (*name).to_owned())
+            .collect();
+        nvme_verdict(&critical, Some(log.worn_percent), log.media_errors, "")
+    });
+    let verdict = match (disk.verdict, from_log) {
+        // The drive says more than Windows does.
+        (_, Some(verdict)) if verdict != Verdict::Good => verdict,
+        (Says::Unhealthy, _) => {
+            Verdict::Failing("Windows reports the drive is failing; back it up now".into())
+        }
+        (Says::Warning, _) => Verdict::Warning(
+            "Windows reports a problem with the drive; keep an eye on it and keep backups".into(),
+        ),
+        (_, Some(verdict)) => verdict,
+        (Says::Healthy, None) => Verdict::Good,
+        (Says::Unknown, None) => Verdict::Unknown,
+    };
+    Health {
+        object: disk.number.to_string(),
+        name: disk.name,
+        serial: disk.serial,
+        rotational: disk.rotational,
+        temperature_c: disk.celsius.map(f64::from),
+        power_on_hours: log.map(|log| log.power_on_hours),
+        worn_percent: log.map(|log| log.worn_percent),
+        selftest: None,
+        verdict,
+    }
+}
+
 /// `pkexec /bin/sh -c SCRIPT sh VALUE`: the value is a positional parameter, never script text.
 fn sh(script: &str, value: OsString) -> Vec<OsString> {
     vec![
@@ -935,6 +1001,48 @@ mod tests {
             nvme_verdict(&[], Some(8), 3, ""),
             Verdict::Warning(_)
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_and_the_drive_say_are_put_together() {
+        use xx_winapi::drive_health::{Disk, NvmeLog, Verdict as Says};
+        let log = |critical| NvmeLog {
+            critical,
+            celsius: Some(38),
+            worn_percent: 8,
+            power_on_hours: 9000,
+            media_errors: 0,
+        };
+        let verdict = |verdict, nvme| {
+            windows_health(Disk {
+                number: 0,
+                name: "Disk".into(),
+                serial: String::new(),
+                rotational: None,
+                verdict,
+                celsius: None,
+                nvme,
+            })
+            .verdict
+        };
+        assert_eq!(verdict(Says::Healthy, None), Verdict::Good);
+        assert_eq!(verdict(Says::Unknown, None), Verdict::Unknown);
+        assert_eq!(verdict(Says::Unknown, Some(log(0))), Verdict::Good);
+        assert_eq!(
+            verdict(Says::Healthy, Some(log(0b1001))),
+            Verdict::Failing(
+                "The drive says its spare capacity is nearly used up and it has gone read-only"
+                    .into()
+            )
+        );
+        for nvme in [None, Some(log(0))] {
+            assert!(matches!(
+                verdict(Says::Unhealthy, nvme),
+                Verdict::Failing(_)
+            ));
+            assert!(matches!(verdict(Says::Warning, nvme), Verdict::Warning(_)));
+        }
     }
 
     #[test]

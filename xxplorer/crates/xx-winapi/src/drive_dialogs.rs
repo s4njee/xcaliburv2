@@ -30,7 +30,7 @@ pub enum Formatted {
 }
 
 /// The number of a drive's letter, for the drive itself and no folder on it.
-fn letter(drive: &Path) -> io::Result<u32> {
+pub(crate) fn letter(drive: &Path) -> io::Result<u32> {
     let mut parts = drive.components();
     let letter = match parts.next() {
         Some(Component::Prefix(prefix)) => match prefix.kind() {

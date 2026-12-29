@@ -315,10 +315,13 @@ impl PropertiesView {
     /// thread; a plain folder only costs a read of mountinfo).
     fn load_drive(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let task = cx.background_spawn(async move {
             xx_sys::udisks::UDisks::system().ok()?.drive_tools(&path)
         });
+        #[cfg(windows)]
+        let task =
+            cx.background_spawn(async move { xx_sys::drive_tools::windows_drive_tools(&path) });
         // diskutil's SMART status and NVMe log (MAC-D11).
         #[cfg(target_os = "macos")]
         let task = cx.background_spawn(async move { xx_sys::drive_tools::mac_drive_tools(&path) });

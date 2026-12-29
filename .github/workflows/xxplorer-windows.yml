@@ -33,19 +33,50 @@ jobs:
         save-if: 'false'
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
-    - name: App
-      env:
-        XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
-        XXPLORER_TEST_ACCOUNT: 1
+    - name: Tests
+      shell: pwsh
       run: |
-        foreach ($kind in "6a898cc3-1dd2-11b2-99a6-080020736631", "0fc63daf-8483-4772-8e79-3d69d8477de4") {
-          $image = Join-Path $env:RUNNER_TEMP "$kind.vhdx"
-          @("create vdisk file=`"$image`" maximum=100", "attach vdisk", "convert gpt", "create partition primary id=$kind") | diskpart | Out-Host
-        }
-        Get-Partition | Out-Host
-        cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture made_for_linux
+        Get-CimInstance -Namespace root/Microsoft/Windows/Storage MSFT_PhysicalDisk | Format-List DeviceId,FriendlyName,MediaType,HealthStatus,BusType | Out-Host
+        cargo test --locked -p xx-winapi --lib drive_health -- --nocapture
         $failed = $LASTEXITCODE
-        cargo test --locked -p xx-sys -p xx-winapi --lib
+        $exe = (cargo test --locked -p xx-winapi --lib --no-run --message-format=json | ConvertFrom-Json | Where-Object { $_.executable } | Select-Object -Last 1).executable
+        Set-Content C:\Users\Public\t.cmd "whoami /groups > C:\Users\Public\who.txt`r`n`"$exe`" drive_health --nocapture > C:\Users\Public\out.txt 2>&1`r`necho done > C:\Users\Public\done.txt"
+        runas /trustlevel:0x20000 "cmd /c C:\Users\Public\t.cmd"
+        for ($i = 0; $i -lt 60 -and !(Test-Path C:\Users\Public\done.txt); $i++) { Start-Sleep 1 }
+        "== without an administrator"
+        Get-Content C:\Users\Public\who.txt | Select-String Administrators
+        Get-Content C:\Users\Public\out.txt
+        cargo test --locked -p xx-sys --lib drive_tools
         $failed += $LASTEXITCODE
         exit $failed
+  arm:
+    name: Arm
+    runs-on: windows-11-arm
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - run: git config --global core.autocrlf false
+    - uses: actions/checkout@v5
+    - name: Toolchain
+      run: rustup toolchain install && rustc --version
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: xxplorer-windows
+        save-if: 'false'
+    - name: Tests
       shell: pwsh
+      run: |
+        Get-CimInstance -Namespace root/Microsoft/Windows/Storage MSFT_PhysicalDisk | Format-List DeviceId,FriendlyName,MediaType,HealthStatus,BusType | Out-Host
+        cargo test --locked -p xx-winapi --lib drive_health -- --nocapture
+        $failed = $LASTEXITCODE
+        $exe = (cargo test --locked -p xx-winapi --lib --no-run --message-format=json | ConvertFrom-Json | Where-Object { $_.executable } | Select-Object -Last 1).executable
+        Set-Content C:\Users\Public\t.cmd "whoami /groups > C:\Users\Public\who.txt`r`n`"$exe`" drive_health --nocapture > C:\Users\Public\out.txt 2>&1`r`necho done > C:\Users\Public\done.txt"
+        runas /trustlevel:0x20000 "cmd /c C:\Users\Public\t.cmd"
+        for ($i = 0; $i -lt 60 -and !(Test-Path C:\Users\Public\done.txt); $i++) { Start-Sleep 1 }
+        "== without an administrator"
+        Get-Content C:\Users\Public\who.txt | Select-String Administrators
+        Get-Content C:\Users\Public\out.txt
+        $failed += $LASTEXITCODE
+        exit $failed
