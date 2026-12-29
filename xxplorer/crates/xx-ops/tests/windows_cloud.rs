@@ -122,6 +122,24 @@ fn renames(f: &Fixture) -> Result {
     Ok(())
 }
 
+fn tags(f: &Fixture) -> Result {
+    let want = ["Rechnung".to_owned(), "für Tee".to_owned()];
+    for name in ["away.txt", "here.txt", "Album"] {
+        let path = f.root.join(name);
+        assert!(xx_core::tags::read(&path).is_empty());
+        xx_core::tags::write(&path, &want).map_err(|error| format!("{name}: {error}"))?;
+        assert_eq!(xx_core::tags::read(&path), want, "{name}");
+    }
+    let names = [(f.root.join("away.txt"), OsString::from("far.txt"))];
+    finish(Job::rename(&f.jobs, &f.root, &names, |_| Ok(()))?)?;
+    assert_eq!(xx_core::tags::read(&f.root.join("far.txt")), want);
+    assert_eq!(f.cloud.downloads(), 1);
+    assert!(online_only(&f.root.join("far.txt")));
+    transfer(f, "far.txt", &f.root.join("Album"), Transfer::Move)?;
+    assert_eq!(xx_core::tags::read(&f.root.join("Album/far.txt")), want);
+    Ok(())
+}
+
 fn makes_folders(f: &Fixture) -> Result {
     let history = UndoHistory::new(&f.jobs);
     for parent in [f.root.clone(), f.root.join("Album")] {
@@ -195,12 +213,13 @@ fn deletes(f: &Fixture) -> Result {
 #[test]
 fn cloud_files_are_handled_like_others() {
     type Step = fn(&Fixture) -> Result;
-    let steps: [(&str, Step); 8] = [
+    let steps: [(&str, Step); 9] = [
         ("copies", copies),
         ("copies into", copies_into),
         ("moves inside", moves_inside),
         ("moves out", moves_out),
         ("renames", renames),
+        ("tags", tags),
         ("makes folders", makes_folders),
         ("recycles", recycles),
         ("deletes", deletes),
