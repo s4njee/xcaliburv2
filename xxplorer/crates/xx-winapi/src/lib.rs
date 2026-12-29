@@ -41,6 +41,7 @@ pub mod shell_item;
 pub mod shell_new;
 mod shell_recycle;
 pub mod shortcut;
+pub mod side_streams;
 pub mod taskbar;
 #[cfg(feature = "test-cloud")]
 pub mod test_cloud;

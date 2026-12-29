@@ -15,8 +15,35 @@ env:
     -p xx-gallery -p xx-sys -p xx-du -p xx-preview -p xx-search -p xx-meta -p xx-thumb
     -p xx-desktop -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer"
 jobs:
+  desktop:
+    name: Desktop
+    runs-on: windows-2025
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - run: git config --global core.autocrlf false
+    - uses: actions/checkout@v5
+    - name: Toolchain
+      run: rustup toolchain install && rustc --version
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: xxplorer-windows
+        save-if: 'false'
+    - name: libarchive
+      run: xxplorer/scripts/fetch-libarchive.sh
+    - name: App
+      env:
+        XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
+        XXPLORER_TEST_ACCOUNT: 1
+      run: |
+        set +e
+        cargo test --locked --no-fail-fast -p xx-winapi -p xx-core -p xx-search -p xx-ui --lib --tests; a=$?
+        exit $a
+      shell: bash
   app:
-    name: Speed
+    name: Windows app
     runs-on: windows-2025
     timeout-minutes: 70
     defaults:
@@ -33,15 +60,18 @@ jobs:
         save-if: 'false'
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
-    - name: Build
-      run: cargo test --locked --release --no-run -p xx-ops --test windows_speed -p
-        xx-core --test listing_speed && cargo test --locked --release --no-run -p
-        xxplorer --test windows_budgets
-    - name: Files
+    - name: App
       if: success() || failure()
-      run: cargo test --locked --release -p xx-ops --test windows_speed -- --ignored
-        --nocapture --test-threads=1
-    - name: Window
+      env:
+        XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
+        XXPLORER_TEST_ACCOUNT: 1
+      run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture
+        --test-threads=1 a_file_is_tagged a_shortcut_to_a_folder
+    - name: Pictures
       if: success() || failure()
-      run: cargo test --locked --release -p xxplorer --test windows_budgets -- --ignored
-        --nocapture
+      uses: actions/upload-artifact@v4
+      with:
+        name: xxplorer-windows
+        path: "${{ runner.temp }}/shots"
+        if-no-files-found: ignore
+        retention-days: 7

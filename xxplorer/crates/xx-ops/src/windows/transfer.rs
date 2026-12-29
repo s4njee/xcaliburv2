@@ -135,6 +135,9 @@ struct Lost {
     /// Only the mark that a file came from the internet, on a disk that can't hold it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     mark: bool,
+    /// What xxplorer itself keeps beside a file, on a disk that can't hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    notes: bool,
     attributes: bool,
     created: bool,
     modified: bool,
@@ -146,12 +149,19 @@ impl Lost {
     fn add(&mut self, differences: &[MetadataDifference]) {
         /// Compressed and encrypted are how the disk keeps a file, not what the file says.
         const STORAGE: u32 = 0x800 | 0x4000;
+        /// See `xx_core::tags` and `xx_core::notes`.
+        const NOTES: [&str; 3] = ["xdg.tags", "xdg.comment", "baloo.rating"];
         for difference in differences {
             match difference {
                 MetadataDifference::NamedStream(name)
                     if name.eq_ignore_ascii_case("Zone.Identifier") =>
                 {
                     self.mark = true;
+                }
+                MetadataDifference::NamedStream(name)
+                    if NOTES.iter().any(|note| name.eq_ignore_ascii_case(note)) =>
+                {
+                    self.notes = true;
                 }
                 MetadataDifference::NamedStream(_) => self.streams = true,
                 MetadataDifference::Attributes { missing, added } => {
@@ -167,6 +177,7 @@ impl Lost {
     fn merge(&mut self, other: Self) {
         self.streams |= other.streams;
         self.mark |= other.mark;
+        self.notes |= other.notes;
         self.attributes |= other.attributes;
         self.created |= other.created;
         self.modified |= other.modified;
@@ -742,6 +753,7 @@ impl Job {
             (lost.attributes, "attributes"),
             (lost.streams, "extra data streams"),
             (lost.mark, "the marks of downloaded files"),
+            (lost.notes, "tags, comments and ratings"),
         ]
         .into_iter()
         .filter_map(|(missing, name)| missing.then_some(name))

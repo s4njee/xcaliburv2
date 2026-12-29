@@ -148,7 +148,7 @@ fn fixed() -> Vec<(
             &["place-add", "place-remove"],
         ),
         (true, Items, "libraries", "Libraries", &["libraries"]),
-        (UNIX, Items, "tags", "Tags", &["tags"]),
+        (true, Items, "tags", "Tags", &["tags"]),
         (
             UNIX,
             Space,

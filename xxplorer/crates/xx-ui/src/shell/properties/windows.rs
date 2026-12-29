@@ -119,15 +119,22 @@ impl PropertiesView {
         p: Palette,
         cx: &Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let (info, flags) = (self.info.as_ref()?, self.flags.as_ref()?);
+        let notes = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            // Not for a whole drive.
+            .when(self.path.parent().is_some(), |d| {
+                d.child(self.notes.clone())
+            });
+        let (Some(info), Some(flags)) = (&self.info, &self.flags) else {
+            return Some(notes.into_any_element());
+        };
         let of_folder = info.entry.is_dir && !info.entry.is_symlink;
         let more =
             Self::action_button(21, "Windows Properties…", Self::open_windows_properties, cx)
                 .variant(Variant::Outline);
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
+        let body = notes
             // A drive has none of its own.
             .when(self.path.parent().is_some(), |d| {
                 d.child(section("Attributes", p))
