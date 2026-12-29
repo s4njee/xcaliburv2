@@ -8,7 +8,11 @@ use std::{
     io,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf, Prefix},
-    sync::{Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{self, Sender},
+    },
+    time::Duration,
 };
 use windows::{
     Win32::{
@@ -47,11 +51,12 @@ pub(crate) struct Receipt(pub(crate) PathBuf);
 pub(crate) fn recycle(
     folder: &Path,
     name: &std::ffi::OsStr,
-    verify: impl FnOnce() -> io::Result<()> + Send,
+    verify: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Receipt> {
-    on_sta(|| {
-        let parent = shell_item(folder)?;
-        let source = shell_item(&folder.join(name))?;
+    let (folder, source) = (folder.to_owned(), folder.join(name));
+    on_warm_sta(verify, move |verify| {
+        let parent = shell_item(&folder)?;
+        let source = shell_item(&source)?;
         let bin = recycle_bin()?;
         // SAFETY: all these COM references are live and confined to this STA. The built-in
         // Transfer handler is bound to a checked filesystem parent, not to arbitrary content.
@@ -71,11 +76,13 @@ pub(crate) fn recover(
     receipt: &Receipt,
     folder: &Path,
     name: &std::ffi::OsStr,
-    verify: impl FnOnce() -> io::Result<()> + Send,
+    verify: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    on_sta(|| {
-        let source = shell_item(&receipt.0)?;
-        let destination = shell_item(folder)?;
+    let (receipt, folder) = (receipt.0.clone(), folder.to_owned());
+    let name = name.to_owned();
+    on_warm_sta(verify, move |verify| {
+        let source = shell_item(&receipt)?;
+        let destination = shell_item(&folder)?;
         let bin = recycle_bin()?;
         let name_units: Vec<_> = name.encode_wide().chain([0]).collect();
         // SAFETY: built-in Recycle Bin Shell folder, with all interfaces living on this STA.
@@ -311,6 +318,114 @@ fn com(error: windows::core::Error) -> io::Error {
     } else {
         io::Error::other(format!("Windows Shell: {error}"))
     }
+}
+
+type Task = Box<dyn FnOnce() + Send>;
+
+/// How long a thread for the Shell waits for more to do. The next of many items comes much sooner.
+const IDLE: Duration = Duration::from_millis(250);
+
+thread_local! {
+    /// The Shell's thread for what this one does.
+    static WARM: RefCell<Option<Warm>> = const { RefCell::new(None) };
+}
+
+struct Warm {
+    tasks: Sender<Task>,
+    /// Held to send a task, and by the thread to stop, so that no task is lost between the two.
+    open: Arc<Mutex<bool>>,
+}
+
+impl Warm {
+    /// Gives the task back if the thread has stopped.
+    fn send(&self, task: Task) -> Result<(), Task> {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*open {
+            return Err(task);
+        }
+        self.tasks.send(task).map_err(|mpsc::SendError(task)| task)
+    }
+}
+
+/// Like [`on_sta`], but the next task soon after goes to the same thread: a new one has to get to
+/// know the Shell's folders again, which takes longer than recycling a file. `verify` runs on the
+/// calling thread, when `task` asks for it.
+fn on_warm_sta<T: Send + 'static>(
+    verify: impl FnOnce() -> io::Result<()>,
+    task: impl FnOnce(&dyn Fn() -> io::Result<()>) -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (ask, asked) = mpsc::channel::<()>();
+    let (answer, answered) = mpsc::channel();
+    let (done, result) = mpsc::channel();
+    let stopped = || io::Error::other("Windows Recycle Bin worker stopped");
+    let task: Task = Box::new(move || {
+        let result = task(&|| {
+            ask.send(()).map_err(|_| stopped())?;
+            answered.recv().map_err(|_| stopped())?
+        });
+        // The caller stops waiting for a question, and takes this.
+        drop(ask);
+        let _ = done.send(result);
+    });
+    WARM.with_borrow_mut(|warm| {
+        let task = match warm {
+            Some(warm) => match warm.send(task) {
+                Ok(()) => return Ok(()),
+                // It had nothing to do for a while.
+                Err(task) => task,
+            },
+            None => task,
+        };
+        let new = warm_sta()?;
+        new.send(task).map_err(|_| stopped())?;
+        *warm = Some(new);
+        Ok::<_, io::Error>(())
+    })?;
+    if asked.recv().is_ok() {
+        let _ = answer.send(verify());
+    }
+    result
+        .recv()
+        .map_err(|_| io::Error::other("Windows Recycle Bin worker panicked"))?
+}
+
+fn warm_sta() -> io::Result<Warm> {
+    let (sender, tasks) = mpsc::channel::<Task>();
+    let open = Arc::new(Mutex::new(true));
+    let its = open.clone();
+    let (ready, started) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("xxplorer-recycle-sta".into())
+        .spawn(move || {
+            // SAFETY: fresh thread. No reserved pointer is passed.
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() };
+            let failed = com.is_err();
+            let _ = ready.send(com.map_err(self::com));
+            if failed {
+                return;
+            }
+            let _apartment = Sta;
+            // As in `on_sta`.
+            let _ = pump();
+            loop {
+                let task = tasks.recv_timeout(IDLE).or_else(|_| {
+                    let mut open = its.lock().unwrap_or_else(PoisonError::into_inner);
+                    let last = tasks.try_recv();
+                    *open = last.is_ok();
+                    last
+                });
+                let Ok(task) = task else { break };
+                task();
+                let _ = pump();
+            }
+        })?;
+    started
+        .recv()
+        .map_err(|_| io::Error::other("Windows Recycle Bin worker stopped"))??;
+    Ok(Warm {
+        tasks: sender,
+        open,
+    })
 }
 
 fn on_sta<T: Send>(task: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {

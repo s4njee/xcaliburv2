@@ -56,4 +56,4 @@ jobs:
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
     - name: Tests
-      run: cargo test --locked --no-fail-fast -p xx-ops --lib --tests
+      run: cargo test --locked --no-fail-fast -p xx-ops -p xx-winapi --lib --tests

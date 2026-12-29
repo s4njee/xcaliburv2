@@ -336,7 +336,8 @@ impl Batch {
         let exact = self.kind == OperationKind::Copy;
         let directory = path.parent().context("Missing Undo folder")?;
         let mut past = Past::read(directory)?;
-        let mut done = fs::OpenOptions::new().append(true).open(path)?;
+        // Without the lines of an Undo that was cut off.
+        self.save(path)?;
         for index in (0..self.items.len()).rev() {
             if self.items[index].done {
                 continue;
@@ -348,11 +349,10 @@ impl Batch {
                 (Err(_), _) => self.save(path)?,
                 // One that is back although the journal doesn't say so is recognized, so the disk
                 // may write these down when it likes.
-                (Ok(_), Inverse::Trashed { .. }) => done.write_all(&done_line(index))?,
-                (Ok(_), _) => {
-                    done.write_all(&done_line(index))?;
-                    done.sync_data()?;
-                }
+                (Ok(_), Inverse::Trashed { .. }) => drop(note_done(path, index)?),
+                (Ok(_), Inverse::Created { .. }) => note_done(path, index)?.sync_data()?,
+                // It says what became of the file.
+                (Ok(_), Inverse::Edited(_) | Inverse::Relinked(_)) => self.save(path)?,
             }
             if let (Inverse::Edited(edited), true) = (&self.items[index].inverse, result.is_ok()) {
                 edited.forget(&past);
@@ -758,11 +758,13 @@ impl UndoHistory {
 
 /// Undo of many items adds a line for each to the journal, since writing all of it again each time
 /// takes longer than the steps themselves.
-fn done_line(index: usize) -> Vec<u8> {
-    format!("\ndone {index};").into_bytes()
+fn note_done(journal: &Path, index: usize) -> io::Result<File> {
+    let mut file = OpenOptions::new().append(true).open(journal)?;
+    file.write_all(format!("\ndone {index};").as_bytes())?;
+    Ok(file)
 }
 
-/// The steps in [`done_line`]s, up to one that was cut off.
+/// The steps that [`note_done`] wrote, up to one that was cut off.
 fn done_lines(bytes: &[u8]) -> impl Iterator<Item = usize> {
     (bytes.split_inclusive(|&byte| byte == b';')).map_while(|line| {
         let line = std::str::from_utf8(line).ok()?;
