@@ -398,6 +398,48 @@ pub fn eject(letter: char) -> Result<(), Refused> {
     }
 }
 
+/// The number of the whole disk that `letter` is on.
+pub fn disk_with(letter: char) -> io::Result<u32> {
+    Ok(disk_of(&volume(letter, 0)?)?.1)
+}
+
+/// The number of the disk that is the USB device `id`, as [`ForeignDrive::usb`] names it.
+pub fn disk_of_usb(id: &str) -> Option<u32> {
+    (disk_nodes().into_iter())
+        .filter_map(|(path, _)| {
+            let device = (OpenOptions::new().access_mode(0))
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(path)
+                .ok()?;
+            disk_of(&device).ok()
+        })
+        .find(|disk| usb_device(*disk).is_some_and(|usb| usb.1 == id))
+        .map(|disk| disk.1)
+}
+
+/// Let go of whole disk `number`, whether it has letters or not.
+pub fn eject_disk(number: u32) -> Result<(), Refused> {
+    let device = open_device(&format!("PhysicalDrive{number}"), 0)?;
+    let disk = disk_of(&device)?;
+    if let Some((usb, _)) = usb_device(disk) {
+        drop(device);
+        return remove_device(usb);
+    }
+    let letters = crate::volumes::letters();
+    let letter = (0..26u8)
+        .filter(|bit| letters & (1 << bit) != 0)
+        .map(|bit| char::from(b'A' + bit))
+        .find(|&letter| volume(letter, 0).is_ok_and(|v| disk_of(&v).ok() == Some(disk)));
+    match letter {
+        Some(letter) => eject(letter),
+        // Windows uses nothing on it, so a card can be taken out.
+        None if bus_of(&device)? == Bus::Card => Ok(()),
+        None => Err(Refused::Failed(io::Error::other(
+            "Windows gave it no drive letter",
+        ))),
+    }
+}
+
 /// Let go of the USB device that [`ForeignDrive::usb`] names.
 pub fn eject_usb(id: &str) -> Result<(), Refused> {
     let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();

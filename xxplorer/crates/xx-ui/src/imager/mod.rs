@@ -1100,9 +1100,12 @@ impl FlashView {
             .child(self.eject.clone())
             .child(div().flex_1())
             .child(small(
-                crate::words::pick(
-                    "Your password is asked for once, by the system.",
-                    "macOS asks for an administrator's password, to open the drive.",
+                crate::words::on_windows(
+                    "Windows asks once whether xxplorer may open the drive.",
+                    crate::words::pick(
+                        "Your password is asked for once, by the system.",
+                        "macOS asks for an administrator's password, to open the drive.",
+                    ),
                 ),
                 p,
             ))

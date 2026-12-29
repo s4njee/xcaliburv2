@@ -15,9 +15,28 @@ use xx_winapi::raw_disk::{self, Disk, Held, Member, Part};
 /// The first argument of the process that holds a drive. The name of a pipe follows.
 pub const HOLD: &str = "--hold-drive";
 
+const WHOLE: &str = r"\\.\PhysicalDrive";
+
 /// Windows' name for a disk, to open it by.
 fn device(disk: &Disk) -> String {
-    format!(r"\\.\PhysicalDrive{}", disk.number)
+    format!("{WHOLE}{}", disk.number)
+}
+
+/// The number in what [`device`] made.
+pub(crate) fn number_of(block: &str) -> Option<u32> {
+    block.strip_prefix(WHOLE)?.parse().ok()
+}
+
+/// The whole disk behind a drive of the sidebar: `E:`, or one that has no letter.
+pub(super) fn whole_disk(block: &str) -> Option<String> {
+    let number = match block.strip_prefix(crate::drives::NO_LETTER) {
+        Some(usb) => xx_winapi::eject::disk_of_usb(usb)?,
+        None if block.len() == 2 && block.ends_with(':') => {
+            xx_winapi::eject::disk_with(block.chars().next()?).ok()?
+        }
+        None => return None,
+    };
+    Some(format!("{WHOLE}{number}"))
 }
 
 fn part_block(disk: &Disk, part: &Part, page_files: &[PathBuf]) -> Block {

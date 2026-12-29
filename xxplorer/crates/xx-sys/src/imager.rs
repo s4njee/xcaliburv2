@@ -142,6 +142,15 @@ pub fn read_snapshot() -> Result<Snapshot, String> {
     Ok(snapshot(&disks))
 }
 
+/// What a [`Snapshot`] calls the drive that the sidebar calls `block`. Only Windows has two names.
+pub fn block_name(block: &str) -> String {
+    #[cfg(windows)]
+    if let Some(whole) = windows::whole_disk(block) {
+        return whole;
+    }
+    block.to_owned()
+}
+
 /// The one folder whose disk images count as drives (`XXPLORER_IMAGER_ALLOW_LOOP`), for tests;
 /// never set in normal use.
 pub fn allowed_loop_folder() -> Option<PathBuf> {

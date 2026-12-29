@@ -56,7 +56,13 @@ impl Stick {
 impl Drop for Stick {
     fn drop(&mut self) {
         let detach = format!("select vdisk file=\"{}\"\ndetach vdisk\n", self.0.display());
-        let _ = std::panic::catch_unwind(|| diskpart(&detach));
+        // It may have been ejected.
+        let script = tempfile::Builder::new().suffix(".txt").tempfile().unwrap();
+        let _ = fs::write(script.path(), detach);
+        let _ = Command::new("diskpart")
+            .arg("/s")
+            .arg(script.path())
+            .output();
         let _ = fs::remove_file(&self.0);
     }
 }
@@ -153,6 +159,23 @@ fn a_drive_is_saved_and_written_to_another() {
     let end = imager::flash(&job, &stop, &|_| stop.store(true, Ordering::Relaxed)).unwrap_err();
     assert!(matches!(end, Failed::Write(_)), "{end:?}");
     imager::flash(&job, &go, &quiet).unwrap();
+
+    // What the sidebar and the Flash view do with it.
+    let start = Instant::now();
+    let letter = loop {
+        match label(target.block.number).and_then(|part| part.mount_points.first().cloned()) {
+            Some(mount) => break mount.display().to_string(),
+            None => assert!(start.elapsed() < Duration::from_secs(20)),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert_eq!(imager::block_name(&letter[..2]), target.block.object);
+    xx_sys::drives::eject(&target.block.object, None).unwrap();
+    let left = imager::read_snapshot().unwrap().blocks;
+    assert!(
+        left.iter().all(|b| b.object != target.block.object),
+        "{left:#?}"
+    );
 }
 
 #[test]
@@ -179,9 +202,7 @@ fn windows_and_other_disk_images_are_refused() {
             parts: Vec::new(),
         };
         let held = imager::windows::hold_through(program, &target, false);
-        let why = held
-            .err()
-            .expect("the process of the administrator decides too");
+        let why = held.expect_err("the process of the administrator decides too");
         assert!(why.starts_with("The drive"), "{why}");
         println!("{}: {why}", whole.device.display());
     }
