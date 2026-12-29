@@ -12,7 +12,9 @@ fn they_are_listed() {
     println!("{volumes:#?}");
     for drive in drives.split(';') {
         assert!(
-            volumes.iter().any(|v| v.path == Path::new(drive)),
+            volumes
+                .iter()
+                .any(|v| v.mount_point.as_deref() == Some(Path::new(drive))),
             "{drive} isn't listed"
         );
     }
