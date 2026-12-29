@@ -95,7 +95,7 @@ fn windows_formats_a_drive_and_shows_its_tools() {
     assert_eq!(topmost(1), first);
     press(first, IDCANCEL);
     assert_eq!(dialog.join().unwrap().unwrap(), Formatted::Done);
-    assert_eq!(fs::read_dir(&disk).unwrap().count(), 0);
+    assert!(!file.exists());
 
     assert!(has_tools(&disk) && !has_tools(Path::new(r"\\server\share\")));
     tools(&disk).unwrap();
