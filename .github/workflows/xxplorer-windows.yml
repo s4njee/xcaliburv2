@@ -20,7 +20,15 @@ jobs:
         with: {persist-credentials: false}
       - run: rustup toolchain install && xxplorer/scripts/fetch-libarchive.sh
       - run: cargo test --locked -p xx-sys --test windows_nearby --no-run 2>&1 | tee built.txt
-      - if: success() || failure()
-        run: |
-          exe=$(sed -n 's/.*(\(.*windows_nearby-.*\.exe\)).*/\1/p' built.txt | tr '\\' '/')
-          for n in 1 2 3; do "$exe" --ignored --nocapture > out.txt 2>&1 && code=0 || code=$?; echo "result $n: $code"; grep "^T\|gone\|test" out.txt; done
+      - run: cargo test --locked -p xx-winapi --lib --no-run 2>&1 | tee built2.txt
+      - run: |
+          tools='/c/Program Files (x86)/Windows Kits/10/Debuggers/x64'
+          near=$(sed -n 's/.*(\(.*windows_nearby-.*\.exe\)).*/\1/p' built.txt | tr '\\' '/')
+          raw=$(sed -n 's/.*(\(.*xx_winapi-.*\.exe\)).*/\1/p' built2.txt | tr '\\' '/')
+          for exe in "$near" "$raw"; do MSYS_NO_PATHCONV=1 "$tools/gflags.exe" /p /enable "$(basename "$exe")" /full; done
+          dbg() { "$tools/cdb.exe" -y 'srv*C:\symbols*https://msdl.microsoft.com/download/symbols' -g -G -c '.lastevent;r;!heap -p -a @rax;!heap -p -a @rcx;!heap -p -a @rbx;!heap -p -a @rdi;kb 12;u dnsapi!DnsServiceBrowseCancel L20;q' "$@" 2>&1 | grep -v ModLoad; }
+          echo "=== raw, nobody"; dbg "$raw" service_browse::tests::raw_again --exact --nocapture | tail -90 || true
+          (sleep 60 | python xxplorer/scripts/announce-computer.py Raw) & sleep 1
+          echo "=== raw, announced"; dbg "$raw" service_browse::tests::raw_again --exact --nocapture | tail -120 || true
+          wait
+          echo "=== nearby"; dbg "$near" --ignored --nocapture | tail -160 || true
