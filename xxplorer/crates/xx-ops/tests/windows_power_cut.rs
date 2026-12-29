@@ -161,6 +161,12 @@ fn fill(folder: &Path) {
         let place = if n % 2 == 0 { "inner" } else { "" };
         fs::write(folder.join(place).join(format!("file {n}")), data).unwrap();
     }
+    // NTFS keeps those of a few hundred bytes among its own notes.
+    fs::create_dir(folder.join("small")).unwrap();
+    for n in 0..400_usize {
+        let data: Vec<u8> = (0..n * 23).map(|i| (i % 247) as u8 ^ n as u8).collect();
+        fs::write(folder.join("small").join(format!("file {n}")), data).unwrap();
+    }
 }
 
 /// Bring a folder to the disk, or to another place on it, and cut the power once the job says
