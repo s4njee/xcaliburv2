@@ -1538,6 +1538,67 @@ fn cloud_folders_are_in_the_sidebar_and_in_searches() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// A picture is converted in the Convert dialog, with the libvips that the user has. The original
+/// goes to the Recycle Bin and comes back with Undo.
+#[test]
+#[ignore = "opens a window, takes the keyboard and the mouse, and needs libvips"]
+fn a_picture_is_converted() {
+    if Command::new("vips").arg("--version").output().is_err() {
+        println!("skipped: no libvips");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let made = Command::new("vips")
+        .args(["gaussnoise", "photo.png[compression=1]", "640", "480"])
+        .current_dir(&work)
+        .status();
+    assert!(made.unwrap().success());
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    let here = work.display().to_string();
+    windows.counts("the folder", &here, 1);
+    press(VK_HOME);
+    press_with(&[VK_CONTROL, VK_SHIFT], b'E'.into());
+    let accept = mouse.wait("Convert 1 image", false);
+    thread::sleep(Duration::from_secs(1));
+    picture("convert");
+    // Where it goes and what becomes of the original are further down.
+    // SAFETY: moves the pointer over the options and turns the wheel.
+    unsafe {
+        SetCursorPos(400, 560);
+        mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -120 * 20, 0);
+    }
+    thread::sleep(Duration::from_millis(700));
+    mouse.click("Move originals to Recycle Bin afterwards");
+    thread::sleep(Duration::from_millis(500));
+    picture("convert-options");
+    click(accept.0, accept.1);
+    until("the original's removal", 20, || {
+        (!work.join("photo.png").exists()).then_some(())
+    });
+    picture("converted");
+    // The preset puts it in a folder beside the picture.
+    let result = work.join("converted").join("photo.webp");
+    until("the picture", 20, || result.exists().then_some(()));
+    assert_eq!(&fs::read(&result).unwrap()[8..12], b"WEBP");
+    until("no stage", 5, || {
+        (fs::read_dir(work.join("converted")).unwrap().count() == 1).then_some(())
+    });
+    // Undo brings the original back. The new file took no other's place, so it stays.
+    windows.counts("the folder without it", &here, 1);
+    press_with_ctrl(b'Z'.into());
+    until("Undo", 15, || work.join("photo.png").exists().then_some(()));
+    windows.counts("the folder with it", &here, 2);
+    picture("convert-undone");
+    assert!(result.exists());
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// How many of the files' area's pixels have a colour of their own, looking at every second one.
 fn colourful() -> usize {
     let (left, top, width, height) = (205, 100, 770, 580);
@@ -2734,6 +2795,11 @@ fn a_screen_reader_reads_the_window() {
         );
     };
 
+    // The window describes itself only once someone asks.
+    until("a description", 15, || {
+        let nodes = reader.read(window);
+        nodes.iter().any(|node| node.name == "Home").then_some(())
+    });
     let folder = look("a folder");
     for name in [
         "Home",
