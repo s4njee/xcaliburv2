@@ -1667,7 +1667,13 @@ fn a_file_is_tagged_and_found_by_its_tag() {
     item("New tag…");
     // Nobody else has this one.
     let tag = format!("Test{}", windows.key);
-    answer(&tag);
+    picture("new tag");
+    write(&tag);
+    thread::sleep(Duration::from_millis(300));
+    picture("new tag typed");
+    press(VK_RETURN);
+    thread::sleep(Duration::from_millis(700));
+    picture("new tag given");
     until("the tag", 15, || {
         (xx_core::tags::read(&file) == [tag.as_str()]).then_some(())
     });

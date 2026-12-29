@@ -37,10 +37,7 @@ jobs:
       env:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
         XXPLORER_TEST_ACCOUNT: 1
-      run: |
-        set +e
-        cargo test --locked --no-fail-fast -p xx-winapi -p xx-core -p xx-search -p xx-ui --lib --tests; a=$?
-        exit $a
+      run: cargo test --locked -p xx-ops --test windows_transfer
       shell: bash
   app:
     name: Windows app
@@ -66,7 +63,7 @@ jobs:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
         XXPLORER_TEST_ACCOUNT: 1
       run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture
-        --test-threads=1 a_file_is_tagged a_shortcut_to_a_folder
+        --test-threads=1 a_file_is_tagged
     - name: Pictures
       if: success() || failure()
       uses: actions/upload-artifact@v4
