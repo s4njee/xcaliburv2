@@ -107,7 +107,7 @@ impl Rules {
     #[cfg(windows)]
     pub fn of(folder: &Path) -> Rules {
         use xx_winapi::directory::{Directory, rename::NameCase};
-        let case = std::fs::canonicalize(folder)
+        let case = xx_winapi::file_identity::real_path(folder)
             .and_then(|folder| Directory::open_verbatim(&folder)?.name_case());
         Rules {
             case_sensitive: matches!(case, Ok(NameCase::Sensitive)),

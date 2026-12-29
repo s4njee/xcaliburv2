@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, ensure};
-use xx_winapi::file_identity::{FileId, MetadataHandle, Stamp, VolumeGuid};
+use xx_winapi::file_identity::{FileId, MetadataHandle, Stamp, VolumeGuid, real_path};
 
 use super::Dir;
 use super::shell::refusal;
@@ -47,7 +47,7 @@ pub struct ItemId(FileId, Option<VolumeGuid>);
 
 impl ItemId {
     pub fn of(path: &Path) -> io::Result<Self> {
-        let stamp = MetadataHandle::open(&fs::canonicalize(path)?)?.stamp()?;
+        let stamp = MetadataHandle::open(&real_path(path)?)?.stamp()?;
         Ok(stamp.into())
     }
 }

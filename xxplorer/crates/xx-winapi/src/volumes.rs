@@ -48,7 +48,7 @@ pub fn free_space(folder: &Path) -> io::Result<(u64, u64)> {
 /// mounted in. Links on the way are followed, so `path` has to be there. Two paths on one volume
 /// get the same answer.
 pub fn root_of(path: &Path) -> io::Result<PathBuf> {
-    let real = wide(path.canonicalize()?.as_os_str())?;
+    let real = wide(crate::file_identity::real_path(path)?.as_os_str())?;
     // The root is no longer than the path, but for a last backslash.
     let mut root = vec![0; real.len() + 2];
     // SAFETY: `real` is NUL-terminated and `root` as long as it is said to be.
@@ -104,13 +104,39 @@ pub fn is_unnamed(letter: u8) -> bool {
     if named != 0 {
         return false;
     }
-    let letter = [root[0], root[1], 0];
+    // One made by `subst` is a folder of another drive, and leads there.
+    device(letter).is_some_and(|device| !device.starts_with(&wide_text(r"\??\")))
+}
+
+/// What the drive `letter` stands for inside Windows, such as `\Device\HarddiskVolume3`.
+fn device(letter: u8) -> Option<Vec<u16>> {
+    let letter = [u16::from(letter), u16::from(b':'), 0];
     let mut target = [0; 1024];
-    // SAFETY: as above.
+    // SAFETY: `letter` is NUL-terminated and `target` as long as it is said to be.
     let length =
         unsafe { QueryDosDeviceW(letter.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
-    // One made by `subst` is a folder of another drive, and leads there.
-    length != 0 && !String::from_utf16_lossy(&target[..4]).starts_with(r"\??\")
+    let end = target.iter().position(|&unit| unit == 0)?;
+    (length != 0 && end != 0).then(|| target[..end].to_vec())
+}
+
+fn wide_text(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// `\\?\X:\folder` for `\Device\…\folder`, the path of an item on a drive that a program makes.
+pub(crate) fn with_letter(path: &Path) -> Option<PathBuf> {
+    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let mask = letters();
+    (b'A'..=b'Z')
+        .filter(|letter| mask & (1 << (letter - b'A')) != 0)
+        .find_map(|letter| {
+            let rest = path.strip_prefix(&device(letter)?[..])?;
+            (rest.first() == Some(&u16::from(b'\\')) && is_unnamed(letter)).then(|| {
+                let mut found = wide_text(&format!(r"\\?\{}:", char::from(letter)));
+                found.extend_from_slice(rest);
+                OsString::from_wide(&found).into()
+            })
+        })
 }
 
 /// What kind of drive a letter stands for.

@@ -27,6 +27,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileBasicInfo, FileCompressionInfo, FileIdInfo, FileStandardInfo,
     GETFINALPATHNAMEBYHANDLE_FLAGS, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+    VOLUME_NAME_NT,
 };
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_CLOUD;
 
@@ -188,6 +189,20 @@ pub struct MetadataHandle(pub(crate) File);
 /// Where an open file is now.
 pub fn path_of(file: &std::fs::File) -> io::Result<PathBuf> {
     MetadataHandle(file.try_clone()?).final_path(VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)
+}
+
+/// [`std::fs::canonicalize`], also on a drive that a program makes, where that fails: see
+/// [`is_unnamed`](crate::volumes::is_unnamed).
+pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path).or_else(|error| {
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .map_err(|_| error)?;
+        MetadataHandle(file).final_path(VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)
+    })
 }
 
 /// Whether the item at `path` is one a cloud provider keeps, such as everything in OneDrive's
@@ -461,6 +476,19 @@ impl MetadataHandle {
     }
 
     fn final_path(&self, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<PathBuf> {
+        self.windows_path(flags).or_else(|error| {
+            // Windows finds a letter only for a drive that it can name (WIN-N07).
+            if flags & (VOLUME_NAME_GUID | VOLUME_NAME_NT) != 0 {
+                return Err(error);
+            }
+            self.windows_path(flags | VOLUME_NAME_NT)
+                .ok()
+                .and_then(|path| crate::volumes::with_letter(&path))
+                .ok_or(error)
+        })
+    }
+
+    fn windows_path(&self, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<PathBuf> {
         let mut buffer = vec![0u16; 260];
         loop {
             let capacity = buffer.len() as u32;
@@ -830,6 +858,7 @@ mod tests {
     fn a_share_says_the_same_id_as_the_drive() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let root = std::fs::canonicalize(temp.path())?;
+        assert_eq!(super::real_path(temp.path())?, root);
         std::fs::create_dir_all(root.join("one/two"))?;
         for i in 0..40 {
             std::fs::write(root.join(format!("one/{i}")), b"1")?;
@@ -883,7 +912,10 @@ mod tests {
         assert_eq!(share, key(r"\\?\UNC\nas\PHOTOS\"));
         assert_ne!(share, key(r"\\?\UNC\nas\Photo\s"));
         assert_ne!(share, key(r"\\?\UNC\other\Photos\"));
-        assert_eq!(key(r"\\?\C:\Photos"), None);
+        let drive = key(r"\\?\X:\Photos");
+        assert!(drive.is_some());
+        assert_eq!(drive, key(r"\\?\x:\"));
+        assert_ne!(drive, key(r"\\?\Y:\Photos"));
     }
 
     #[test]

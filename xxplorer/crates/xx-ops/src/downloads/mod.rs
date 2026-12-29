@@ -1151,7 +1151,7 @@ fn volume(folder: &Path) -> Option<u64> {
 
 #[cfg(windows)]
 fn volume(folder: &Path) -> Option<u64> {
-    let folder = folder.canonicalize().ok()?;
+    let folder = xx_winapi::file_identity::real_path(folder).ok()?;
     xx_core::draft::identity(&folder)
         .map(|(volume, _)| volume)
         .ok()
