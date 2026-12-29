@@ -421,7 +421,7 @@ mod tests {
         let perhaps = announced("Sam's box v2.1", kind, Holds::PerhapsGone, [10, 0, 0, 2]);
         assert_eq!(listed(&mut nearby, &perhaps, false), here("10.0.0.2"));
         assert!(nearby.search_is_due(now + SOON));
-        assert_eq!(nearby.until.values().max(), Some(&(now + ANSWER + SOON)));
+        assert_eq!(nearby.until.values().min(), Some(&(now + ANSWER + SOON)));
         nearby.again = None;
         assert_eq!(listed(&mut nearby, &moved, false), here("10.0.0.2"));
 

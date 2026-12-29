@@ -89,6 +89,7 @@ pub fn browse(
     reply: impl Fn(io::Result<Vec<Record>>) + Send + Sync + 'static,
 ) -> io::Result<Browse> {
     let name: Vec<u16> = format!("{kind}.local").encode_utf16().chain([0]).collect();
+    let name: &'static [u16] = if std::env::var_os("XX_LEAK").is_some() { Vec::leak(name) } else { unsafe { std::slice::from_raw_parts(name.as_ptr(), name.len()) } };
     let reply: Reply = Box::new(reply);
     // Windows may still answer while a search is being stopped, and doesn't say which answer is the
     // last. So this is never freed: some bytes for each search.
@@ -255,4 +256,24 @@ mod tests {
         assert_eq!(Holds::new(4500 + 829, 829), seconds(4500));
         assert_eq!(Holds::new(120 + 900_000, 900_000), seconds(4500));
     }
+
+    fn all() -> Vec<Browse> {
+        ["_smb._tcp", "_nfs._tcp", "_sftp-ssh._tcp", "_xs._tcp", "_xs._udp", "_device-info._tcp"]
+            .into_iter()
+            .map(|kind| browse(kind, move |a| println!("{kind} {:?}", a.map(|r| r.len()))).unwrap())
+            .collect()
+    }
+    fn wait(ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    #[test]
+    fn raw_cancel() { let s = all(); wait(3000); drop(s); wait(4000); }
+    #[test]
+    fn raw_again() { let s = all(); wait(3000); drop(s); println!("again"); let s = all(); wait(6000); drop(s); wait(2000); }
+    #[test]
+    fn raw_pause() { let s = all(); wait(3000); drop(s); wait(3000); println!("again"); let s = all(); wait(6000); drop(s); wait(2000); }
+    #[test]
+    fn raw_keep() { let _s = all(); wait(3000); println!("again"); let _t = all(); wait(6000); std::process::exit(0); }
+    #[test]
+    fn raw_apart() { let s = all(); wait(3000); for one in s { drop(one); wait(300); } println!("again"); let s = all(); wait(6000); for one in s { drop(one); wait(300); } }
 }
