@@ -110,6 +110,18 @@ impl Timing {
         stall
     }
 
+    pub(crate) fn presented_since(&self, since_us: u64) -> bool {
+        self.frames
+            .back()
+            .is_some_and(|frame| frame.submitted >= since_us)
+    }
+
+    pub(crate) fn drawing_ms(&self) -> Option<f64> {
+        self.frames
+            .back()
+            .map(|f| f.submitted.saturating_sub(f.upload_started) as f64 / 1000.)
+    }
+
     pub(crate) fn gaps(&self, now_us: u64) -> Value {
         let cutoff = now_us.saturating_sub(WINDOW_US);
         Value::Array(self.gaps.iter().filter(|gap| gap.ended >= cutoff).map(|gap| {

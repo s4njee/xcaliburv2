@@ -34,6 +34,9 @@ pub struct Check {
     pub what: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    /// A diagnostic suitable for sharing. Only a source-code literal may be supplied here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shareable: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -43,25 +46,32 @@ struct Report {
 }
 
 impl Report {
-    fn add(&mut self, level: Level, what: impl Into<String>, fix: Option<String>) {
+    fn add(
+        &mut self,
+        level: Level,
+        what: impl Into<String>,
+        fix: Option<String>,
+        shareable: Option<&'static str>,
+    ) {
         self.checks.push(Check {
             area: self.area.clone(),
             level,
             what: what.into(),
             fix,
+            shareable,
         });
     }
     fn ok(&mut self, what: impl Into<String>) {
-        self.add(Level::Ok, what, None);
+        self.add(Level::Ok, what, None, None);
     }
     fn info(&mut self, what: impl Into<String>) {
-        self.add(Level::Info, what, None);
+        self.add(Level::Info, what, None, None);
     }
-    fn warn(&mut self, what: impl Into<String>, fix: impl Into<String>) {
-        self.add(Level::Warn, what, Some(fix.into()));
+    fn warn(&mut self, shareable: &'static str, what: impl Into<String>, fix: impl Into<String>) {
+        self.add(Level::Warn, what, Some(fix.into()), Some(shareable));
     }
-    fn bad(&mut self, what: impl Into<String>, fix: impl Into<String>) {
-        self.add(Level::Fail, what, Some(fix.into()));
+    fn bad(&mut self, shareable: &'static str, what: impl Into<String>, fix: impl Into<String>) {
+        self.add(Level::Fail, what, Some(fix.into()), Some(shareable));
     }
 }
 
@@ -165,12 +175,14 @@ fn windows_backend(paths: &Paths, report: &mut Report) {
     match xv_server::platform::gamepad_driver() {
         Ok(()) => report.ok("ViGEmBus is available for virtual Xbox 360 controllers"),
         Err(error) => report.warn(
+            "Virtual controllers are unavailable. Check the Windows gamepad driver.",
             format!("Windows virtual Xbox controllers are unavailable ({error:#})"),
             "if ViGEmBus is absent, run xv server --install-gamepad-driver in a Windows terminal, then restart xv server",
         ),
     }
     match xv_server::platform::displays() {
         Ok(displays) if displays.is_empty() => report.warn(
+            "No desktop displays were found. Run xv from a desktop session with an active display.",
             "DXGI reports no displays attached to the desktop",
             "run xv doctor from an interactive Windows session with an active display",
         ),
@@ -191,6 +203,7 @@ fn windows_backend(paths: &Paths, report: &mut Report) {
             }
         }
         Err(error) => report.warn(
+            "Display enumeration failed. Check the graphics driver.",
             format!("DXGI output enumeration failed ({error})"),
             "run xv doctor from the Windows desktop and check the graphics driver",
         ),
@@ -217,6 +230,7 @@ fn windows_backend(paths: &Paths, report: &mut Report) {
             list_profiles(report, "encode", "Windows FFmpeg encoders", &profiles);
         }
         Err(error) => report.warn(
+            "Video encoder detection failed. Check the graphics driver and available encoders.",
             format!("Windows encoder probe failed ({error:#})"),
             "check the graphics driver and available video encoders in the FFmpeg build",
         ),
@@ -228,6 +242,7 @@ fn windows_input(report: &mut Report, status: Option<&xv_ctl::ServerStatus>) {
     let fix = "use a window at the server's integrity level or restart with xv server --elevated to allow control of administrator windows";
     if let Some(window) = status.and_then(|status| status.last_blocked_input_window.as_deref()) {
         report.warn(
+            "Windows blocked remote input to an elevated window. Check the integrity level of xv and the window.",
             format!("Windows last blocked remote input to the elevated window {window:?}"),
             fix,
         );
@@ -239,6 +254,7 @@ fn windows_input(report: &mut Report, status: Option<&xv_ctl::ServerStatus>) {
         .and_then(xv_server::platform::blocked_foreground_window);
     match foreground {
         Ok(Some(window)) => report.warn(
+            "Windows will block remote input to the elevated foreground window.",
             format!("Windows blocks input to the elevated foreground window {window:?}"),
             fix,
         ),
@@ -263,12 +279,14 @@ fn linux_gamepad_access(report: &mut Report) {
             Ok(_) => report.ok(format!("{path} is readable and writable for {purpose}")),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 report.warn(
+                    "A controller device is missing. Check the host kernel modules.",
                     format!("{path} is missing for {purpose}"),
                     format!("load the {module} kernel module on the server"),
                 );
             }
             Err(error) => {
                 report.warn(
+                    "A controller device cannot be opened. Check the server account’s device permissions.",
                     format!("{path} cannot be opened for {purpose} ({error})"),
                     "grant read/write access to the account running xv server through the server's device policy",
                 );
@@ -323,6 +341,7 @@ fn this_computer(paths: &Paths, r: &mut Report) {
         .collect();
     if links.is_empty() {
         r.bad(
+            "No network interfaces are available. Connect to a network.",
             "no network interfaces besides loopback",
             "connect to a network",
         );
@@ -350,11 +369,13 @@ fn this_computer(paths: &Paths, r: &mut Report) {
         let what = |state: &str| format!("{}  {}, {state}, {addrs}", l.name, l.kind.name());
         match (l.up, l.addrs.iter().any(|a| a.is_ipv4())) {
             (Some(false), _) if l.kind == Kind::Wired => r.warn(
+                "A wired port has no link. Check the cable and the other end.",
                 what("no link"),
                 "it has an address, so it was meant to be used: check the cable and the other end",
             ),
             (Some(false), _) => r.info(what("down")),
             (_, false) if l.kind == Kind::Wired => r.warn(
+                "A wired link has no IPv4 address. Check DHCP or the static network settings.",
                 what(&format!("link up{speed}")),
                 "the link is up but has no IPv4 address: is DHCP running on it, or does it need a \
                  static address in the same subnet as the other end?",
@@ -391,6 +412,7 @@ fn grants(r: &mut Report, fix: bool) {
                 .status()
                 .is_ok_and(|s| s.success());
         r.warn(
+            "A macOS privacy grant is missing. Run xv doctor --fix locally to review it.",
             format!(
                 "{}: not allowed for this program, which xv needs {}",
                 g.name, g.why
@@ -606,6 +628,7 @@ fn path_to(paths: &Paths, host: &str, opts: &Options, r: &mut Report) -> bool {
     for (text, addr) in &resolved {
         if addr.is_none() {
             r.bad(
+                "A host name could not be resolved. Check the spelling or use its address.",
                 format!("{text}: the name does not resolve"),
                 "check the spelling, or use the address; `xv list` shows servers announced here",
             );
@@ -618,6 +641,7 @@ fn path_to(paths: &Paths, host: &str, opts: &Options, r: &mut Report) -> bool {
         .collect();
     if addrs.is_empty() {
         r.bad(
+            "There was no address to try. Check discovery or add the host by address.",
             "no address to try",
             "connect once with `xv HOST` using its address, or start `xv server` there with mDNS on",
         );
@@ -652,6 +676,7 @@ fn path_to(paths: &Paths, host: &str, opts: &Options, r: &mut Report) -> bool {
                     }
                 } else {
                     r.bad(
+                        "A different host identity answered. Compare fingerprints before pairing again.",
                         format!(
                             "{text} {via_text}: a different xv server answers ({})",
                             short_fingerprint(&p.fingerprint)
@@ -681,6 +706,7 @@ fn path_to(paths: &Paths, host: &str, opts: &Options, r: &mut Report) -> bool {
             .collect();
         if !idle.is_empty() {
             r.warn(
+                "The route uses Wi-Fi and a wired port has no link. Check the cable.",
                 format!("{host} is reached over Wi-Fi, and wired ports {} have no link", idle.join(", ")),
                 "if a cable should connect them, check it; xv prefers a wired route when there is one",
             );
@@ -701,6 +727,7 @@ fn path_to(paths: &Paths, host: &str, opts: &Options, r: &mut Report) -> bool {
             if lost > 0 || p.jitter_ms > 10.0 || p.avg_ms > 30.0 {
                 let wifi = iface::towards(addr).is_some_and(|i| i.kind == Kind::Wifi);
                 r.warn(
+                    "The route showed high latency, jitter, or loss. Check for a faster route.",
                     line,
                     if wifi {
                         "this Wi-Fi path will stutter and crackle: use a wired link if there is one \
@@ -733,11 +760,13 @@ fn path_to(paths: &Paths, host: &str, opts: &Options, r: &mut Report) -> bool {
             t.frames, t.mbps, t.lost
         )),
         (_, Ok(_)) => r.bad(
+            "The server accepted a stream but video did not arrive. Check the viewer’s firewall.",
             format!("{text} accepted a stream but no video arrived in 2 s"),
             "UDP from the server's media port (control port + 1, normally 47811) is blocked: check \
              this computer's firewall, and that nothing between rewrites UDP",
         ),
         (_, Err(e)) => r.warn(
+            "The test stream failed to start. Check the viewer’s connection error.",
             format!("the test stream did not start: {e:#}"),
             "see the message; `xv HOST` shows the same error",
         ),
@@ -754,12 +783,14 @@ fn explain_silence(text: &str, addr: SocketAddr, via: &str, error: &str, r: &mut
     let answers_ping = p.as_ref().is_some_and(|p| p.received > 0);
     if local_network_denied && answers_ping {
         r.bad(
+            "macOS Local Network access appears blocked. Review Local Network permissions.",
             format!("{text} {via}: macOS refuses to send to it (\"{error}\")"),
             "Local Network privacy blocks this program: System Settings › Privacy & Security › \
              Local Network, then turn on xv (or the terminal app running it)",
         );
     } else if answers_ping {
         r.bad(
+            "The host answers ping but xv does not answer. Check sharing and the firewall.",
             format!(
                 "{text} {via}: the computer answers ping, but xv does not answer on UDP {}",
                 addr.port()
@@ -772,17 +803,20 @@ fn explain_silence(text: &str, addr: SocketAddr, via: &str, error: &str, r: &mut
         );
     } else if p.as_ref().is_some_and(|p| p.unreachable) {
         r.bad(
+            "There was no reply on the local link. Check the cable and subnet.",
             format!("{text} {via}: nothing answers at this address on the link (no ARP reply)"),
             "the link is up but no machine has this address on it: check the cable goes to the right \
              computer, and that both ends have addresses in the same subnet",
         );
     } else if p.is_some() {
         r.bad(
+            "There was no reply to xv or ping. Check whether the host is awake and reachable.",
             format!("{text} {via}: no answer to xv or to ping"),
             "the computer may be asleep, off, or on another network; or a firewall drops everything",
         );
     } else {
         r.bad(
+            "The server did not reply. Check sharing and the firewall.",
             format!("{text} {via}: no answer ({error})"),
             "is `xv server` running there, and is UDP open to it?",
         );
@@ -919,6 +953,11 @@ mod tests {
             devices: 1,
             input_ms_ago: None,
             own_viewer: false,
+            paused_until: None,
+            curtain_available: false,
+            viewers_control: false,
+            watchers: Vec::new(),
+            lock_on_leave: None,
         };
         let mut report = Report::default();
         windows_input(&mut report, Some(&status));

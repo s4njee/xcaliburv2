@@ -49,6 +49,7 @@ PROJECTS = {
     "apps/xview": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
     "xxplorer": {"run": None, "deny": False, "fmt": True, "apt": "gui"},
     "apps/xxtract": {"run": None, "deny": True, "fmt": True, "apt": "gui"},
+    "apps/xxv": {"run": "-p xxv --bin xxv", "deny": True, "fmt": True, "apt": "gui"},
 }
 # The generated man pages and completions (plan.md CONTRACT-2): each of these projects' tests
 # checks its own against its command line, so a change there checks them all.

@@ -313,6 +313,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "blackbird-tokens"
+version = "0.1.0"
+
+[[package]]
 name = "blake2"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4725,6 +4729,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "blackbird-tokens",
  "glob",
  "jiff 0.2.46",
  "libc",

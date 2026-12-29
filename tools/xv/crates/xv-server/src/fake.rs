@@ -34,6 +34,31 @@ impl FakePlatform {
 }
 
 impl DesktopPlatform for FakePlatform {
+    fn supports_apps(&self) -> bool {
+        true
+    }
+
+    fn app_details(&self) -> Vec<streetlight_proto::control::AppDetails> {
+        vec![streetlight_proto::control::AppDetails {
+            id: "fixture-game".into(),
+            name: "Fixture Game".into(),
+            launch_uri: None,
+            artwork_url: None,
+        }]
+    }
+
+    fn app_artwork(&self, app: &streetlight_proto::control::AppDetails) -> Option<Vec<u8>> {
+        (app.id == "fixture-game").then(|| include_bytes!("../fixtures/game-cover.png").to_vec())
+    }
+
+    fn launch_app(&self, app: &streetlight_proto::control::AppDetails) -> Result<(), String> {
+        if app.id == "fixture-game" {
+            Ok(())
+        } else {
+            Err("unknown fixture game".into())
+        }
+    }
+
     fn start(&self, epoch: u64, format: &StreamFormat) -> Result<(), String> {
         tracing::info!(epoch, ?format, "fake capture started");
         *self.active.lock().unwrap() = Some((epoch, format.clone()));

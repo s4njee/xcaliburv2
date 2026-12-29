@@ -113,6 +113,7 @@ pub struct Config {
     /// Per saved host, by name: overrides `[viewer]` for that host (XV-204).
     pub hosts: BTreeMap<String, ViewerDefaults>,
     pub modes: ModeProfiles,
+    pub(crate) shortcuts: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, clap::ValueEnum)]
@@ -278,7 +279,16 @@ impl Config {
                 "mode goes in [viewer] or [hosts.NAME], not in [modes]",
             ));
         }
+        xv_ctl::shortcuts::Shortcuts::parse(&config.shortcuts).map_err(serde::de::Error::custom)?;
         Ok(config)
+    }
+
+    pub(crate) fn session_shortcuts(&self) -> xv_ctl::shortcuts::Shortcuts {
+        xv_ctl::shortcuts::Shortcuts::parse(&self.shortcuts).expect("shortcuts validated at load")
+    }
+
+    pub(crate) fn shortcut_overridden(&self, key: &str) -> bool {
+        self.shortcuts.contains_key(key)
     }
 
     /// A host can override its chosen mode, which in turn overrides general viewer settings.
