@@ -42,7 +42,8 @@ jobs:
         --test-threads=1 a_drive_says
     - name: Lib
       if: success() || failure()
-      run: cargo test --locked -p xx-winapi -p xx-sys --lib drive_ -- --nocapture
+      run: cargo test --locked --no-fail-fast -p xx-winapi -p xx-ui --lib && cargo
+        test --locked -p xx-ops --lib --test windows_trash --test windows_transfer
     - name: Pictures
       if: success() || failure()
       uses: actions/upload-artifact@v4

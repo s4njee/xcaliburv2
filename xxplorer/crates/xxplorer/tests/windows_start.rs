@@ -2354,8 +2354,14 @@ fn a_drive_says_how_it_is() {
     mouse.click("Drive");
     thread::sleep(Duration::from_secs(1));
     picture("drive health");
-    mouse.wait(&tools.drives[0].name, false);
-    mouse.wait(tools.drives[0].verdict.label(), false);
+    // The temperature may change meanwhile.
+    let disk = &tools.drives[0];
+    let said = format!("{}: {}", disk.name, disk.verdict.label());
+    until("the health", 10, || {
+        let nodes = mouse.reader.read(mouse.window);
+        let mut nodes = nodes.into_iter();
+        nodes.find(|node| node.name.starts_with(&said)).map(|_| ())
+    });
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
