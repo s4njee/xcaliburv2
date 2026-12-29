@@ -1,69 +1,46 @@
 ---
+name: xxplorer (Windows)
 'on':
   push:
     branches:
     - claude/xxplorer-windows-6
-name: xxplorer (Windows)
 permissions:
   contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
-  PACKAGES: "-p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-archive -p xx-ops
-    -p xx-gallery -p xx-sys -p xx-du -p xx-preview -p xx-search -p xx-meta -p xx-thumb
-    -p xx-desktop -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer"
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+  CARGO_PROFILE_RELEASE_STRIP: symbols
 jobs:
-  sftp:
-    name: SFTP
+  xxplorer-windows:
+    name: xxplorer (windows-x86_64)
     runs-on: windows-2025
-    timeout-minutes: 80
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 90
     steps:
-    - run: git config --global core.autocrlf false
-    - uses: actions/checkout@v5
-    - name: Toolchain
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Rust
       run: rustup toolchain install && rustc --version
-    - uses: Swatinem/rust-cache@v2
-      with:
-        key: xxplorer-windows-app
-        save-if: 'false'
     - name: libarchive
+      shell: bash
       run: xxplorer/scripts/fetch-libarchive.sh
-    - name: Build
+    - name: Build the installer
+      shell: pwsh
       run: |
-        cargo test --locked -p xxplorer --test windows_start --no-run
-        cargo test --locked -p xx-sys -p xx-ops --tests --no-run
-    - name: SFTP
-      shell: pwsh -NoProfile -File xxplorer/scripts/windows-limit.ps1 -Minutes 35
-        -Script {0}
+        # An older one too, to upgrade from.
+        xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/old" -Version 0.0.9
+        xxplorer/scripts/package-windows.ps1 -Output "$env:RUNNER_TEMP/out" -NoBuild
+    - name: Install, upgrade and remove it
+      shell: pwsh
       run: |
-        cargo test --locked -p xx-sys --test sftp_windows -- --ignored without
-        $failed = $LASTEXITCODE
-        . ./xxplorer/scripts/windows-sftp.ps1
-        cargo test --locked -p xx-sys --test sftp_windows -- --ignored --nocapture --test-threads=1 --skip without --skip others
-        $failed += $LASTEXITCODE
-        # Another account, and the file operations' own tests.
-        $env:XXPLORER_TEST_SFTP_RUN = "$PWD/xxplorer/scripts/windows-sftp-others.ps1"
-        cargo test --locked -p xx-sys --test sftp_windows -- --ignored --nocapture others
-        $failed += $LASTEXITCODE
-        # Drives that other programs make (WIN-N07).
-        . ./xxplorer/scripts/windows-winfsp-drives.ps1
-        $failed += $drivesFailed
-        # In the app's own window.
-        $env:XXPLORER_TEST_SHOTS = Join-Path $env:RUNNER_TEMP 'shots'
-        $env:XXPLORER_TEST_ACCOUNT = 1
-        cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 sftp a_program_makes
-        $failed += $LASTEXITCODE
-        exit $failed
-    - name: Pictures
-      if: success() || failure()
-      uses: actions/upload-artifact@v4
+        $name = 'xxplorer-windows-x86_64.msi'
+        xxplorer/scripts/try-installer.ps1 "$env:RUNNER_TEMP/old/$name" "$env:RUNNER_TEMP/out/$name"
+    - uses: actions/upload-artifact@v7
       with:
-        name: xxplorer-windows-sftp
-        path: "${{ runner.temp }}/shots"
-        if-no-files-found: ignore
-        retention-days: 7
+        name: xxplorer-windows-x86_64
+        path: "${{ runner.temp }}/out/*"
+        if-no-files-found: error

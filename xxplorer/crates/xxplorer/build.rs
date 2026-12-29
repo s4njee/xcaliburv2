@@ -1,5 +1,5 @@
 //! Icons and version details for the Windows programs (WIN-B08). The manifest (high DPI, no
-//! administrator rights) comes with GPUI. Other systems get their icons from `assets/` when
+//! administrator rights) comes with GPUI; package-windows.ps1 adds long paths to it. Other systems get their icons from `assets/` when
 //! xxplorer is installed.
 
 #[cfg(windows)]
