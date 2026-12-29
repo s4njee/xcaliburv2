@@ -521,6 +521,7 @@ impl Directory {
         if status == 0 {
             Ok(FlushStatus::Acknowledged)
         } else {
+            eprintln!("step: no-sync refused: {status:#x}");
             // Whatever it was, the full one says it better, or does it.
             flush_result(file.sync_all())
         }

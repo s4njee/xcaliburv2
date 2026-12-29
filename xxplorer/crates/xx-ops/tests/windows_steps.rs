@@ -68,4 +68,32 @@ fn steps() {
         log.write_all(&[7; 200]).unwrap();
         log.sync_data().unwrap();
     });
+    for threads in [1_u32, 4, 8, 16, 32] {
+        for flush in [Flush::Now, Flush::ToDrive] {
+            let made = root.join(format!("p {threads} {flush:?}"));
+            fs::create_dir(&made).unwrap();
+            let into = Directory::open_verbatim(&verb.join(made.file_name().unwrap())).unwrap();
+            let next = std::sync::atomic::AtomicU32::new(0);
+            let start = Instant::now();
+            std::thread::scope(|scope| {
+                for _ in 0..threads {
+                    scope.spawn(|| {
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if i >= n {
+                                break;
+                            }
+                            let name = i.to_string();
+                            let name = OsStr::new(&name);
+                            let stamp = from.observe_entry(name).unwrap();
+                            into.copy_regular_with(&from, name, stamp, name, flush, |_| Ok(()))
+                                .unwrap();
+                        }
+                    });
+                }
+            });
+            let each = start.elapsed().as_secs_f64() * 1e6 / f64::from(n);
+            println!("step: {threads} threads, {flush:?}: {each:.0} us a file");
+        }
+    }
 }
