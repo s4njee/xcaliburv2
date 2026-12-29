@@ -127,7 +127,7 @@ pub(crate) fn ask<I, T: Default>(device: &File, code: u32, input: Option<&I>) ->
     Ok(answer)
 }
 
-fn disk_of(device: &File) -> io::Result<(u32, u32)> {
+pub(crate) fn disk_of(device: &File) -> io::Result<(u32, u32)> {
     let number: STORAGE_DEVICE_NUMBER =
         ask::<(), _>(device, IOCTL_STORAGE_GET_DEVICE_NUMBER, None)?;
     Ok((number.DeviceType, number.DeviceNumber))
@@ -281,7 +281,7 @@ pub fn disks() -> Vec<String> {
     disk_nodes().into_iter().map(|(path, _)| path).collect()
 }
 
-fn text(wide: &[u16]) -> String {
+pub(crate) fn text(wide: &[u16]) -> String {
     let end = wide.iter().position(|&unit| unit == 0);
     String::from_utf16_lossy(&wide[..end.unwrap_or(wide.len())])
 }

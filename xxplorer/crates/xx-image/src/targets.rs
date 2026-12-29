@@ -156,6 +156,8 @@ const VOLUME_MEMBERS: &[(&str, &str)] = &[
     ("linux_raid_member", "RAID"),
     ("zfs_member", "ZFS"),
     ("bcache", "bcache"),
+    ("storage_spaces", "Storage Spaces"),
+    ("dynamic_disk", "dynamic disk"),
 ];
 
 fn removable_bus(bus: &str) -> bool {

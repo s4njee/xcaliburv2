@@ -34,20 +34,15 @@ jobs:
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
     - name: App
-      if: success() || failure()
       env:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
         XXPLORER_TEST_ACCOUNT: 1
-      run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture
-        --test-threads=1 a_drive_says
-    - name: Lib
-      if: success() || failure()
-      run: cargo test --locked -p xx-winapi -p xx-sys --lib drive_ -- --nocapture
-    - name: Pictures
-      if: success() || failure()
-      uses: actions/upload-artifact@v4
-      with:
-        name: xxplorer-windows
-        path: "${{ runner.temp }}/shots"
-        if-no-files-found: ignore
-        retention-days: 7
+      run: |
+        $folder = "D:\imager"; New-Item -ItemType Directory $folder | Out-Null
+        $env:XXPLORER_IMAGER_ALLOW_LOOP = $folder
+        cargo test --locked -p xx-winapi -p xx-sys --lib -- --nocapture raw_disk imager
+        $failed = $LASTEXITCODE
+        cargo test --locked -p xxplorer --test windows_imager -- --ignored --nocapture --test-threads=1
+        $failed += $LASTEXITCODE
+        exit $failed
+      shell: pwsh

@@ -130,7 +130,10 @@ pub(super) fn fingerprint() -> Vec<(String, Option<PathBuf>)> {
         .map(|disk| (disk.id, disk.mount_point))
         .collect();
     #[cfg(windows)]
-    return Vec::new();
+    return xx_sys::imager::windows::fingerprint()
+        .into_iter()
+        .map(|disk| (disk, None))
+        .collect();
     #[cfg(target_os = "linux")]
     return std::fs::read_dir("/sys/block")
         .into_iter()

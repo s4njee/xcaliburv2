@@ -8,6 +8,7 @@
 //! dialog and hands back the open descriptor over a socket; no root helper, and the password
 //! never passes through here. That path couldn't be tried over ssh (spike notes in
 //! `spikes/mac-imager/RESULTS.md`). On Linux udisks2 opens it ([`linux`]).
+//! On Windows the app itself does, started once more as an administrator ([`windows`]).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,15 +19,15 @@ use xx_image::targets::{self, Block, Changed, Drive, Identity, Snapshot, Target}
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(windows)]
+pub mod windows;
 
 /// Whether images can be written here. The app offers nothing where they can't. On Linux it is
+/// and Windows it is
 /// off until someone has run it on a real desktop: `XXPLORER_IMAGER=1`, or the test folder,
 /// turns it on.
 pub fn available() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if cfg!(windows) {
-        return false;
-    }
     cfg!(target_os = "macos")
         || *ON.get_or_init(|| {
             std::env::var_os("XXPLORER_IMAGER").is_some_and(|v| v == "1")
@@ -61,20 +62,18 @@ fn open(snapshot: &Snapshot, target: &Target) -> Result<(linux::BlockDisk, usize
 }
 
 #[cfg(windows)]
-const UNAVAILABLE: &str = "Writing and saving disk images isn't available on Windows yet";
-
-#[cfg(windows)]
-fn open(_: &Snapshot, _: &Target) -> Result<(std::fs::File, usize), String> {
-    Err(UNAVAILABLE.into())
+fn open(_: &Snapshot, target: &Target) -> Result<(windows::BlockDisk, usize), String> {
+    windows::open(target, true)
 }
 
 #[cfg(windows)]
-fn open_for_reading(_: &Snapshot, _: &Target) -> Result<(std::fs::File, usize), String> {
-    Err(UNAVAILABLE.into())
+fn open_for_reading(_: &Snapshot, target: &Target) -> Result<(windows::BlockDisk, usize), String> {
+    windows::open(target, false)
 }
 
 /// Once the device is closed: have the system see what is on it now.
 fn rescan(_target: &Target) {
+    // On Windows the disk does it when it is let go.
     // macOS looks by itself when the raw device closes.
     #[cfg(target_os = "linux")]
     if let Err(e) = crate::udisks::UDisks::system().and_then(|u| u.rescan(&_target.block.object)) {
@@ -127,7 +126,7 @@ pub fn snapshot(disks: &crate::format::Snapshot) -> Snapshot {
 /// Every disk, read now.
 #[cfg(windows)]
 pub fn read_snapshot() -> Result<Snapshot, String> {
-    Err(UNAVAILABLE.into())
+    windows::read_snapshot().map_err(|e| e.to_string())
 }
 
 /// Every disk, read now.
@@ -365,6 +364,7 @@ fn open_for_reading(
 }
 
 fn mount_again(_snapshot: &Snapshot, target: &Target) {
+    // Windows does it by itself, once somebody looks at the drive.
     #[cfg(windows)]
     let _ = target;
     #[cfg(target_os = "macos")]
