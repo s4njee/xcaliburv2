@@ -1656,10 +1656,8 @@ fn a_file_is_tagged_and_found_by_its_tag() {
     windows.counts("the folder", &work.display().to_string(), 1);
     let item = |name: &str| {
         let at = until(name, 10, || {
-            // One with a tick is a check box to Windows.
-            ["menu item", "check box"]
-                .iter()
-                .find_map(|kind| mouse.reader.middle(mouse.window, kind, name))
+            // One with a tick is no "menu item" to Windows.
+            mouse.find(name, false)
         });
         click(at.0, at.1);
         thread::sleep(Duration::from_millis(500));
