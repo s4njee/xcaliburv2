@@ -14,7 +14,6 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::PinnedDir;
-use super::edit::Past;
 use super::rename::{Proof, decode, encode};
 use super::transfer::{Job, look};
 use super::trash::Trash;
@@ -140,11 +139,7 @@ impl Again {
     /// Every step can be done: nothing has changed since the Undo.
     fn check(&self) -> anyhow::Result<()> {
         let (target, folder, made_for_it, items) = match self {
-            Self::Steps(steps) => {
-                // They are done from the last to the first.
-                return (steps.iter().enumerate())
-                    .try_for_each(|(index, step)| step.check(&steps[index + 1..]));
-            }
+            Self::Steps(steps) => return steps.iter().try_for_each(Inverse::check),
             Self::Moves {
                 target,
                 folder,
@@ -244,7 +239,7 @@ impl UndoHistory {
                     let Some(step) = steps.last_mut() else {
                         break Ok(());
                     };
-                    match step.undo(trash, true, &Past::default()) {
+                    match step.undo(trash, true) {
                         Ok(inverse) => {
                             unrecorded |= inverse.is_none();
                             inverses.extend(inverse);
@@ -266,7 +261,7 @@ impl UndoHistory {
                 forget(self.directory());
                 recorded.context("Redone, but recording Undo failed")?;
                 ensure!(!unrecorded, "Redone, but recording Undo failed");
-                pending.count
+                done
             }
         };
         Ok(Some(done))

@@ -11,7 +11,6 @@ mod encoder;
 mod estimate;
 mod extra;
 mod filters;
-mod folder;
 mod handbrake;
 mod image_batch_estimate;
 mod image_colour;

@@ -11,11 +11,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use xx_core::{paths::canonicalize, shares::refuse_writes};
-use xx_ops::{ConversionUndo, ItemId, JobControl, TrashSnapshot};
+use xx_core::shares::refuse_writes;
+#[cfg(unix)]
+use xx_ops::TrashSnapshot;
+use xx_ops::{ConversionUndo, JobControl};
 
 use crate::command;
-use crate::folder::{Folder, Stage};
 use crate::naming::NameFacts;
 use crate::platform::symlink;
 use crate::process::{Deadline, supervise};
@@ -84,6 +85,7 @@ pub(crate) fn same_source(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     identity(a) == identity(b)
 }
 
+#[cfg(unix)]
 fn encode_phase(
     command: &mut Command,
     control: &JobControl,
@@ -153,6 +155,7 @@ fn encode_phase(
 }
 
 /// Run `avconvert`, turning its percentages into elapsed source time.
+#[cfg(unix)]
 fn encode_avconvert(
     command: &mut Command,
     control: &JobControl,
@@ -263,6 +266,20 @@ pub fn preview_names(
         .collect())
 }
 
+#[cfg(windows)]
+fn execute_inner(
+    _tools: &Tools,
+    _job: &Job,
+    _paths: &[PathBuf],
+    _control: &JobControl,
+    _undo: Option<&mut ConversionUndo>,
+    _image_workers: usize,
+    _progress: impl FnMut(Progress),
+) -> Result<Report> {
+    anyhow::bail!("Converting isn't available on Windows yet")
+}
+
+#[cfg(unix)]
 fn execute_inner(
     tools: &Tools,
     job: &Job,
@@ -301,8 +318,8 @@ fn execute_inner(
         .collect();
     let mut found = 0;
     for folder in folders {
-        if let Ok(folder) = Folder::open(folder) {
-            found += folder.finish_publications();
+        if let Ok(folder) = File::open(folder) {
+            found += xx_ops::finish_publications(&folder).unwrap_or(0);
         }
     }
     if found > 0 {
@@ -348,9 +365,8 @@ fn execute_inner(
         }
         Job::Image(image) => ensure!(
             tools.image_available(image.format),
-            "{} is unavailable. Install {} with this format enabled",
-            image.format.label(),
-            image.format.install_hint()
+            "{} is unavailable. Install libvips (libvips-tools on Debian/Ubuntu) with this format enabled",
+            image.format.label()
         ),
     }
     let total = plan.len();
@@ -363,30 +379,55 @@ fn execute_inner(
         let parent = item.target.parent().expect("absolute destination");
         if !directories.contains_key(parent) {
             if job.output().subfolder.is_some() && !parent.exists() {
-                Folder::create(parent)?;
+                match fs::create_dir(parent) {
+                    Ok(()) => {
+                        File::open(parent.parent().expect("subfolder parent"))?.sync_all()?;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(err) => return Err(err.into()),
+                }
             }
-            let directory = Folder::open(parent)?;
+            // Don't follow a symlink swapped in after destination planning.
+            let fd = rustix::fs::open(
+                parent,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )?;
+            let stats = rustix::fs::fstatvfs(&fd)?;
+            ensure!(
+                !stats.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY),
+                "Destination is read-only"
+            );
+            let directory = File::from(fd);
             // Test actual write access, including directory ACLs, before any encoder writes.
-            directory
-                .stage()
-                .with_context(|| format!("Cannot stage data in {}", parent.display()))?;
+            tempfile::Builder::new()
+                .prefix(".xxpart-")
+                .tempdir_in(descriptor_path(&directory)?)
+                .with_context(|| format!("Cannot stage data in {}", parent.display()))?
+                .close()?;
             directories.insert(parent.to_owned(), directory);
         }
     }
     let mut overwrite_targets = HashMap::new();
     if overwrite {
-        let sources = (plan.iter())
-            .map(|item| ItemId::of(&item.source))
-            .collect::<io::Result<Vec<_>>>()?;
+        let source_ids = plan
+            .iter()
+            .map(|item| {
+                let attrs = fs::metadata(&item.source)?;
+                Ok((attrs.dev(), attrs.ino()))
+            })
+            .collect::<io::Result<HashSet<_>>>()?;
         for item in &plan {
             control.check()?;
             let dir = &directories[item.target.parent().expect("absolute target")];
-            if let Some(target) = dir
-                .snapshot(&item.target)
+            if let Some(target) = TrashSnapshot::overwrite(&item.target, dir)
                 .with_context(|| format!("Cannot overwrite {}", item.target.display()))?
             {
                 ensure!(
-                    !sources.contains(&target.id()),
+                    !source_ids.contains(&target.device_inode()),
                     "Output aliases a source file: {}",
                     item.target.display()
                 );
@@ -457,20 +498,24 @@ fn image_worker_limit() -> usize {
     (available_threads() / 2).max(1)
 }
 
+#[cfg(unix)]
 struct Encoder<'a> {
     tools: &'a Tools,
     job: &'a Job,
-    directories: &'a HashMap<PathBuf, Folder>,
+    directories: &'a HashMap<PathBuf, File>,
     vips_threads: Option<usize>,
 }
 
+#[cfg(unix)]
 struct Staged {
     metadata: fs::Metadata,
     check_source: bool,
     encoded: String,
-    stage: Stage,
+    staging: File,
+    _temp: tempfile::TempDir,
 }
 
+#[cfg(unix)]
 impl Encoder<'_> {
     fn prepare(
         &self,
@@ -483,7 +528,9 @@ impl Encoder<'_> {
         let parent = item.target.parent().expect("absolute target");
         let directory = &self.directories[parent];
         let first = item.target.file_name().expect("valid target");
-        if job.output().existing == Existing::Skip && directory.has(first) {
+        if job.output().existing == Existing::Skip
+            && rustix::fs::statat(directory, first, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok()
+        {
             return Ok(None);
         }
         let metadata = fs::metadata(&item.source)?;
@@ -557,7 +604,11 @@ impl Encoder<'_> {
             parent.display()
         );
 
-        let stage = directory.stage()?;
+        let stable_parent = descriptor_path(directory)?;
+        let stage = tempfile::Builder::new()
+            .prefix(".xxpart-")
+            .tempdir_in(&stable_parent)?;
+        let staging = File::open(stage.path())?;
         let encoded = format!("encoded.{}", job.extension());
         // avconvert's multi-pass encode is one run.
         let two_pass =
@@ -751,26 +802,30 @@ impl Encoder<'_> {
             metadata,
             check_source,
             encoded,
-            stage,
+            staging,
+            _temp: stage,
         }))
     }
 }
 
+#[cfg(unix)]
 struct Publisher<'a> {
-    directories: &'a HashMap<PathBuf, Folder>,
+    directories: &'a HashMap<PathBuf, File>,
     existing: Existing,
     overwrite_targets: HashMap<PathBuf, TrashSnapshot>,
     protected: HashSet<PathBuf>,
     undo: Option<&'a mut ConversionUndo>,
 }
 
+#[cfg(unix)]
 impl Publisher<'_> {
     fn publish(&mut self, item: &Plan, staged: Option<Staged>) -> Result<Option<PathBuf>> {
         let Some(Staged {
             metadata,
             check_source,
             encoded,
-            stage,
+            staging,
+            _temp,
         }) = staged
         else {
             return Ok(None);
@@ -783,10 +838,7 @@ impl Publisher<'_> {
             let source =
                 fs::metadata(&item.source).context("The source disappeared before publication")?;
             ensure!(
-                match old {
-                    Some(old) => old.id() != ItemId::of(&item.source)?,
-                    None => true,
-                },
+                old.is_none_or(|old| old.device_inode() != (source.dev(), source.ino())),
                 "Output aliases the source file"
             );
             ensure!(
@@ -796,18 +848,20 @@ impl Publisher<'_> {
         }
         if self.existing == Existing::Overwrite {
             if let Some(old) = old {
-                let undo = self.undo.as_deref_mut().expect("checked Undo context");
-                stage
-                    .replace(&encoded, directory, old, undo)
+                self.undo
+                    .as_deref_mut()
+                    .expect("checked Undo context")
+                    .replace(&staging, OsStr::new(&encoded), directory, old)
                     .with_context(|| format!("Overwriting {}", item.target.display()))?;
             } else {
-                stage.publish(&encoded, directory, first).with_context(|| {
-                    format!(
-                        "Destination changed or could not be published: {}",
-                        item.target.display()
-                    )
-                })?;
-                directory.sync()?;
+                xx_ops::publish_complete(&staging, OsStr::new(&encoded), directory, first)
+                    .with_context(|| {
+                        format!(
+                            "Destination changed or could not be published: {}",
+                            item.target.display()
+                        )
+                    })?;
+                directory.sync_all()?;
             }
             return Ok(Some(item.target.clone()));
         }
@@ -821,9 +875,9 @@ impl Publisher<'_> {
             if number > 1 && self.protected.contains(&path) {
                 continue;
             }
-            match stage.publish(&encoded, directory, &name) {
+            match xx_ops::publish_complete(&staging, OsStr::new(&encoded), directory, &name) {
                 Ok(()) => {
-                    directory.sync().with_context(|| {
+                    directory.sync_all().with_context(|| {
                         format!(
                             "Published {} but the directory could not be synced",
                             path.display()
@@ -843,6 +897,7 @@ impl Publisher<'_> {
     }
 }
 
+#[cfg(unix)]
 fn encode_images(
     encode: &Encoder<'_>,
     plan: &[Plan],
@@ -1229,6 +1284,37 @@ pub(crate) fn image_command(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn descriptor_path(file: &File) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    Ok(PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        file.as_raw_fd()
+    )))
+}
+
+#[cfg(target_os = "macos")]
+fn descriptor_path(file: &File) -> io::Result<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut path = [0; libc::MAXPATHLEN as usize];
+    // SAFETY: F_GETPATH writes a NUL-terminated pathname to MAXPATHLEN bytes.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let bytes = CStr::from_bytes_until_nul(&path).map_err(io::Error::other)?;
+    let path = PathBuf::from(OsStr::from_bytes(bytes.to_bytes()));
+    let held = file.metadata()?;
+    let live = fs::symlink_metadata(&path)?;
+    if (live.dev(), live.ino()) != (held.dev(), held.ino()) {
+        return Err(io::Error::other("Destination folder changed"));
+    }
+    Ok(path)
+}
+
 fn plan(
     tools: &Tools,
     settings: &NamePlanRequest,
@@ -1243,7 +1329,10 @@ fn plan(
         .map(|path| {
             control.check()?;
             let absolute = std::path::absolute(path)?;
-            let parent = canonicalize(absolute.parent().context("Input has no parent")?)?;
+            let parent = absolute
+                .parent()
+                .context("Input has no parent")?
+                .canonicalize()?;
             let name = absolute.file_name().context("Input has no file name")?;
             let source = parent.join(name);
             let metadata = fs::metadata(&source)?;
@@ -1259,7 +1348,7 @@ fn plan(
         .iter()
         .map(|(source, _)| {
             control.check()?;
-            canonicalize(source)
+            source.canonicalize()
         })
         .collect::<io::Result<HashSet<_>>>()?;
     let fixed_destination = settings
@@ -1267,7 +1356,8 @@ fn plan(
         .as_ref()
         .map(|folder| -> Result<PathBuf> {
             refuse_writes(folder)?;
-            let path = canonicalize(folder)
+            let path = folder
+                .canonicalize()
                 .with_context(|| format!("Cannot open destination folder {}", folder.display()))?;
             ensure!(
                 path.is_dir(),
@@ -1289,7 +1379,7 @@ fn plan(
             refuse_writes(&dir)?;
             match fs::symlink_metadata(&dir) {
                 Ok(_) => {
-                    let actual = canonicalize(&dir)?;
+                    let actual = dir.canonicalize()?;
                     ensure!(
                         actual.is_dir(),
                         "Destination must be a folder: {}",

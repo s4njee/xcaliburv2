@@ -470,15 +470,6 @@ impl Tools {
                 test(codec, "0".into(), label.clone());
             }
         }
-        // Only NVIDIA's driver has this library, which FFmpeg needs for its encoders.
-        #[cfg(windows)]
-        if env::var_os("SystemRoot")
-            .is_some_and(|root| Path::new(&root).join("System32/nvEncodeAPI64.dll").exists())
-        {
-            for codec in Codec::NVENC {
-                test(codec, "0".into(), "NVIDIA GPU · NVENC".into());
-            }
-        }
         if cfg!(target_os = "macos") {
             let label = format!("{} · VideoToolbox", apple_chip());
             for codec in Codec::VIDEOTOOLBOX {
@@ -491,11 +482,7 @@ impl Tools {
 
 fn executable(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     env::split_paths(path).find_map(|dir| {
-        // Windows' search path may hold a folder that depends on where we are.
-        if cfg!(windows) && !dir.is_absolute() {
-            return None;
-        }
-        let path = dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
+        let path = dir.join(name);
         let metadata = fs::metadata(&path).ok()?;
         is_program(&metadata)
             .then(|| std::path::absolute(path).ok())

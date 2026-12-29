@@ -90,20 +90,9 @@ impl Directory {
             FILE_OPEN,
             0,
         )?);
-        // A Samba server's folder shows its latest dates only through a new handle, so `observed`
-        // can be older than what we did in it ourselves. It has to be the same folder, and empty.
-        let live = handle.stamp()?;
-        let same = |stamp: Stamp| (stamp.file_id, stamp.volume_guid, stamp.created);
-        if !live.reliability.is_tracked()
-            || !live.directory
-            || live.is_reparse_point()
-            || live.delete_pending
-            || same(live) != same(observed)
-        {
-            return Err(io::Error::other(
-                crate::file_identity::RecheckError::Changed,
-            ));
-        }
+        observed
+            .require_unchanged(handle.stamp()?)
+            .map_err(io::Error::other)?;
         unlink(&handle)
     }
 }

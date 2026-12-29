@@ -2783,6 +2783,7 @@ fn run(
                         .and_then(xx_ops::ConversionUndo::journal)
                         .map(Path::to_owned);
                     // Closes the journal.
+                    #[cfg(unix)]
                     drop(undo);
                     if let Some(journal) = journal {
                         let _ = tx.try_send(Message::Opened(journal));

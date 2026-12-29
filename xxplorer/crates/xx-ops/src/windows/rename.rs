@@ -542,15 +542,6 @@ impl Proof {
         anywhere(self.serial, self.id)
     }
 
-    pub(super) fn modified_time(self) -> Option<std::time::SystemTime> {
-        const SECOND: i64 = 10_000_000;
-        /// From 1601 to 1970, in Windows' steps of 100 ns.
-        const EPOCH: i64 = 11_644_473_600 * SECOND;
-        let since = self.modified - EPOCH;
-        let below = std::time::Duration::from_nanos(since.rem_euclid(SECOND) as u64 * 100);
-        Some(xx_core::dates::from_unix(since.div_euclid(SECOND))? + below)
-    }
-
     /// The same file or folder, whatever it holds now.
     pub(super) fn same_item(self, other: Self) -> bool {
         (self.volume, self.serial, self.id) == (other.volume, other.serial, other.id)

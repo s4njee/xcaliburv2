@@ -530,7 +530,7 @@ fn image_info_in_stage(
         let helper = tools
             .imageio
             .as_ref()
-            .context("Install vipsheader, which comes with libvips, to read image dimensions")?;
+            .context("Install vipsheader (libvips-tools) to read image dimensions")?;
         let mut command = Command::new(helper);
         command.args(["--probe", "input"]);
         command

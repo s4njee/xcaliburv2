@@ -1204,8 +1204,16 @@ dependencies = [
 name = "blackbird"
 version = "0.1.0"
 dependencies = [
+ "blackbird-tokens",
  "gpui-pre",
  "mkit",
+]
+
+[[package]]
+name = "blackbird-tokens"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -2312,6 +2320,15 @@ name = "critical-section"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
+
+[[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
 
 [[package]]
 name = "crossbeam-deque"
@@ -6020,6 +6037,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "keyboard-types"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
+dependencies = [
+ "bitflags 2.13.2",
+ "serde",
+]
+
+[[package]]
 name = "keyring"
 version = "3.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6842,6 +6869,26 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "muda"
+version = "0.22.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5073c48b89ec3e90a41614d8cce4872454709a1247ff1dd7e78796fd7ff6343"
+dependencies = [
+ "block2 0.6.2",
+ "crossbeam-channel",
+ "dpi",
+ "keyboard-types",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit 0.3.2",
+ "png 0.18.1",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8045,6 +8092,19 @@ dependencies = [
  "objc2-symbols",
  "objc2-uniform-type-identifiers 0.2.2",
  "objc2-user-notifications 0.2.2",
+]
+
+[[package]]
+name = "objc2-ui-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.4",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -12740,6 +12800,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tray-icon"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19886363e700addca09f3787a1394eda88a80c89b9305f96effb9ea5ce09146d"
+dependencies = [
+ "crossbeam-channel",
+ "muda",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "png 0.18.1",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tree_magic_mini"
 version = "3.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14650,7 +14728,7 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
- "objc2-ui-kit",
+ "objc2-ui-kit 0.2.2",
  "orbclient",
  "percent-encoding",
  "pin-project",
@@ -16106,6 +16184,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "x-term",
@@ -16194,8 +16273,10 @@ dependencies = [
 name = "xv-viewer"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "alsa",
  "anyhow",
+ "blackbird-tokens",
  "block2 0.6.2",
  "bytemuck",
  "chrono",
@@ -16212,6 +16293,7 @@ dependencies = [
  "opus",
  "png 0.18.1",
  "pollster 1.0.3",
+ "resvg",
  "serde",
  "serde_json",
  "smithay-client-toolkit",
@@ -16227,6 +16309,7 @@ dependencies = [
  "winit",
  "x11-dl",
  "xv-clipboard",
+ "xv-ctl",
  "xv-keymap",
 ]
 
@@ -16319,7 +16402,6 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "xx-core",
  "xx-ops",
- "xx-winapi",
 ]
 
 [[package]]
@@ -16328,6 +16410,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "blackbird-tokens",
  "glob",
  "jiff 0.2.46",
  "libc",
@@ -16776,6 +16859,48 @@ dependencies = [
  "xt-core",
  "xt-ui",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "xxv"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "blackbird",
+ "clap",
+ "directories",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "ksni",
+ "mkit",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-metal 0.3.2",
+ "png 0.18.1",
+ "raw-window-handle",
+ "serde_json",
+ "tray-icon",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "x-docs",
+ "x-hosts",
+ "xx-desktop",
+ "xxv-core",
+]
+
+[[package]]
+name = "xxv-core"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "blackbird-tokens",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "x-config",
+ "xv-ctl",
 ]
 
 [[package]]

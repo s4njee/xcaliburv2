@@ -226,3 +226,56 @@ fn draw(
     out.flush()?;
     Ok(())
 }
+
+/// Drive another local launcher without linking it to SDL or the viewer.
+pub fn controller_events(config: &Config, control_stdin: bool) -> Result<()> {
+    use std::io::Write;
+    let profile = config.viewer_profile("", Some(crate::config::Mode::Play));
+    let shortcut = xv_viewer::MenuShortcut::new(
+        profile.settings.menu_buttons.as_ref(),
+        profile.settings.menu_hold_ms,
+    )?;
+    let mut controller = MenuController::new()?;
+    crate::signal::install();
+    if control_stdin {
+        std::thread::spawn(|| {
+            use std::io::Read;
+            let _ = io::stdin().read(&mut [0]);
+            crate::signal::request_stop();
+        });
+    }
+    let mut output = io::stdout().lock();
+    let mut last = None;
+    while !crate::signal::stopping() {
+        let (connected, press) = controller.poll_launcher(shortcut, std::time::Instant::now());
+        let event = if last != Some(connected) {
+            last = Some(connected);
+            Some(if connected {
+                "connected"
+            } else {
+                "disconnected"
+            })
+        } else {
+            None
+        };
+        let press = press.map(|press| match press {
+            MenuPress::Up => "up",
+            MenuPress::Down => "down",
+            MenuPress::Left => "left",
+            MenuPress::Right => "right",
+            MenuPress::Accept => "accept",
+            MenuPress::Back => "back",
+            MenuPress::Menu => "menu",
+        });
+        for event in event.into_iter().chain(press) {
+            let written = writeln!(output, "\"{event}\"").and_then(|()| output.flush());
+            match written {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(if connected { 25 } else { 250 }));
+    }
+    Ok(())
+}

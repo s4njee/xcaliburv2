@@ -6,13 +6,7 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
-use std::{
-    ffi::{OsStr, c_void},
-    path::{Path, PathBuf},
-};
-
-use windows::Win32::UI::Shell::SHLoadIndirectString;
-use windows::core::PCWSTR;
+use std::{ffi::c_void, path::Path};
 
 use windows_sys::Win32::Foundation::ERROR_NOT_A_CLOUD_FILE;
 use windows_sys::Win32::Storage::CloudFilters::*;
@@ -21,10 +15,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
 };
-use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
 use crate::errors::check;
-use crate::shell_new::Key;
 
 /// The identity a provider gives an item is at most 4 KiB, after the rest.
 const INFO: usize = size_of::<CF_PLACEHOLDER_STANDARD_INFO>() + 4096;
@@ -150,63 +142,4 @@ pub fn provider(folder: &Path) -> Option<String> {
         .position(|unit| *unit == 0)
         .unwrap_or(name.len());
     Some(String::from_utf16_lossy(&name[..length]))
-}
-
-/// A folder of this user's that a provider keeps in step.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Root {
-    /// What Explorer calls it, such as "OneDrive - Personal".
-    pub name: String,
-    pub path: PathBuf,
-}
-
-/// Where providers tell Explorer of their folders:
-/// <https://learn.microsoft.com/windows/win32/shell/integrate-cloud-storage>
-const ROOTS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager";
-
-/// This user's cloud folders. One whose provider is gone isn't among them.
-pub fn roots() -> io::Result<Vec<Root>> {
-    let mut roots = Vec::new();
-    let Some(list) = Key::open(HKEY_LOCAL_MACHINE, OsStr::new(ROOTS))? else {
-        return Ok(roots);
-    };
-    let user = crate::refusal::user()?.text();
-    for at in 0..1000 {
-        let Some(id) = list.child_name(at)? else {
-            break;
-        };
-        // An entry that can't be read hides no other.
-        let Ok(Some(entry)) = list.inside(&id) else {
-            continue;
-        };
-        let Ok(Some(folders)) = entry.inside(OsStr::new("UserSyncRoots")) else {
-            continue;
-        };
-        let Ok(Some(path)) = folders.string(Some(&user)) else {
-            continue;
-        };
-        let path = PathBuf::from(path);
-        if !path.is_absolute() || provider(&path).is_none() {
-            continue;
-        }
-        let name = (entry.string(Some("DisplayNameResource")).ok().flatten())
-            .and_then(|name| resource(&name))
-            .or_else(|| Some(path.file_name()?.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| path.display().to_string());
-        roots.push(Root { name, path });
-    }
-    Ok(roots)
-}
-
-/// The text of a name that is either plain or a place in a program (`@file,-123`).
-fn resource(name: &OsStr) -> Option<String> {
-    if !name.as_encoded_bytes().starts_with(b"@") {
-        return (!name.is_empty()).then(|| name.to_string_lossy().into_owned());
-    }
-    let name: Vec<u16> = name.encode_wide().chain([0]).collect();
-    let mut text = [0; 256];
-    // SAFETY: the name is NUL-terminated, and the buffer's length goes with it.
-    unsafe { SHLoadIndirectString(PCWSTR(name.as_ptr()), &mut text, None) }.ok()?;
-    let end = text.iter().position(|unit| *unit == 0)?;
-    (end > 0).then(|| String::from_utf16_lossy(&text[..end]))
 }

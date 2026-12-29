@@ -14,7 +14,6 @@ archives = ["dep:bzip2", "dep:flate2", "dep:lzma-rust2", "dep:tar", "dep:xx-arch
 
 [dependencies]
 anyhow.workspace = true
-blake3.workspace = true
 jiff.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -35,6 +34,7 @@ zstd = { workspace = true, optional = true }
 xx-winapi.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+blake3.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

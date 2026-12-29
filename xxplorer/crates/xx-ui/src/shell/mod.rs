@@ -3280,7 +3280,7 @@ impl Shell {
             items.extend(archives::extract_menu(&self.listing.selected_entries()));
             items.extend(conversion::menu(&self.listing.selected_entries(), cx));
             // A Mac has it in Quick Actions.
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             if !self.is_trash()
                 && self
                     .listing

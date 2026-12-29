@@ -28,7 +28,6 @@ use super::blame::Blame;
 use super::copy::{CopyError, MetadataDifference, SHARED_FROM, UPLOAD};
 use super::delete::ReadOnlyPolicy;
 use super::durability::FlushStatus;
-use super::edit::Past;
 use super::redo::{self, Again};
 use super::rename::{Proof, anywhere, decode, encode, json_line, parse};
 use super::trash::Trash;
@@ -1487,7 +1486,7 @@ impl Job {
     /// go back. What replaced something, or changed since, is refused. Returns how many items
     /// were taken back; run it again to go on after an error.
     pub fn undo(&mut self, trash: &Trash) -> anyhow::Result<usize> {
-        self.undo_noting(trash, &mut None, &Past::default())
+        self.undo_noting(trash, &mut None)
     }
 
     /// [`undo`](Self::undo), putting in `again` what does each item again. That becomes `None`
@@ -1496,7 +1495,6 @@ impl Job {
         &mut self,
         trash: &Trash,
         again: &mut Option<Again>,
-        past: &Past,
     ) -> anyhow::Result<usize> {
         ensure!(
             self.finished.is_some() && !self.plan.internal,
@@ -1509,7 +1507,6 @@ impl Job {
             let Some(published) = state.published.filter(|_| self.can_undo(state)) else {
                 continue;
             };
-            let published = past.resolve(published);
             let item = self.plan.items[index].clone();
             let name = decode(&item.name)?;
             if self.plan.operation == Transfer::Move {

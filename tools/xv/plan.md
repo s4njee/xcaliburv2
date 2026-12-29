@@ -672,6 +672,10 @@ FFmpeg DLLs. Each built and smoke-tested on its platform (`xv --version`, `xv do
 test-pattern loopback session) and published with `SHA256SUMS`.
 
 **XV-1202 — As a server owner, xv starts sharing when I sign in, only if I asked.**
+2026-12-24. The agent commands write a Linux user unit or a macOS LaunchAgent. The macOS arm64
+unit test checked LaunchAgent generation and path validation. Real sign-in and Windows Task
+Scheduler remain open.
+
 Acceptance: `xv server agent install` writes a systemd user unit, a launchd LaunchAgent, or a Windows
 Task Scheduler logon task running `xv server` in the user's session; `uninstall` and `status` as
 expected. Never installed by default, never a system service.
@@ -737,3 +741,4 @@ when given `host:47810`; the Pi client views one with HEVC. `xv HOST:47800` view
 | 2026-12-08 | Ports | xv's own: UDP 47810/47811, `_xv._udp` |
 | 2026-12-08 | Where Streetlight changes land | Streetlight `master`; the `codex/p0-security-recovery` work was committed and fast-forwarded into it (7aa422c). `ffmpeg-sys-next` bumped to 9.1.1 to build against the system FFmpeg 9.1 |
 | 2026-12-11 | Is game streaming a project goal? | Yes. [The work and play backlog](backlog-xv.md) sets the order. The v1 interface stays CLI-only. |
+| 2026-12-23 | How does xxv drive a session? | Each windowed viewer stays in its own xv process, controlled through the [versioned session pipe](docs/session-pipe.md). See [xxv's decision log](../../apps/xxv/plan.md#10-decisions) and the [G1 measurements](../../apps/xxv/spikes/session-process/RESULTS.md). |

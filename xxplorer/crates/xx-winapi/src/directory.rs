@@ -9,7 +9,6 @@ pub mod content;
 pub mod copy;
 pub mod delete;
 pub mod disk_usage;
-mod edit;
 mod enumeration;
 mod link_copy;
 pub mod links;
@@ -34,8 +33,8 @@ use std::ptr;
 use windows_sys::Wdk::{
     Foundation::OBJECT_ATTRIBUTES,
     Storage::FileSystem::{
-        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_INFORMATION_CLASS, FILE_NON_DIRECTORY_FILE,
-        FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+        FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
         FileFsDeviceInformation, FileRenameInformation, NTCREATEFILE_CREATE_DISPOSITION,
         NtCreateFile, NtQueryVolumeInformationFile, NtSetInformationFile,
     },
@@ -394,8 +393,24 @@ impl Directory {
         rename: &RenameRequest,
     ) -> io::Result<()> {
         self.check_directory()?;
-        // The request's replace flag is zero, except in `replace_from`.
-        send_rename(source, rename, FileRenameInformation)
+        let mut io_status = IO_STATUS_BLOCK::default();
+        // SAFETY: both synchronous handles remain live. The aligned `rename` buffer matches
+        // FILE_RENAME_INFORMATION's layout and contains the full counted name. The kernel
+        // receives a writable status block. The request's replace flag is always zero.
+        let status = unsafe {
+            NtSetInformationFile(
+                source.0.as_raw_handle(),
+                &mut io_status,
+                ptr::from_ref(rename).cast(),
+                size_of::<RenameRequest>() as u32,
+                FileRenameInformation,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(nt_error(status))
+        }
     }
 
     /// Check both held directories before recording an intent that requires native rename.
@@ -793,32 +808,6 @@ fn component_wide(name: &OsStr) -> io::Result<Vec<u16>> {
 }
 
 const MAX_NAME_UNITS: usize = 255;
-
-/// `rename` holds a live directory handle.
-fn send_rename(
-    source: &MetadataHandle,
-    rename: &RenameRequest,
-    class: FILE_INFORMATION_CLASS,
-) -> io::Result<()> {
-    let mut io_status = IO_STATUS_BLOCK::default();
-    // SAFETY: both synchronous handles remain live. The aligned `rename` buffer matches
-    // FILE_RENAME_INFORMATION's layout, which both classes take, and contains the full counted
-    // name. The kernel receives a writable status block.
-    let status = unsafe {
-        NtSetInformationFile(
-            source.0.as_raw_handle(),
-            &mut io_status,
-            ptr::from_ref(rename).cast(),
-            size_of::<RenameRequest>() as u32,
-            class,
-        )
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(nt_error(status))
-    }
-}
 
 #[repr(C)]
 struct RenameRequest {
