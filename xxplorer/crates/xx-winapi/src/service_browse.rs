@@ -108,12 +108,14 @@ pub fn browse(
     if status != DNS_REQUEST_PENDING {
         return Err(io::Error::from_raw_os_error(status));
     }
+    eprintln!("T {:?} browse {kind} {:p} ctx {:p}", std::thread::current().id(), cancel.reserved, context);
     Ok(Browse { cancel })
 }
 
 impl Drop for Browse {
     fn drop(&mut self) {
         // SAFETY: the handle of a search that was started.
+        eprintln!("T {:?} cancel {:p}", std::thread::current().id(), self.cancel.reserved);
         unsafe { DnsServiceBrowseCancel(&self.cancel) };
     }
 }
@@ -125,6 +127,7 @@ unsafe extern "system" fn answered(
 ) {
     // SAFETY: the reply that `browse` leaked.
     let reply = unsafe { &*context.cast::<Reply>() };
+    eprintln!("T {:?} answered {status} records {} ctx {context:p}", std::thread::current().id(), !records.is_null());
     let answer = if status == 0 {
         // SAFETY: the list Windows gave, until it is freed below.
         Ok(unsafe { read(records) })
@@ -201,6 +204,7 @@ pub fn when_addresses_change(changed: impl Fn() + Send + Sync + 'static) -> io::
         _: *const MIB_UNICASTIPADDRESS_ROW,
         what: MIB_NOTIFICATION_TYPE,
     ) {
+        eprintln!("T address {what}");
         // A lease that was only renewed is a changed parameter.
         if what != MibParameterNotification {
             // SAFETY: leaked below.
