@@ -1666,7 +1666,7 @@ fn a_file_is_tagged_and_found_by_its_tag() {
     picture("tags menu");
     item("New tag…");
     // Nobody else has this one.
-    let tag = format!("Test{}", windows.key);
+    let tag = format!("test{}", windows.key);
     answer(&tag);
     until("the tag", 15, || {
         (xx_core::tags::read(&file) == [tag.as_str()]).then_some(())

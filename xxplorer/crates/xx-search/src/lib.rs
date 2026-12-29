@@ -9,4 +9,3 @@ pub mod terms;
 pub use archives::{Archives, Inside};
 pub use engine::{FileProbe, Hit, Options, Stats, search};
 pub use query::{Query, now};
-

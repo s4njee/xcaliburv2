@@ -530,7 +530,9 @@ fn a_folder_merges_into_the_one_that_is_there() -> Result {
     fs::remove_dir(merge.emptied_source.unwrap())?;
     assert_eq!(fs::read(there.join("kept.txt"))?, b"kept");
     fs::remove_file(there.join("kept.txt"))?;
-    // That folder was there before, and has dates of its own.
+    // That folder was there before, and has dates and tags of its own.
+    assert!(!noted(&there).try_exists()?);
+    fs::write(noted(&there), b"Album")?;
     date_folder(&there)?;
     whole(&there)
 }
