@@ -53,7 +53,7 @@ impl Fixture {
         fs::write(album.join("Été 雪").join("b.bin"), vec![7; 300_000])?;
         fs::write(album.join("none"), b"")?;
         for (item, tags) in [("a.txt", TAGS), ("Été 雪", TAGS), ("", b"Album")] {
-            let item = fs::canonicalize(album.join(item))?;
+            let item = xx_winapi::file_identity::real_path(&album.join(item))?;
             fs::write(noted(&item), tags)?;
         }
         let mut hidden = fs::OpenOptions::new();

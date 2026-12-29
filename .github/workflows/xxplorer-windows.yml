@@ -54,7 +54,7 @@ jobs:
         fsutil fsinfo volumeinfo Y:
         $env:XXPLORER_TEST_DRIVES = 'X:\;Y:\'
         $failed = 0
-        cargo test --locked -p xx-winapi --lib
+        cargo test --locked -p xx-winapi -p xx-core --lib
         $failed += $LASTEXITCODE
         cargo test --locked -p xx-sys --test windows_other_drives -- --ignored --nocapture
         $failed += $LASTEXITCODE
