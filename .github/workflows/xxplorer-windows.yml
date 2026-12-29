@@ -24,6 +24,7 @@ jobs:
           tools='/c/Program Files (x86)/Windows Kits/10/Debuggers/x64'
           near=$(sed -n 's/.*(\(.*windows_nearby-.*\.exe\)).*/\1/p' built.txt | tr '\\' '/')
           MSYS_NO_PATHCONV=1 "$tools/gflags.exe" /p /enable "$(basename "$near")" /full
-          for off in XX_NOTHING XX_NOLOOKUP XX_NOFREE XX_NOADDR; do
-            for n in 1 2 3 4; do env $off=1 "$near" --ignored --nocapture > out.txt 2>&1 && code=0 || code=$?; echo "result $off $n: $code"; done
-          done
+          for n in 1 2 3 4 5 6; do "$near" --ignored --nocapture > out.txt 2>&1 && code=0 || code=$?; echo "result heap $n: $code"; done
+          cat out.txt
+          MSYS_NO_PATHCONV=1 "$tools/gflags.exe" /p /disable "$(basename "$near")"
+          for n in 1 2 3 4 5 6; do "$near" --ignored --nocapture > out.txt 2>&1 && code=0 || code=$?; echo "result plain $n: $code"; [ $code = 0 ] || tail -40 out.txt; done

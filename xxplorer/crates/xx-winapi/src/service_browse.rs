@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{DNS_REQUEST_PENDING, HANDLE};
 use windows_sys::Win32::NetworkManagement::Dns::{
-    DNS_QUERY_REQUEST_VERSION1, DNS_RECORDW, DNS_SERVICE_BROWSE_REQUEST,
-    DNS_SERVICE_BROWSE_REQUEST_0, DNS_SERVICE_CANCEL, DNS_TYPE_A, DNS_TYPE_PTR, DNS_TYPE_SRV,
-    DNS_TYPE_TEXT, DnsFree, DnsFreeRecordList, DnsServiceBrowse, DnsServiceBrowseCancel,
+    DNS_QUERY_REQUEST_VERSION1, DNS_QUERY_RESULT, DNS_QUERY_STANDARD, DNS_RECORDW, DNS_TYPE_A,
+    DNS_TYPE_PTR, DNS_TYPE_SRV, DNS_TYPE_TEXT, DnsFree, DnsFreeRecordList, DnsStartMulticastQuery,
+    DnsStopMulticastQuery, MDNS_QUERY_HANDLE, MDNS_QUERY_REQUEST,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW, MibParameterNotification,
@@ -75,64 +75,72 @@ pub enum Data {
 type Reply = Box<dyn Fn(io::Result<Vec<Record>>) + Send + Sync>;
 
 /// A search. It goes on until this is dropped.
+///
+/// `DnsServiceBrowse` would be the newer call for this, but `DnsServiceBrowseCancel` crashed on
+/// Windows Server 2025 when a computer had just left: Windows had already freed the search. Here
+/// the memory is this program's own.
 pub struct Browse {
-    cancel: DNS_SERVICE_CANCEL,
+    handle: *mut MDNS_QUERY_HANDLE,
 }
 
 // SAFETY: the handle isn't tied to a thread.
 unsafe impl Send for Browse {}
 
 /// Call `reply` with each announcement of `kind` (`_sftp-ssh._tcp`), from threads of Windows, and
-/// with an error once the search has failed.
+/// with an error once the search has failed or was stopped.
 pub fn browse(
     kind: &str,
     reply: impl Fn(io::Result<Vec<Record>>) + Send + Sync + 'static,
 ) -> io::Result<Browse> {
-    let name: Vec<u16> = format!("{kind}.local").encode_utf16().chain([0]).collect();
-    let reply: Reply = Box::new(reply);
     // Windows may still answer while a search is being stopped, and doesn't say which answer is the
-    // last. So this is never freed: some bytes for each search.
+    // last. So what it was given is never freed: under a kilobyte for each search.
+    let name: &'static [u16] = format!("{kind}.local")
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<_>>()
+        .leak();
+    let reply: Reply = Box::new(reply);
     let context: &'static Reply = Box::leak(Box::new(reply));
-    let request = DNS_SERVICE_BROWSE_REQUEST {
+    let request: &'static MDNS_QUERY_REQUEST = Box::leak(Box::new(MDNS_QUERY_REQUEST {
         Version: DNS_QUERY_REQUEST_VERSION1,
-        InterfaceIndex: 0,
-        QueryName: name.as_ptr(),
-        Anonymous: DNS_SERVICE_BROWSE_REQUEST_0 {
-            pBrowseCallback: Some(answered),
-        },
+        Query: name.as_ptr(),
+        QueryType: DNS_TYPE_PTR,
+        QueryOptions: DNS_QUERY_STANDARD.into(),
+        pQueryCallback: Some(answered),
         pQueryContext: (context as *const Reply).cast_mut().cast(),
-    };
-    let mut cancel = DNS_SERVICE_CANCEL::default();
-    // SAFETY: Windows copies the request; the context lives on.
-    let status = unsafe { DnsServiceBrowse(&request, &mut cancel) };
-    if status != DNS_REQUEST_PENDING {
+        ..Default::default()
+    }));
+    let handle: *mut MDNS_QUERY_HANDLE = Box::leak(Box::default());
+    // SAFETY: the request, its name, the context and the handle live on.
+    let status = unsafe { DnsStartMulticastQuery(request, handle) };
+    if status != 0 && status != DNS_REQUEST_PENDING {
         return Err(io::Error::from_raw_os_error(status));
     }
-    Ok(Browse { cancel })
+    Ok(Browse { handle })
 }
 
 impl Drop for Browse {
     fn drop(&mut self) {
-        if std::env::var_os("XX_ONCE").is_some() && self.cancel.reserved.is_null() { return; }
-        // SAFETY: the handle of a search that was started.
-        unsafe { DnsServiceBrowseCancel(&self.cancel) };
+        // SAFETY: the handle of a search that was started, stopped only here.
+        unsafe { DnsStopMulticastQuery(self.handle) };
     }
 }
 
 unsafe extern "system" fn answered(
-    status: u32,
     context: *const c_void,
-    records: *const DNS_RECORDW,
+    _: *mut MDNS_QUERY_HANDLE,
+    result: *mut DNS_QUERY_RESULT,
 ) {
-    // SAFETY: the reply that `browse` leaked.
-    let reply = unsafe { &*context.cast::<Reply>() };
-    let answer = if status == 0 {
+    // SAFETY: the reply that `browse` leaked, and the result Windows gave for this call.
+    let (reply, result) = unsafe { (&*context.cast::<Reply>(), &*result) };
+    let records = result.pQueryRecords.cast::<DNS_RECORDW>();
+    let answer = if result.QueryStatus == 0 {
         // SAFETY: the list Windows gave, until it is freed below.
         Ok(unsafe { read(records) })
     } else {
-        Err(io::Error::from_raw_os_error(status as i32))
+        Err(io::Error::from_raw_os_error(result.QueryStatus))
     };
-    if !records.is_null() && std::env::var_os("XX_NOFREE").is_none() {
+    if !records.is_null() {
         // SAFETY: the list belongs to this callback.
         unsafe { DnsFree(records.cast(), DnsFreeRecordList) };
     }
@@ -208,7 +216,6 @@ pub fn when_addresses_change(changed: impl Fn() + Send + Sync + 'static) -> io::
             unsafe { (*changed.cast::<Changed>())() };
         }
     }
-    if std::env::var_os("XX_NOADDR").is_some() { return Ok(()); }
     let changed: Changed = Box::new(changed);
     let changed: &'static Changed = Box::leak(Box::new(changed));
     let mut handle: HANDLE = std::ptr::null_mut();
