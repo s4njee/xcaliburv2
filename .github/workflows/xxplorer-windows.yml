@@ -6,8 +6,8 @@ permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 1
-  CARGO_PROFILE_TEST_DEBUG: 1
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
 defaults:
   run:
     shell: bash
@@ -19,12 +19,22 @@ jobs:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
       - run: rustup toolchain install && xxplorer/scripts/fetch-libarchive.sh
-      - run: cargo test --locked -p xx-sys --test windows_nearby --no-run 2>&1 | tee built.txt
-      - run: |
-          tools='/c/Program Files (x86)/Windows Kits/10/Debuggers/x64'
-          near=$(sed -n 's/.*(\(.*windows_nearby-.*\.exe\)).*/\1/p' built.txt | tr '\\' '/')
-          MSYS_NO_PATHCONV=1 "$tools/gflags.exe" /p /enable "$(basename "$near")" /full
-          for n in 1 2 3 4 5 6; do "$near" --ignored --nocapture > out.txt 2>&1 && code=0 || code=$?; echo "result heap $n: $code"; done
-          cat out.txt
-          MSYS_NO_PATHCONV=1 "$tools/gflags.exe" /p /disable "$(basename "$near")"
-          for n in 1 2 3 4 5 6; do "$near" --ignored --nocapture > out.txt 2>&1 && code=0 || code=$?; echo "result plain $n: $code"; [ $code = 0 ] || tail -40 out.txt; done
+      - run: cargo test --locked -p xx-sys -p xx-winapi --lib -- nearby service_browse
+      - if: success() || failure()
+        run: cargo test --locked -p xx-sys --test windows_nearby -- --ignored --nocapture
+  app:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - run: rustup toolchain install && xxplorer/scripts/fetch-libarchive.sh
+      - env:
+          XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
+          XXPLORER_TEST_ACCOUNT: 1
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 a_computer_nearby the_menu_compresses
+      - if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: ${{ runner.temp }}/shots
