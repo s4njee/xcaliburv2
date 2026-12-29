@@ -1,10 +1,14 @@
 //! The local control channel of a running `xv server` (XV-302).
 //!
-//! One request and one reply per connection, each a line of JSON. On Unix the server listens on
+//! One JSON-line request per connection. Server events keep the connection open for multiple
+//! status replies. On Unix the server listens on
 //! `control.sock` in its own data directory, which is mode 0700, and the socket is 0600, so only
 //! the same user can connect. On Windows it listens on a loopback TCP port and writes the port and a
 //! random token to `control.json` in the same per-user directory; a client must send the token
 //! first. Either way, reaching the channel requires reading this user's private files.
+
+pub mod shortcuts;
+pub mod viewer;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -16,13 +20,27 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     Status,
+    Events,
+    Pause {
+        seconds: u64,
+    },
+    Resume,
     /// Answer the waiting pairing request with the PIN the viewer shows.
     Pair {
         pin: String,
         guest: bool,
     },
+    /// Answer the pairing request that the user has seen.
+    PairPending {
+        pin: viewer::Pin,
+        fingerprint: String,
+        guest: bool,
+    },
     /// Refuse the waiting pairing request.
     Refuse,
+    RefusePending {
+        fingerprint: String,
+    },
     /// Make a PIN that lets one guest watch for this long.
     Invite {
         seconds: u64,
@@ -41,6 +59,11 @@ pub enum Request {
         device: String,
     },
     FilesStatus,
+    FilesStatusJson,
+    FilesCancel {
+        id: u64,
+        incoming: bool,
+    },
     FilesOffer {
         path: PathBuf,
     },
@@ -60,8 +83,21 @@ pub enum Request {
 pub enum Reply {
     Ok { message: String },
     Status(ServerStatus),
+    KeepAlive,
     Devices { devices: Vec<Device> },
+    Files { transfers: Vec<LocalFileTransfer> },
     Error { message: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalFileTransfer {
+    pub id: String,
+    pub name: String,
+    pub incoming: bool,
+    pub phase: viewer::FilePhase,
+    pub done: u64,
+    pub total: u64,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,6 +133,16 @@ pub struct ServerStatus {
     /// The streaming viewer is this machine's own, and its input is ignored.
     #[serde(default)]
     pub own_viewer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_until: Option<u64>,
+    #[serde(default)]
+    pub curtain_available: bool,
+    #[serde(default)]
+    pub viewers_control: bool,
+    #[serde(default)]
+    pub watchers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_on_leave: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,6 +204,33 @@ fn exchange<S: io::Read + Write>(mut stream: S, request: &Request) -> io::Result
     serde_json::from_str(&reply).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
+/// Read local status updates until the server or the consumer closes the channel.
+pub fn events(
+    server_dir: &Path,
+    mut update: impl FnMut(ServerStatus) -> io::Result<()>,
+) -> Result<(), CallError> {
+    let stream = imp::connect(server_dir)?;
+    stream.set_read_timeout(None).map_err(CallError::Io)?;
+    let mut input = BufReader::new(stream);
+    write_reply(input.get_mut(), &Request::Events).map_err(CallError::Io)?;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line).map_err(CallError::Io)? == 0 {
+            return Ok(());
+        }
+        match serde_json::from_str::<Reply>(&line)
+            .map_err(io::Error::from)
+            .map_err(CallError::Io)?
+        {
+            Reply::Status(status) => update(status).map_err(CallError::Io)?,
+            Reply::KeepAlive => {}
+            Reply::Error { message } => return Err(CallError::Io(io::Error::other(message))),
+            _ => return Err(CallError::Io(io::Error::other("unexpected server event"))),
+        }
+    }
+}
+
 /// Serves requests until the process exits. `bind` fails with `AddrInUse` when another server
 /// already answers on this directory.
 pub struct Listener {
@@ -176,7 +249,18 @@ impl Listener {
         self,
         handler: impl Fn(Request) -> Reply + Send + Sync + 'static,
     ) -> io::Result<()> {
+        self.spawn_with_events(handler, |_| {
+            Err(io::Error::other("server events unavailable"))
+        })
+    }
+
+    pub fn spawn_with_events(
+        self,
+        handler: impl Fn(Request) -> Reply + Send + Sync + 'static,
+        events: impl Fn(&mut dyn Write) -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<()> {
         let handler = std::sync::Arc::new(handler);
+        let events = std::sync::Arc::new(events);
         std::thread::Builder::new()
             .name("xv-ctl".into())
             .spawn(move || {
@@ -191,8 +275,9 @@ impl Listener {
                         }
                     };
                     let handler = handler.clone();
+                    let events = events.clone();
                     std::thread::spawn(move || {
-                        let _ = serve_one(stream, |r| handler(r));
+                        let _ = serve_with_events(stream, |r| handler(r), |out| events(out));
                     });
                 }
             })?;
@@ -208,21 +293,36 @@ fn tracing_error(e: &io::Error) {
     eprintln!("xv: control channel: {e}");
 }
 
+#[cfg(test)]
 fn serve_one<S: io::Read + Write>(stream: S, handler: impl Fn(Request) -> Reply) -> io::Result<()> {
+    serve_with_events(stream, handler, |_| {
+        Err(io::Error::other("server events unavailable"))
+    })
+}
+
+fn serve_with_events<S: io::Read + Write>(
+    stream: S,
+    handler: impl Fn(Request) -> Reply,
+    events: impl Fn(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let reply = match serde_json::from_str::<Request>(&line) {
+        Ok(Request::Events) => return events(reader.get_mut()),
         Ok(request) => handler(request),
         Err(e) => Reply::Error {
             message: format!("bad request: {e}"),
         },
     };
-    let mut out = serde_json::to_string(&reply)?;
-    out.push('\n');
-    let stream = reader.get_mut();
-    stream.write_all(out.as_bytes())?;
-    stream.flush()
+    write_reply(reader.get_mut(), &reply)
+}
+
+/// Write a complete local control record over the authenticated connection.
+pub fn write_reply(output: &mut dyn Write, reply: &impl Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut *output, reply)?;
+    output.write_all(b"\n")?;
+    output.flush()
 }
 
 #[cfg(unix)]

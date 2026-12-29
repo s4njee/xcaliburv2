@@ -804,12 +804,20 @@ mod tests {
             tree: &tree,
             store: &store,
         };
-        let started = Instant::now();
-        let small = view.lookup("small").unwrap();
-        let page = view.list(small, &ListOptions::new());
-        let listed = started.elapsed();
-        assert_eq!(page.total, 3);
         assert_eq!(view.node(view.root()).unwrap().entries, 1_000_003);
+        // The quickest of five: the machine can stop any one of them for milliseconds. A walk
+        // would slow them all, since the tree doesn't change and so can't remember a listing.
+        let listed = (0..5)
+            .map(|_| {
+                let started = Instant::now();
+                let small = view.lookup("small").unwrap();
+                let page = view.list(small, &ListOptions::new());
+                let listed = started.elapsed();
+                assert_eq!(page.total, 3);
+                listed
+            })
+            .min()
+            .unwrap();
         // A walk of the index would cost about as much as building the
         // tree; listing three children costs next to nothing.
         assert!(
