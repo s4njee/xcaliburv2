@@ -46,8 +46,8 @@ impl Lab {
         (output.status.code().unwrap(), String::from_utf8_lossy(&output.stderr).into_owned())
     }
 
-    /// What a real server says in a copy that works, up to its frame of kind `last`: its HELLO in
-    /// the file `hello`, the rest in `rest`.
+    /// What a real server says in a copy that works, up to its frame of kind `last` and without file
+    /// data: its HELLO in the file `hello`, the rest in `rest`.
     fn record(&self, pull: bool, last: u8) {
         let all = self.path("all");
         let script = format!("'{}' --server | tee '{}'", env!("CARGO_BIN_EXE_xs"), all.display());
@@ -57,6 +57,11 @@ impl Lab {
         let mut kept = [Vec::new(), Vec::new()];
         loop {
             let frame = read_frame(&mut input).unwrap().expect("the frame that was asked for");
+            // A quick start can bring file data before the listing's end. It answers this copy's
+            // request, and the next copy, which has asked for nothing yet, would rightly refuse it.
+            if frame.kind == frame_type::DATA {
+                continue;
+            }
             write_frame(&mut kept[usize::from(frame.kind != frame_type::HELLO)], frame.kind, &frame.payload).unwrap();
             if frame.kind == last {
                 break;
