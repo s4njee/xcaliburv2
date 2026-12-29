@@ -243,16 +243,28 @@ impl Trash {
             .0
             .rename_name_occupied(&original.name, parent.name_case()?)?
         {
+            // Undo may have stopped between putting it back and writing that down.
+            if entry.restored_stage.is_none()
+                && let Ok(there) = parent.0.inspect_batch_rename(&original.name)
+                && preserved(original.stamp, there, true).is_ok()
+            {
+                let metadata_error = settle(&parent, original).err();
+                entry.restored = true;
+                return Ok(RestoreOutcome {
+                    metadata_error,
+                    cleanup_error: None,
+                });
+            }
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "The original location is occupied",
             ));
         }
         if entry.restored_stage.is_none() {
-            let (stage_name, stage) = xx_winapi::timed("stage", || parent.0.create_restore_stage())?;
+            let (stage_name, stage) = parent.0.create_restore_stage()?;
             let stage = Dir(stage);
             let pin = stage.pin()?;
-            let result = xx_winapi::timed("pull", || stage.0.pull_recycled(&entry.recycled, &original.name));
+            let result = stage.0.pull_recycled(&entry.recycled, &original.name);
             match stage.0.inspect_batch_rename(&original.name) {
                 Ok(current) => {
                     // Keep the stage in the receipt even on a late Shell failure.
@@ -278,14 +290,14 @@ impl Trash {
         let current = stage.0.inspect_batch_rename(&original.name)?;
         preserved(original.stamp, current, false)?;
         before_publish()?;
-        let metadata_error = xx_winapi::timed("publish", || publish(&parent, &stage, original, current))?;
+        let metadata_error = publish(&parent, &stage, original, current)?;
         entry.restored = true;
         let stage_name = stage_pin
             .path
             .file_name()
             .and_then(OsStr::to_str)
             .ok_or_else(|| io::Error::other("Missing Windows restore stage name"))?;
-        let cleanup_error = xx_winapi::timed("clean", || clean_stage(&parent, stage, stage_name)).err();
+        let cleanup_error = clean_stage(&parent, stage, stage_name).err();
         entry.restored_stage = None;
         Ok(RestoreOutcome {
             metadata_error,
@@ -303,21 +315,21 @@ fn publish(
     parent
         .0
         .rename_item_from(&stage.0, &original.name, current, &original.name, true)?;
-    let metadata = (|| {
-        let seen = parent.0.inspect_batch_rename(&original.name)?;
-        preserved(original.stamp, seen, true)?;
-        if seen.stamp.created != original.stamp.stamp.created {
-            let repaired = parent.0.restore_rename_creation(
-                &original.name,
-                seen,
-                original.stamp.stamp.created,
-            )?;
-            preserved(original.stamp, repaired, false)?;
-        }
-        xx_winapi::timed("publish: flush", || parent.flush_namespace())?;
-        Ok(())
-    })();
-    Ok(metadata.err())
+    Ok(settle(parent, original).err())
+}
+
+/// Give what is back its creation date, and make sure of it.
+fn settle(parent: &Dir, original: &PreparedTrash) -> io::Result<()> {
+    let seen = parent.0.inspect_batch_rename(&original.name)?;
+    preserved(original.stamp, seen, true)?;
+    if seen.stamp.created != original.stamp.stamp.created {
+        let repaired =
+            parent
+                .0
+                .restore_rename_creation(&original.name, seen, original.stamp.stamp.created)?;
+        preserved(original.stamp, repaired, false)?;
+    }
+    parent.flush_namespace().map(drop)
 }
 
 /// Only unlink the same owned, empty stage. Removal never touches its descendants.

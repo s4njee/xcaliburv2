@@ -102,6 +102,19 @@ fn a_thousand_files_go_into_the_recycle_bin_and_back() {
     fs::create_dir(&work).unwrap();
     let files: Vec<PathBuf> = (0..1_000).map(|i| work.join(format!("file {i}"))).collect();
     files.iter().for_each(|file| fs::write(file, b"x").unwrap());
+    // The window keeps COM and the Shell loaded; without it each item would load them again.
+    let (stop, wait) = std::sync::mpsc::channel::<()>();
+    let (ready, started) = std::sync::mpsc::channel();
+    let window = std::thread::spawn(move || {
+        use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize};
+        // SAFETY: a new thread, which undoes this at its end. 0 is a multithreaded apartment.
+        assert!(unsafe { CoInitializeEx(std::ptr::null(), 0) } >= 0);
+        ready.send(()).unwrap();
+        let _ = wait.recv();
+        // SAFETY: as above.
+        unsafe { CoUninitialize() };
+    });
+    started.recv().unwrap();
     let history = UndoHistory::new(root.join("jobs"));
     let trash = Trash::system(&root);
     let start = Instant::now();
@@ -114,6 +127,7 @@ fn a_thousand_files_go_into_the_recycle_bin_and_back() {
     let start = Instant::now();
     assert_eq!(history.undo(&trash).unwrap(), Some(files.len()));
     println!("speed: 1,000 files back: {:.1?}", start.elapsed());
-    println!("speed: {:#?}", xx_winapi::TIMES.lock().unwrap());
     assert_eq!(fs::read_dir(&work).unwrap().count(), files.len());
+    drop(stop);
+    window.join().unwrap();
 }

@@ -37,3 +37,23 @@ jobs:
       if: success() || failure()
       run: cargo test --locked --release -p xx-ops --test windows_speed -- --ignored
         --nocapture --test-threads=1 thousand
+  desktop:
+    name: Desktop
+    runs-on: windows-2025
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - run: git config --global core.autocrlf false
+    - uses: actions/checkout@v5
+    - name: Toolchain
+      run: rustup toolchain install && rustc --version
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: xxplorer-windows-app
+        save-if: 'false'
+    - name: libarchive
+      run: xxplorer/scripts/fetch-libarchive.sh
+    - name: Tests
+      run: cargo test --locked --no-fail-fast -p xx-ops --lib --tests

@@ -228,7 +228,7 @@ impl Inverse {
                     restored_stage: waiting.clone(),
                     restored: false,
                 };
-                let result = xx_winapi::timed("undo_recycle", || trash.undo_recycle(&mut entry));
+                let result = trash.undo_recycle(&mut entry);
                 *waiting = entry.restored_stage;
                 result.with_context(|| format!("Restoring {}", entry.original.name.display()))?;
                 let made = |parent: &PinnedDir| Self::created(&parent.open()?, &decode(name)?);
@@ -293,9 +293,16 @@ impl Batch {
     }
 
     pub(super) fn load(path: &Path) -> anyhow::Result<Self> {
-        let batch: Self = serde_json::from_slice(&fs::read(path)?)
+        let bytes = fs::read(path)?;
+        let mut values = serde_json::Deserializer::from_slice(&bytes).into_iter::<Self>();
+        let mut batch = (values.next())
+            .unwrap_or_else(|| Err(serde::de::Error::custom("it is empty")))
             .with_context(|| format!("Reading Undo from {}", path.display()))?;
         ensure!(batch.version == VERSION, "Unsupported Undo version");
+        for index in done_lines(&bytes[values.byte_offset()..]) {
+            let item = batch.items.get_mut(index).context("Damaged Undo file")?;
+            item.done = true;
+        }
         Ok(batch)
     }
 
@@ -329,13 +336,24 @@ impl Batch {
         let exact = self.kind == OperationKind::Copy;
         let directory = path.parent().context("Missing Undo folder")?;
         let mut past = Past::read(directory)?;
+        let mut done = fs::OpenOptions::new().append(true).open(path)?;
         for index in (0..self.items.len()).rev() {
             if self.items[index].done {
                 continue;
             }
             let result = self.items[index].inverse.undo(trash, exact, &past);
             self.items[index].done = result.is_ok();
-            xx_winapi::timed("save", || self.save(path))?;
+            match (&result, &self.items[index].inverse) {
+                // What it needs for another try may be new.
+                (Err(_), _) => self.save(path)?,
+                // One that is back although the journal doesn't say so is recognized, so the disk
+                // may write these down when it likes.
+                (Ok(_), Inverse::Trashed { .. }) => done.write_all(&done_line(index))?,
+                (Ok(_), _) => {
+                    done.write_all(&done_line(index))?;
+                    done.sync_data()?;
+                }
+            }
             if let (Inverse::Edited(edited), true) = (&self.items[index].inverse, result.is_ok()) {
                 edited.forget(&past);
                 // The same file may have been changed twice.
@@ -736,6 +754,23 @@ impl UndoHistory {
         }
         Ok(latest)
     }
+}
+
+/// Undo of many items adds a line for each to the journal, since writing all of it again each time
+/// takes longer than the steps themselves.
+fn done_line(index: usize) -> Vec<u8> {
+    format!("\ndone {index};").into_bytes()
+}
+
+/// The steps in [`done_line`]s, up to one that was cut off.
+fn done_lines(bytes: &[u8]) -> impl Iterator<Item = usize> {
+    (bytes.split_inclusive(|&byte| byte == b';')).map_while(|line| {
+        let line = std::str::from_utf8(line).ok()?;
+        line.strip_prefix("\ndone ")?
+            .strip_suffix(';')?
+            .parse()
+            .ok()
+    })
 }
 
 /// Replace the file at `path` in one step.
