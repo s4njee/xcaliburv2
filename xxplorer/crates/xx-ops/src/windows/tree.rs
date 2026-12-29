@@ -52,13 +52,23 @@ pub(crate) enum Kind {
 }
 
 /// Which item it is, and all that tells whether it changed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(crate) struct Stamp {
     pub inode: Inode,
     pub kind: Kind,
     pub len: u64,
     proof: Proof,
 }
+
+/// A folder on a share can show its dates late, see [`Proof::is_still`]. The archive engine
+/// compares what is in a folder on its own.
+impl PartialEq for Stamp {
+    fn eq(&self, live: &Self) -> bool {
+        (self.inode, self.kind) == (live.inode, live.kind) && self.proof.is_still(live.proof)
+    }
+}
+
+impl Eq for Stamp {}
 
 /// A stamp is all there is to know of an item here.
 pub(crate) type Meta = Stamp;
@@ -100,7 +110,9 @@ impl Stamp {
     /// `live` is this item, unchanged but for its name and place.
     pub fn matches_after_rename(self, live: Self) -> bool {
         // A name that was just freed gives its creation time to the next item that takes it.
-        self.proof.after_rename(live.proof.stamp(), true).is_ok()
+        (self.proof)
+            .is_still_after_rename(live.proof.stamp(), true)
+            .is_ok()
     }
 
     /// The permissions an archive gives it. Windows has none of this kind.
@@ -391,11 +403,15 @@ pub(crate) fn scan(
         if children.inode()? != expected.inode {
             return Err(changed());
         }
-        for child in children.items()? {
-            let stamp = children.stamp(&child).map_err(|error| {
+        let names = children.items()?;
+        for child in &names {
+            let stamp = children.stamp(child).map_err(|error| {
                 io::Error::new(error.kind(), format!("{}: {error}", child.display()))
             })?;
-            scan(&children, &child, stamp.ok_or_else(changed)?, _rules, check)?;
+            scan(&children, child, stamp.ok_or_else(changed)?, _rules, check)?;
+        }
+        if children.items()? != names {
+            return Err(changed());
         }
     }
     if dir.stamp(name)? != Some(expected) {

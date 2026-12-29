@@ -428,6 +428,16 @@ jobs:
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
           $failed += $LASTEXITCODE
+          # Whole jobs on it, stopped at every step (WIN-N04).
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick
+          $failed += $LASTEXITCODE
+          Set-Content -NoNewline -Path "$share\XXT03-SYNTHETIC" -Value "Disposable WIN-T03 authenticated SMB share`n"
+          $env:XX_T03_SMB = $share
+          cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
+          $failed += $LASTEXITCODE
+          $env:XXPLORER_TEST_SHARE = $share
+          cargo test --locked -p xx-ops --test windows_long_paths -- --ignored share
+          $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
           $failed += $LASTEXITCODE

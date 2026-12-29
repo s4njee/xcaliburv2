@@ -854,7 +854,7 @@ impl Job {
         let source = item.source.open()?;
         let live = look(&source, &name)?.context("Source no longer exists")?;
         ensure!(
-            Proof::capture(live)? == item.original,
+            item.original.is_still(Proof::capture(live)?),
             "Source changed since planning"
         );
         let stage = self.make_stage(index, Side::Target, target)?;
@@ -930,7 +930,7 @@ impl Job {
             return Ok(false);
         };
         Ok(match look(&stage, OsStr::new(ITEM))? {
-            Some(live) => Proof::capture(live)? == ready,
+            Some(live) => ready.is_still(Proof::capture(live)?),
             None => false,
         })
     }
@@ -949,7 +949,7 @@ impl Job {
         }
         let to = self.target_name(index)?;
         match look(target, &to)? {
-            Some(live) if proof.after_rename(live, true).is_ok() => {
+            Some(live) if proof.is_still_after_rename(live, true).is_ok() => {
                 self.settle(index, target, &to, proof)?;
                 Ok(true)
             }
@@ -968,7 +968,7 @@ impl Job {
         let from = from.context("The unfinished copy is gone")?;
         let live = look(&from, &name)?.context("Source no longer exists")?;
         ensure!(
-            Proof::capture(live)? == proof,
+            proof.is_still(Proof::capture(live)?),
             "Source changed since planning"
         );
         self.displace(index, target)?;
@@ -993,7 +993,7 @@ impl Job {
         proof: Proof,
     ) -> anyhow::Result<()> {
         let mut live = target.0.inspect_rename(to)?;
-        proof.after_rename(live, true)?;
+        proof.is_still_after_rename(live, true)?;
         if live.stamp.created != proof.created {
             // A file with more than one hard link is left with the wrong date.
             if let Ok(repaired) = target.0.restore_rename_creation(to, live, proof.created) {
@@ -1073,7 +1073,7 @@ impl Job {
         if !self.states[index].quarantined {
             if let Some(live) = look(&source, &name)? {
                 ensure!(
-                    Proof::capture(live)? == item.original,
+                    item.original.is_still(Proof::capture(live)?),
                     "The original changed after it was copied. Both are kept"
                 );
                 let stage = self.make_stage(index, Side::Source, &source)?;
@@ -1086,7 +1086,8 @@ impl Job {
                     Some(stage) => look(&stage, inside)?,
                     None => None,
                 };
-                if kept.is_none_or(|live| item.original.after_rename(live, false).is_err()) {
+                if kept.is_none_or(|live| item.original.is_still_after_rename(live, false).is_err())
+                {
                     // Someone else removed it, so nothing is left to do.
                     return Ok(());
                 }
@@ -1141,7 +1142,7 @@ impl Job {
     fn verify_original(&self, index: usize, item: &Item, stage: &Dir) -> anyhow::Result<()> {
         let copied = &self.states[index].copied;
         let live = look(stage, OsStr::new(ITEM))?.context("The original is gone")?;
-        item.original.after_rename(live, false)?;
+        item.original.is_still_after_rename(live, false)?;
         let mut seen = 1;
         if item.original.directory && item.original.reparse_tag.is_none() {
             let list = listing(stage, OsStr::new(ITEM), item.original)?;

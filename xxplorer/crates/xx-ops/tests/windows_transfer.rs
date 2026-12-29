@@ -1149,6 +1149,37 @@ fn a_folder_goes_onto_a_stick_and_back() -> Result {
     })
 }
 
+/// A folder on a share can show late when something was put into it, which must not stop the job.
+/// What was put there comes along.
+#[test]
+#[ignore = "needs FAT32 and exFAT disks"]
+fn a_folder_on_a_stick_whose_date_changes_is_taken_as_it_is() -> Result {
+    on_sticks(|stick| {
+        for operation in [Transfer::Copy, Transfer::Move] {
+            let work = tempfile::tempdir_in(&stick)?;
+            let own = tempfile::tempdir()?;
+            let jobs = own.path().join("jobs");
+            let (from, to) = (work.path().join("from"), work.path().join("to"));
+            for folder in [&from.join("Album"), &to] {
+                fs::create_dir_all(folder)?;
+            }
+            let album = from.join("Album");
+            fs::write(album.join("one.txt"), "one")?;
+            let sources = [album.clone()];
+            let mut job = Job::create(&jobs, &sources, &to, operation, |_| Ok(()))?;
+            // FAT32 counts in steps of two seconds.
+            std::thread::sleep(std::time::Duration::from_millis(2100));
+            fs::write(album.join("late.txt"), "late")?;
+            let outcome = run(&mut job)?;
+            assert!(outcome.errors.is_empty(), "{:?}", outcome.errors[0].error);
+            assert_eq!(fs::read(to.join("Album/one.txt"))?, b"one");
+            assert_eq!(fs::read(to.join("Album/late.txt"))?, b"late");
+            assert_eq!(album.try_exists()?, operation == Transfer::Copy);
+        }
+        Ok(())
+    })
+}
+
 #[test]
 #[ignore = "needs FAT32 and exFAT disks"]
 fn undo_of_a_move_takes_it_off_a_stick_and_a_copy_stays() -> Result {
