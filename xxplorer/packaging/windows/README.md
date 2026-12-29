@@ -1,5 +1,20 @@
 # Windows packaging
 
+## Build the executable
+
+Install Rustup, Visual Studio's C++ build tools and Windows SDK, CMake, and Git for Windows.
+In x64 Developer PowerShell, run these commands from the repository root.
+
+```powershell
+& 'C:\Program Files\Git\bin\bash.exe' xxplorer/scripts/fetch-libarchive.sh
+cargo build --locked --release -p xxplorer
+.\target\release\xxplorer.exe
+```
+
+The Windows libarchive build selects MSVC explicitly, including on machines with Strawberry Perl's GCC on `PATH`.
+
+## Build the installer
+
 `xxplorer/scripts/package-windows.ps1` creates the per-user x64 MSI and the CycloneDX inventory. The release workflow exercises install, upgrade, and removal with `xxplorer/scripts/try-installer.ps1`.
 
 ## Signing the package (WIN-K02)

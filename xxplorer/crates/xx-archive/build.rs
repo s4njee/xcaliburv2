@@ -64,7 +64,12 @@ fn main() {
     );
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let lib = if windows {
-        build_for_windows(&source, &out)
+        #[cfg(windows)]
+        {
+            build_for_windows(&source, &out)
+        }
+        #[cfg(not(windows))]
+        unreachable!("Cross-checking Windows skips native libarchive linking")
     } else {
         build(&source, &out)
     };
@@ -152,9 +157,15 @@ fn build(source: &Path, out: &Path) -> PathBuf {
 }
 
 /// Configure and build libarchive with MSVC into `out`; the directory holding `archive.lib`.
+#[cfg(windows)]
 fn build_for_windows(source: &Path, out: &Path) -> PathBuf {
-    // Short names: some of the tools stop at 260 characters.
-    let (build, lib) = (out.join("b"), out.join("b").join("lib"));
+    // Use a short, separate directory from older builds whose CMake cache may contain GCC.
+    let build = out.join("m");
+    let lib = build.join("lib");
+    let target = std::env::var("TARGET").expect("Cargo's target triple");
+    let compiler = cc::windows_registry::find_tool(&target, "cl.exe").unwrap_or_else(|| {
+        panic!("libarchive needs the Visual Studio C++ build tools and Windows SDK for {target}")
+    });
     let bzip2 = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("windows");
     // CMake reads a backslash as the start of an escape.
     let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
@@ -177,10 +188,13 @@ fn build_for_windows(source: &Path, out: &Path) -> PathBuf {
     };
     let mut configure = Command::new("cmake");
     configure
+        .envs(compiler.get_envs())
         .arg("-S")
         .arg(source)
         .arg("-B")
         .arg(&build)
+        // Ninja otherwise picks the first usable compiler on PATH, which can be MinGW GCC.
+        .arg(format!("-DCMAKE_C_COMPILER={}", slashes(compiler.path())))
         .arg("-DCMAKE_C_FLAGS=/DWIN32 /D_WINDOWS /DLZMA_API_STATIC")
         // Prefer the Windows SDK backends even if CMake finds libraries from another toolchain.
         .arg("-DENABLE_LIBXML2=OFF")
@@ -215,13 +229,17 @@ fn build_for_windows(source: &Path, out: &Path) -> PathBuf {
     options(&mut configure, &["ENABLE_WIN32_XMLLITE", "ENABLE_CNG"]);
     run(&mut configure);
     check(&build, "HAVE_LIBXMLLITE");
-    run(Command::new("cmake").arg("--build").arg(&build).args([
-        "--target",
-        "archive_static",
-        "--config",
-        "Release",
-        "--parallel",
-    ]));
+    run(Command::new("cmake")
+        .envs(compiler.get_envs())
+        .arg("--build")
+        .arg(&build)
+        .args([
+            "--target",
+            "archive_static",
+            "--config",
+            "Release",
+            "--parallel",
+        ]));
     std::fs::create_dir_all(&lib).unwrap();
     let made = ["libarchive/Release", "libarchive"]
         .iter()

@@ -16373,6 +16373,7 @@ dependencies = [
 name = "xx-archive"
 version = "0.0.1"
 dependencies = [
+ "cc",
  "libbz2-rs-sys",
  "libc",
  "libz-sys",
