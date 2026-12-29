@@ -2836,6 +2836,11 @@ fn a_screen_reader_reads_the_window() {
         );
     };
 
+    // The window describes itself only once someone asks.
+    until("a description", 15, || {
+        let nodes = reader.read(window);
+        nodes.iter().any(|node| node.name == "Home").then_some(())
+    });
     let folder = look("a folder");
     for name in [
         "Home",

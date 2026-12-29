@@ -15,8 +15,8 @@ env:
     -p xx-gallery -p xx-sys -p xx-du -p xx-preview -p xx-search -p xx-meta -p xx-thumb
     -p xx-desktop -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer"
 jobs:
-  desktop:
-    name: Desktop
+  local:
+    name: Local
     runs-on: windows-2025
     timeout-minutes: 70
     defaults:
@@ -61,9 +61,28 @@ jobs:
         $failed += $LASTEXITCODE
         cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
         $failed += $LASTEXITCODE
-        cargo test --locked -p xx-ops --tests --lib
+        $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+        cargo test --locked --no-fail-fast -p xx-ops --tests --lib
         $failed += $LASTEXITCODE
         exit $failed
+  samba:
+    name: Samba
+    runs-on: windows-2025
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - run: git config --global core.autocrlf false
+    - uses: actions/checkout@v5
+    - name: Toolchain
+      run: rustup toolchain install && rustc --version
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: xxplorer-windows
+        save-if: 'false'
+    - name: libarchive
+      run: xxplorer/scripts/fetch-libarchive.sh
     - name: Share
       timeout-minutes: 40
       if: success() || failure()
@@ -124,6 +143,6 @@ jobs:
         $failed += $LASTEXITCODE
         cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
         $failed += $LASTEXITCODE
-        cargo test --locked -p xx-ops --test windows_long_paths -- --ignored share
+        foreach ($i in 1..3) { cargo test --locked -p xx-ops --test windows_long_paths -- --ignored share; $failed += $LASTEXITCODE }
         $failed += $LASTEXITCODE
         exit $failed
