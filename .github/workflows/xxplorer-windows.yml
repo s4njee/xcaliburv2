@@ -15,6 +15,7 @@ on:
       - 'xxplorer/scripts/fetch-converters.sh'
       - 'xxplorer/scripts/webdav-test-server.py'
       - 'xxplorer/scripts/windows-limit.ps1'
+      - 'xxplorer/scripts/windows-sftp*.ps1'
       - 'rust-toolchain.toml'
       - '.github/workflows/xxplorer-windows.yml'
   pull_request:
@@ -26,6 +27,7 @@ on:
       - 'xxplorer/scripts/fetch-converters.sh'
       - 'xxplorer/scripts/webdav-test-server.py'
       - 'xxplorer/scripts/windows-limit.ps1'
+      - 'xxplorer/scripts/windows-sftp*.ps1'
       - 'rust-toolchain.toml'
       - '.github/workflows/xxplorer-windows.yml'
   workflow_dispatch:
@@ -531,6 +533,56 @@ jobs:
           $failed += $LASTEXITCODE
           exit $failed
 
+  sftp:
+    # Folders on a real SSH server, as drives through WinFsp (WIN-N06).
+    name: SFTP
+    runs-on: windows-2025
+    timeout-minutes: 80
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: xxplorer-windows-app
+          save-if: 'false'
+      - name: libarchive
+        run: xxplorer/scripts/fetch-libarchive.sh
+      - name: Build
+        run: |
+          cargo test --locked -p xxplorer --test windows_start --no-run
+          cargo test --locked -p xx-sys -p xx-ops --tests --no-run
+      - name: SFTP
+        shell: pwsh -NoProfile -File xxplorer/scripts/windows-limit.ps1 -Minutes 35 -Script {0}
+        run: |
+          cargo test --locked -p xx-sys --test sftp_windows -- --ignored without
+          $failed = $LASTEXITCODE
+          . ./xxplorer/scripts/windows-sftp.ps1
+          cargo test --locked -p xx-sys --test sftp_windows -- --ignored --nocapture --test-threads=1 --skip without --skip others
+          $failed += $LASTEXITCODE
+          # Another account, and the file operations' own tests.
+          $env:XXPLORER_TEST_SFTP_RUN = "$PWD/xxplorer/scripts/windows-sftp-others.ps1"
+          cargo test --locked -p xx-sys --test sftp_windows -- --ignored --nocapture others
+          $failed += $LASTEXITCODE
+          # In the app's own window.
+          $env:XXPLORER_TEST_SHOTS = Join-Path $env:RUNNER_TEMP 'shots'
+          $env:XXPLORER_TEST_ACCOUNT = 1
+          cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture sftp
+          $failed += $LASTEXITCODE
+          exit $failed
+      - name: Pictures
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-windows-sftp
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
+
   webdav:
     # Windows Server needs a restart before it opens WebDAV folders. Windows 11 doesn't, and has
     # runners for ARM only (WIN-N07).
@@ -651,7 +703,7 @@ jobs:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 --skip sftp
       - name: Disk images
         # Written to and read from whole disks, which are files that the test makes (WIN-I00).
         if: success() || failure()
