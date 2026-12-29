@@ -1107,7 +1107,12 @@ fn row(
     mono: bool,
     p: Palette,
 ) -> impl IntoElement {
+    let value: SharedString = value.into();
     div()
+        .id(label)
+        // For screen readers. The text of a label is its value.
+        .role(Role::Label)
+        .aria_value(format!("{label}: {value}"))
         .flex()
         .gap(px(12.))
         .text_size(px(13.))
@@ -1128,7 +1133,7 @@ fn row(
                 .when(mono, |d| {
                     d.font_family(crate::theme::mono()).text_size(px(12.))
                 })
-                .child(value.into()),
+                .child(value),
         )
 }
 
@@ -1870,9 +1875,20 @@ impl PropertiesView {
                 .temperature_c
                 .map(|c| format!("{c:.0} °C"))
                 .unwrap_or_default();
+            let mut said = format!("{}: {}", d.name, d.verdict.label());
+            for more in [Some(temp.as_str()), d.verdict.detail()]
+                .into_iter()
+                .flatten()
+            {
+                if !more.is_empty() {
+                    said = format!("{said}, {more}");
+                }
+            }
             body = body.child(
                 div()
                     .id(("drive-health", i))
+                    .role(Role::Label)
+                    .aria_value(said)
                     .flex()
                     .flex_col()
                     .gap(px(2.))

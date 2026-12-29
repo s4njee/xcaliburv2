@@ -141,7 +141,7 @@ impl Shell {
     ) {
         cx.emit(PaneEvent::Flash(Start {
             image,
-            drive: volume.block.clone(),
+            drive: volume.block.as_deref().map(xx_sys::imager::block_name),
         }));
     }
 }

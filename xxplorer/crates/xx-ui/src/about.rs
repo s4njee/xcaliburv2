@@ -5,7 +5,7 @@
 
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, img,
+    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder,
 };
 use mkit::key_hint::{KeyChord, KeyHint};
 
@@ -507,8 +507,20 @@ pub(crate) fn about_content(cx: &App) -> AnyElement {
                     xx_core::sqlite_version()
                 )),
         )
+        // Its licence asks for this where a program uses it (WIN-N06).
+        .when(cfg!(windows), |about| {
+            about.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.text_muted)
+                    .child(WINFSP),
+            )
+        })
         .into_any_element()
 }
+
+const WINFSP: &str = "SFTP folders use WinFsp - Windows File System Proxy, Copyright (C) Bill \
+     Zissimopoulos, https://github.com/winfsp/winfsp";
 
 /// The keyboard shortcuts sheet's body: two columns of sections, scrolling when tall.
 pub(crate) fn shortcuts_content(cx: &App) -> AnyElement {

@@ -821,7 +821,8 @@ fn windows_health(disk: xx_winapi::drive_health::Disk) -> Health {
         serial: disk.serial,
         rotational: disk.rotational,
         temperature_c: disk.celsius.map(f64::from),
-        power_on_hours: log.map(|log| log.power_on_hours),
+        // Virtual drives say 0.
+        power_on_hours: log.map(|log| log.power_on_hours).filter(|&hours| hours > 0),
         worn_percent: log.map(|log| log.worn_percent),
         selftest: None,
         verdict,

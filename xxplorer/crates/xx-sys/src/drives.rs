@@ -101,6 +101,14 @@ mod windows {
                 Refused::Failed(e) => error(e.to_string()),
             });
         }
+        // A whole disk, after an image was written to it.
+        if let Some(number) = crate::imager::windows::number_of(block) {
+            return match xx_winapi::eject::eject_disk(number) {
+                Ok(()) => Ok(()),
+                Err(Refused::Busy) => Err(error("It is in use".into())),
+                Err(Refused::Failed(e)) => Err(error(e.to_string())),
+            };
+        }
         let letter = letter(block)?;
         // Asked while it is there.
         let same = hardware(letter).map_err(|e| error(e.to_string()))?.id;

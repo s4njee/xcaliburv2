@@ -187,7 +187,8 @@ fn closed(error: &io::Error) -> Option<Closed> {
     }
 }
 
-fn volume_info(root: &[u16; 4]) -> io::Result<VolumeInfo> {
+/// `root` ends in NUL.
+pub(crate) fn volume_info(root: &[u16]) -> io::Result<VolumeInfo> {
     let text = |wide: &[u16]| {
         let end = wide.iter().position(|&unit| unit == 0);
         String::from_utf16_lossy(&wide[..end.unwrap_or(wide.len())])

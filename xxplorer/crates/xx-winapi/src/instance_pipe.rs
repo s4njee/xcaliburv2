@@ -464,12 +464,27 @@ impl Transfer {
     }
 }
 
-struct LocalAllocation(*mut c_void);
+pub(crate) struct LocalAllocation(pub(crate) *mut c_void);
 impl Drop for LocalAllocation {
     fn drop(&mut self) {
         // SAFETY: either null or the unique pointer allocated by a LocalAlloc-based API.
         unsafe { LocalFree(self.0) };
     }
+}
+
+/// The SID of the account this process runs as, as text.
+pub(crate) fn current_user() -> io::Result<String> {
+    let mut token = ptr::null_mut();
+    // SAFETY: GetCurrentProcess is a live pseudo handle, and token is a writable output.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let user = token_data(&owned(token)?, TokenUser)?;
+    if size_of_val(user.as_slice()) < size_of::<TOKEN_USER>() {
+        return Err(invalid("Missing Windows token data"));
+    }
+    // SAFETY: the aligned buffer has the layout that was asked for, and lives through the call.
+    unsafe { sid_string((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
 }
 
 fn token_data(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<usize>> {
@@ -604,7 +619,7 @@ fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
-fn wide(value: &str) -> Vec<u16> {
+pub(crate) fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
 

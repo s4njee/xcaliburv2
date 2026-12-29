@@ -223,6 +223,13 @@ fn main() {
         }
         return;
     }
+    // Started by this program itself, as an administrator, to open a drive for it (WIN-I00).
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(xx_sys::imager::windows::HOLD.as_ref()) {
+        let pipe = std::env::args().nth(2).unwrap_or_default();
+        let answered = xx_sys::imager::windows::answer(&pipe);
+        std::process::exit(i32::from(answered.is_err()));
+    }
     start_logging();
     // Another computer asking, over ssh, what is copied here (LAB-12): say it and end.
     #[cfg(unix)]
