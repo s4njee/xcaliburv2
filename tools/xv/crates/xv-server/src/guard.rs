@@ -80,6 +80,7 @@ pub struct Guard {
     blocked: AtomicBool,
     /// A session started and nobody has said yet whether its viewer is this machine.
     undecided: AtomicBool,
+    sharing_paused: AtomicBool,
     started: Instant,
     /// Milliseconds after `started` of the last event passed on, plus one; 0 for never.
     last_input: AtomicU64,
@@ -98,6 +99,7 @@ impl Guard {
             own_viewer: None,
             blocked: AtomicBool::new(false),
             undecided: AtomicBool::new(false),
+            sharing_paused: AtomicBool::new(false),
             started: Instant::now(),
             last_input: AtomicU64::new(0),
             used: AtomicU8::new(0),
@@ -205,12 +207,26 @@ impl Guard {
         self.undecided.store(false, Ordering::Release);
     }
 
+    pub fn sharing_paused(&self, paused: bool) {
+        self.sharing_paused.store(paused, Ordering::Release);
+    }
+
+    fn require_sharing(&self) -> Result<(), String> {
+        if self.sharing_paused.load(Ordering::Acquire) {
+            return Err("sharing is paused on the host".into());
+        }
+        Ok(())
+    }
+
     pub fn blocked(&self) -> bool {
         self.blocked.load(Ordering::Acquire)
     }
 
     fn admit_input(&self) -> bool {
-        if self.blocked.load(Ordering::Acquire) || self.undecided.load(Ordering::Acquire) {
+        if self.sharing_paused.load(Ordering::Acquire)
+            || self.blocked.load(Ordering::Acquire)
+            || self.undecided.load(Ordering::Acquire)
+        {
             return false;
         }
         self.last_input.store(
@@ -235,6 +251,7 @@ impl Guard {
 
 impl DesktopPlatform for Guard {
     fn start(&self, epoch: u64, format: &StreamFormat) -> Result<(), String> {
+        self.require_sharing()?;
         self.undecided.store(true, Ordering::Release);
         self.starting(&format.viewer, Some(format));
         self.inner.start(epoch, format)
@@ -318,6 +335,7 @@ impl DesktopPlatform for Guard {
     }
 
     fn start_input_only(&self, epoch: u64, fingerprint: &str) -> Result<(), String> {
+        self.require_sharing()?;
         if let Some(matches) = &self.own_viewer {
             if matches(fingerprint) {
                 return Err(
@@ -352,6 +370,10 @@ impl DesktopPlatform for Guard {
         self.inner.app_details()
     }
 
+    fn app_artwork(&self, app: &AppDetails) -> Option<Vec<u8>> {
+        self.inner.app_artwork(app)
+    }
+
     fn app_capture_limits(&self, app: &AppDetails) -> Option<(u32, u32)> {
         self.inner.app_capture_limits(app)
     }
@@ -375,6 +397,7 @@ impl DesktopPlatform for Guard {
         app: &AppDetails,
         allowed: &dyn Fn() -> bool,
     ) -> Result<(), String> {
+        self.require_sharing()?;
         self.undecided.store(true, Ordering::Release);
         self.starting(&format.viewer, Some(format));
         self.inner.start_app(epoch, format, app, allowed)?;
@@ -413,7 +436,10 @@ impl DesktopPlatform for Guard {
     }
 
     fn take_dragged_file(&self, epoch: u64) -> Option<std::path::PathBuf> {
-        if self.blocked.load(Ordering::Acquire) || self.undecided.load(Ordering::Acquire) {
+        if self.sharing_paused.load(Ordering::Acquire)
+            || self.blocked.load(Ordering::Acquire)
+            || self.undecided.load(Ordering::Acquire)
+        {
             return None;
         }
         self.inner.take_dragged_file(epoch)

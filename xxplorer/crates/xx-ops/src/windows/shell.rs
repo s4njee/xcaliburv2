@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, bail};
 use xx_winapi::directory::delete::HeldRemoteDelete;
 use xx_winapi::directory::trash::RecycleRefused;
 
@@ -17,7 +17,6 @@ use super::blame::Blame;
 use super::delete::{PreparedDelete, ReadOnlyPolicy};
 use super::trash::bin::{BinItem, EmptyPlan};
 use super::trash::{Trash, TrashFailure};
-use super::undo::UndoHistory;
 use crate::report::NoTrash;
 use crate::{Job, JobControl, JobProgress, Transfer};
 
@@ -330,12 +329,5 @@ impl Job {
             .map(|(path, name)| (path.clone(), Some(name.clone())))
             .collect();
         Self::create_named(job_dir, items, parent, Transfer::Move, false, report)
-    }
-}
-
-impl UndoHistory {
-    pub fn repoint_link(&self, _trash: &Trash, _link: &Path, target: &Path) -> anyhow::Result<()> {
-        ensure!(!target.as_os_str().is_empty(), "The link needs a target");
-        bail!("Changing where a link leads isn't available on Windows yet")
     }
 }

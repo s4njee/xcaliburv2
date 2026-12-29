@@ -432,6 +432,11 @@ As a viewer, I can glance at connection quality without a terminal.
   print. `--kms` has no overlay.
 
 ### BL-211 · The server shows when someone is in control
+2026-12-24. `xv server events --json` streams status changes from the authenticated local
+control channel. The macOS arm64 loopback test covered pairing and viewer arrival and departure.
+xxv's Linux StatusNotifierItem consumes the feed. Native desktop notifications and indicator
+coverage remain separate work.
+
 As a server owner, I always know when my desktop is being viewed or controlled.
 - **Done when:** a small always-on-top indicator (or the OS's own capture indicator where it exists)
   shows "viewed by NAME" or "controlled by NAME"; a desktop notification on connect and disconnect;

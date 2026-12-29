@@ -9,6 +9,7 @@ use wayland_protocols::wp::color_management::v1::client::{
     wp_image_description_info_v1::{self, WpImageDescriptionInfoV1},
     wp_image_description_v1::{self, WpImageDescriptionV1},
 };
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
@@ -64,6 +65,7 @@ struct State {
     reference_white: Option<u32>,
 }
 
+delegate_noop!(State: ignore XdgActivationV1);
 delegate_noop!(State: ignore WpColorManagerV1);
 delegate_noop!(State: ignore WpColorManagementSurfaceFeedbackV1);
 
@@ -123,4 +125,27 @@ impl Dispatch<WpImageDescriptionInfoV1, ()> for State {
             _ => {}
         }
     }
+}
+
+/// Transfers a launcher-supplied xdg-activation token to this session's surface.
+pub(crate) fn activate(window: &Window, token: String) -> Result<bool> {
+    let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) = (
+        window.display_handle()?.as_raw(),
+        window.window_handle()?.as_raw(),
+    ) else {
+        return Ok(false);
+    };
+    // The borrowed window owns both handles until the request has been sent.
+    let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
+    let connection = Connection::from_backend(backend);
+    let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), handle.surface.as_ptr().cast()) }?;
+    let surface = WlSurface::from_id(&connection, id)?;
+    let (globals, queue) = registry_queue_init::<State>(&connection)?;
+    let Ok(activation) = globals.bind::<XdgActivationV1, _, _>(&queue.handle(), 1..=1, ()) else {
+        return Ok(false);
+    };
+    activation.activate(token, &surface);
+    activation.destroy();
+    connection.flush()?;
+    Ok(true)
 }

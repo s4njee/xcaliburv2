@@ -21,6 +21,7 @@ use xx_ops::{Job, JobOutcome, JobProgress, Transfer, Trash, pending_jobs};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+const TAGS: &[u8] = "Rechnung,für Tee".as_bytes();
 const ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
 
 struct Fixture {
@@ -51,6 +52,10 @@ impl Fixture {
         fs::write(ads(&album.join("a.txt")), ZONE)?;
         fs::write(album.join("Été 雪").join("b.bin"), vec![7; 300_000])?;
         fs::write(album.join("none"), b"")?;
+        for (item, tags) in [("a.txt", TAGS), ("Été 雪", TAGS), ("", b"Album")] {
+            let item = fs::canonicalize(album.join(item))?;
+            fs::write(noted(&item), tags)?;
+        }
         let mut hidden = fs::OpenOptions::new();
         hidden.write(true).create_new(true).attributes(2);
         hidden.open(album.join("hidden.ini"))?;
@@ -121,8 +126,18 @@ fn ads(path: &Path) -> PathBuf {
     name.into()
 }
 
+/// Where xxplorer keeps tags.
+fn noted(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(":xdg.tags");
+    name.into()
+}
+
 fn whole(album: &Path) -> Result {
     assert_eq!(fs::read(ads(&album.join("a.txt")))?, ZONE);
+    assert_eq!(fs::read(noted(&album.join("a.txt")))?, TAGS);
+    assert_eq!(fs::read(noted(&album.join("Été 雪")))?, TAGS);
+    assert_eq!(fs::read(noted(album))?, b"Album");
     whole_without_mark(album)
 }
 
@@ -1072,6 +1087,7 @@ fn done_on_a_stick(job: &mut Job) -> Result<Vec<&'static str>> {
     assert!(
         lost.iter()
             .all(|&what| what == "the marks of downloaded files"
+                || what == "tags, comments and ratings"
                 || webdav && what != "extra data streams"),
         "{lost:?}"
     );
@@ -1119,6 +1135,12 @@ fn a_folder_goes_onto_a_stick_and_back() -> Result {
             }
             let there = stick.join("Album");
             whole_without_mark(&there)?;
+            if lost.contains(&"tags, comments and ratings") {
+                let refused = xx_core::tags::write(&there, &["Tax".into()]).unwrap_err();
+                assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported, "{refused}");
+            } else {
+                assert_eq!(xx_core::tags::read(&there), ["Album"]);
+            }
             assert_eq!(fixture.album().try_exists()?, operation == Transfer::Copy);
 
             // Again: the name is taken, and nothing is replaced unasked.

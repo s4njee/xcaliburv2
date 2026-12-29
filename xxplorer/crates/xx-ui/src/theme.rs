@@ -501,10 +501,10 @@ fn tokens(
     sharp: bool,
     tint: BackgroundTint,
 ) -> (kit::Palette, bool) {
-    let scheme = choice.scheme(appearance);
-    let mut tokens = kit::Palette::new(scheme, Accent::Amber);
-    tint_backgrounds(&mut tokens, tint);
+    let scheme = choice.scheme(kit::is_dark(appearance));
+    let mut tokens = kit::Palette::new_tinted(scheme, Accent::Amber, tint);
     if sharp {
+        let tokens = &mut *tokens;
         // Pills stay pills: `radius_full` makes dots and switches round, not boxes.
         for radius in [
             &mut tokens.radius_chip,
@@ -520,14 +520,6 @@ fn tokens(
     match accent.filter(|_| scheme != Scheme::HighContrast) {
         Some(rgb) => (tokens.with_accent(rgb), true),
         None => (tokens, false),
-    }
-}
-
-/// The dark themes' backgrounds with `tint` (Settings › Appearance › Background), by the kit's
-/// rule ([`kit::Palette::with_tint`]).
-fn tint_backgrounds(t: &mut kit::Palette, tint: BackgroundTint) {
-    if tint != BackgroundTint::Theme {
-        *t = t.with_tint(tint.hue());
     }
 }
 
@@ -828,7 +820,7 @@ pub fn in_dark(cx: &App) -> bool {
     let appearance = cx
         .try_global::<SystemAppearance>()
         .map_or(WindowAppearance::Dark, |a| a.0);
-    choice(cx).scheme(appearance) == Scheme::MkitDark
+    choice(cx).scheme(kit::is_dark(appearance)) == Scheme::MkitDark
 }
 
 /// A window learned (or saw a change in) the system appearance.
@@ -999,6 +991,7 @@ mod tests {
 
     #[test]
     fn a_tint_is_barely_there_and_much_darker() {
+        const EXPECTED_DEPTH: f32 = 0.45;
         let theme = |tint| {
             tokens(
                 ThemeChoice::Blackbird,
@@ -1024,9 +1017,9 @@ mod tests {
         {
             let t = theme(tint);
             for (was, now, depth) in [
-                (own.bg_canvas, t.bg_canvas, kit::TINT_DEPTH),
-                (own.bg_app, t.bg_app, kit::TINT_DEPTH),
-                (own.bg_sidebar, t.bg_sidebar, kit::TINT_DEPTH),
+                (own.bg_canvas, t.bg_canvas, EXPECTED_DEPTH),
+                (own.bg_app, t.bg_app, EXPECTED_DEPTH),
+                (own.bg_sidebar, t.bg_sidebar, EXPECTED_DEPTH),
                 (own.border_default, t.border_default, 1.),
             ] {
                 assert!(

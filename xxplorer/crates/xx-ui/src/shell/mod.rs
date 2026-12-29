@@ -3206,9 +3206,18 @@ impl Shell {
                         .shortcut(pick("Ctrl+Alt+R", "")),
                     );
                 }
-                if entry.is_symlink && !self.is_trash() {
+                let shortcut = cfg!(windows) && entry.is_alias;
+                if (entry.is_symlink || shortcut) && !self.is_trash() {
                     items.push(
-                        MenuItem::new("repoint-link", "Repoint link…").icon("icons/link.svg"),
+                        MenuItem::new(
+                            "repoint-link",
+                            if shortcut {
+                                "Change target…"
+                            } else {
+                                "Repoint link…"
+                            },
+                        )
+                        .icon("icons/link.svg"),
                     );
                 }
             }

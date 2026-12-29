@@ -1579,6 +1579,122 @@ fn a_picture_is_turned_and_turned_back() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// A shortcut to a folder is gone through in the same window, gets another target from its menu,
+/// and Undo brings the first one back.
+#[test]
+#[ignore = "opens a window and takes the keyboard and the mouse"]
+fn a_shortcut_to_a_folder_opens_here_and_leads_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    let (old, new) = (work.join("old"), work.join("new"));
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(&new).unwrap();
+    for file in [old.join("one"), old.join("two"), new.join("one")] {
+        fs::write(file, "x").unwrap();
+    }
+    let link = work.join("there.lnk");
+    fs::write(&link, xx_winapi::shortcut::encode(&old).unwrap()).unwrap();
+    let leads_to = || {
+        let found = xx_winapi::shortcut::targets(std::slice::from_ref(&link));
+        found.unwrap().remove(0).map(|target| target.path)
+    };
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    let [work, old, new_shown] = [&work, &old, &new].map(|path| path.display().to_string());
+    windows.counts("the folder", &work, 3);
+    press(VK_END);
+    press(VK_RETURN);
+    windows.counts("through the shortcut", &old, 2);
+
+    windows.open(&[Path::new(&work)]);
+    windows.counts("back", &work, 3);
+    mouse.menu_at(mouse.wait("there.lnk", false));
+    picture("shortcut menu");
+    let at = (mouse.reader).middle(mouse.window, "menu item", "Change target…");
+    let (x, y) = at.expect("Change target…");
+    click(x, y);
+    thread::sleep(Duration::from_millis(700));
+    picture("shortcut target");
+    press_with_ctrl(b'A'.into());
+    answer("new");
+    until("another target", 15, || {
+        (leads_to() == Some(new.clone())).then_some(())
+    });
+    thread::sleep(Duration::from_secs(1));
+    picture("shortcut changed");
+    press_with_ctrl(b'Z'.into());
+    until("Undo", 15, || {
+        (leads_to() == Some(PathBuf::from(&old))).then_some(())
+    });
+    fs::write(&link, xx_winapi::shortcut::encode(&new).unwrap()).unwrap();
+    windows.open(&[Path::new(&work)]);
+    windows.counts("the folder again", &work, 3);
+    press(VK_END);
+    press(VK_RETURN);
+    windows.counts("through it again", &new_shown, 1);
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// A new tag from the menu goes to the file, shows in the sidebar and finds the file again.
+#[test]
+#[ignore = "opens a window and takes the keyboard and the mouse"]
+fn a_file_is_tagged_and_found_by_its_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let file = work.join("letter.txt");
+    fs::write(&file, "x").unwrap();
+    let before = fs::metadata(&file).unwrap().modified().unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &work.display().to_string(), 1);
+    let item = |name: &str| {
+        let at = until(name, 10, || {
+            mouse.reader.middle(mouse.window, "menu item", name)
+        });
+        click(at.0, at.1);
+        thread::sleep(Duration::from_millis(500));
+    };
+    mouse.menu_at(mouse.wait("letter.txt", false));
+    item("Tags");
+    picture("tags menu");
+    item("New tag…");
+    // Nobody else has this one.
+    let tag = format!("Test{}", windows.key);
+    answer(&tag);
+    until("the tag", 15, || {
+        (xx_core::tags::read(&file) == [tag.as_str()]).then_some(())
+    });
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), before);
+    picture("tagged");
+    mouse.sidebar(&tag);
+    let found = until("the file by its tag", 60, || {
+        let lines = windows.pipe.locations().unwrap_or_default();
+        let line = lines.first()?.clone();
+        (line.starts_with("search:") && line.split('\t').nth(1) == Some("1")).then_some(line)
+    });
+    assert!(found.contains(&format!("?tag:{tag}")), "{found}");
+    mouse.wait("letter.txt", false);
+    picture("found by its tag");
+
+    windows.open(&[&work]);
+    windows.counts("back", &work.display().to_string(), 1);
+    mouse.menu_at(mouse.wait("letter.txt", false));
+    item("Tags");
+    picture("ticked tag");
+    item(&tag);
+    until("no tag", 15, || {
+        xx_core::tags::read(&file).is_empty().then_some(())
+    });
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// A picture is converted in the Convert dialog, with the libvips that the user has. The original
 /// goes to the Recycle Bin and comes back with Undo.
 #[test]

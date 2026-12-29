@@ -15,6 +15,7 @@ pub mod move_job;
 pub mod overwrite;
 pub mod permissions;
 mod redo;
+mod relink;
 pub mod rename;
 pub mod shell;
 pub mod templates;

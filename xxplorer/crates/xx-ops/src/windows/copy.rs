@@ -3,6 +3,7 @@
 use std::{ffi::OsStr, io};
 
 use xx_core::windows_path::validate_new_name;
+use xx_winapi::directory::Flush;
 use xx_winapi::file_identity::Stamp;
 
 use super::{Dir, invalid_name};
@@ -22,9 +23,20 @@ impl Dir {
         stage_name: &OsStr,
         progress: impl FnMut(u64) -> io::Result<()>,
     ) -> Result<StagedCopy, CopyError> {
+        self.copy_regular_with(from, from_name, expected, stage_name, Flush::Now, progress)
+    }
+
+    pub(super) fn copy_regular_with(
+        &self,
+        from: &Dir,
+        from_name: &OsStr,
+        expected: Stamp,
+        stage_name: &OsStr,
+        flush: Flush,
+        progress: impl FnMut(u64) -> io::Result<()>,
+    ) -> Result<StagedCopy, CopyError> {
         validate_new_name(stage_name).map_err(invalid_name)?;
-        self.0
-            .copy_regular_from(&from.0, from_name, expected, stage_name, progress)
+        (self.0).copy_regular_with(&from.0, from_name, expected, stage_name, flush, progress)
     }
 
     /// Publish with no replacement. Check the separate metadata result before reporting

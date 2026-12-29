@@ -113,3 +113,22 @@ codecs and share one process.
 The measurement starts when the client queues the input and ends when the viewer's software
 decoder sees the changed marker. This endpoint is suitable for headless runs and excludes display
 presentation, physical device polling, and the panel's scanout time.
+
+## xxv session presentation
+
+For a windowed session, `XCAL_XV_VIEWER_THEME` accepts `dark`, `light`, `blackbird`,
+`blackbird-light`, `macos-dark`, `macos-light` and `high-contrast`. The viewer paints its
+menu with the shared Blackbird tokens and uses the
+`dev.xxv.Xxv` window ID and icon on Linux. The optional `XCAL_XV_VIEWER_BACKGROUND` accepts
+`theme`, `neutral`, `blue`, `violet`, `green`, `teal`, `red` or `brown`, with Red as
+the default.
+
+```sh
+XCAL_XV_VIEWER_THEME=blackbird XCAL_XV_VIEWER_BACKGROUND=red xv HOST
+```
+
+## Viewer session pipe
+
+The xxv launcher uses the [viewer session pipe](session-pipe.md) to control a windowed xv session.
+The protocol lives in `xv-ctl::viewer`. Test it against a local fake server with
+`apps/xxv/spikes/session-process/verify.py` from the suite root, passing the path to a built xv.

@@ -8,6 +8,7 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
+blackbird-tokens.workspace = true
 gpui.workspace = true
 mkit = { workspace = true, features = ["tooltip", "key-hint"] }
 

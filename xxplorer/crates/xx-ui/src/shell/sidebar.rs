@@ -632,6 +632,9 @@ impl Shell {
                 nav = nav.child(
                     div()
                         .id(("tag-row", i))
+                        .role(gpui::Role::Button)
+                        .aria_label(name.clone())
+                        .aria_selected(active)
                         .h(px(28.))
                         .flex()
                         .items_center()

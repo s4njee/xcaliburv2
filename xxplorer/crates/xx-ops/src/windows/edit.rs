@@ -92,9 +92,13 @@ impl Past {
 
 impl UndoHistory {
     pub fn begin_edit(&self) -> anyhow::Result<EditBatch> {
+        self.begin_edit_as(OperationKind::Edit)
+    }
+
+    pub(super) fn begin_edit_as(&self, kind: OperationKind) -> anyhow::Result<EditBatch> {
         Ok(EditBatch {
             running: Running::begin(self)?,
-            batch: Batch::new(OperationKind::Edit, false, Vec::new()),
+            batch: Batch::new(kind, false, Vec::new()),
         })
     }
 }
@@ -173,6 +177,18 @@ impl EditBatch {
             }
             Ok(true)
         })
+    }
+
+    /// Something else this step does next, on disk before it is done.
+    pub(super) fn add(&mut self, inverse: Inverse) -> anyhow::Result<()> {
+        self.batch.push(inverse);
+        self.save().inspect_err(|_| self.batch.drop_last())
+    }
+
+    /// It wasn't done after all.
+    pub(super) fn take_out_last(&mut self) {
+        self.batch.drop_last();
+        let _ = self.save();
     }
 
     fn save(&mut self) -> anyhow::Result<()> {

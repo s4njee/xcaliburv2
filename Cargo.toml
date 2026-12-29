@@ -4,6 +4,7 @@
 resolver = "3"
 members = [
     "crates/gui/blackbird",
+    "crates/gui/blackbird-tokens",
     "crates/common/x-block",
     "crates/common/x-config",
     "crates/common/x-docs",
@@ -99,6 +100,8 @@ members = [
     "apps/xxtract/crates/xt-core",
     "apps/xxtract/crates/xt-ui",
     "apps/xxtract/crates/xxtract",
+    "apps/xxv/crates/xxv-core",
+    "apps/xxv/crates/xxv",
 ]
 # Not in a plain `cargo build`, so build them with -p:
 # - The standalone xs-helper binary is opt-in. The spikes and xsv5-noop are throwaway prototypes.
@@ -106,6 +109,7 @@ members = [
 #   async-io backend, which ashpd refuses in one build (plan.md, MONO-12). `cargo build -p xv` works.
 default-members = [
     "crates/gui/blackbird",
+    "crates/gui/blackbird-tokens",
     "crates/common/x-block",
     "crates/common/x-config",
     "crates/common/x-docs",
@@ -192,6 +196,8 @@ default-members = [
     "apps/xxtract/crates/xt-core",
     "apps/xxtract/crates/xt-ui",
     "apps/xxtract/crates/xxtract",
+    "apps/xxv/crates/xxv-core",
+    "apps/xxv/crates/xxv",
 ]
 exclude = [
     "xc/vendor/sevenz-rust2",
@@ -206,6 +212,7 @@ exclude = [
 # One table for the whole suite. Where projects disagreed, the crate that needs
 # something else says so in its own manifest (plan.md, MONO-2).
 [workspace.dependencies]
+ab_glyph = { version = "0.2.33" }
 alacritty_terminal = { version = "0.26.0" }
 aes = { version = "0.8" }
 age = { version = "=0.13.0", default-features = false }
@@ -284,12 +291,14 @@ nix = { version = "0.32" }
 noq = { version = "=1.4.0", default-features = false }
 notify = { version = "8", default-features = false }
 objc2 = { version = "0.6" }
+objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-core-audio-types = { version = "0.3" }
 objc2-core-foundation = { version = "0.3" }
 objc2-core-graphics = { version = "0.3" }
 objc2-core-media = { version = "0.3" }
 objc2-core-video = { version = "0.3" }
 objc2-foundation = { version = "0.3" }
+objc2-metal = { version = "0.3.2", default-features = false }
 objc2-screen-capture-kit = { version = "0.3" }
 objc2-video-toolbox = { version = "0.3" }
 oo7 = { version = "0.6.0", default-features = false }
@@ -353,6 +362,7 @@ toml = { version = "1.2.3", default-features = false }
 toml_edit = { version = "0.25" }
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3" }
+tray-icon = { version = "0.27", default-features = false }
 unicode-normalization = { version = "0.1.25" }
 unicode-segmentation = { version = "1.12.0" }
 unicode-width = { version = "0.2.2" }
@@ -369,6 +379,7 @@ xattr = { version = "1.7" }
 xc-core = { version = "0.1.0", path = "xc/crates/xc-core", default-features = false }
 xct = { version = "0.1.0", path = "xc/crates/xct", default-features = false }
 blackbird = { version = "0.1.0", path = "crates/gui/blackbird" }
+blackbird-tokens = { path = "crates/gui/blackbird-tokens" }
 x-block = { version = "0.1.0", path = "crates/common/x-block" }
 x-config = { version = "0.1.0", path = "crates/common/x-config" }
 x-hosts = { version = "0.1.0", path = "crates/common/x-hosts" }
@@ -397,6 +408,7 @@ xv-clipboard = { path = "tools/xv/crates/xv-clipboard" }
 xv-keymap = { path = "tools/xv/crates/xv-keymap" }
 xv-server = { path = "tools/xv/crates/xv-server" }
 xv-viewer = { path = "tools/xv/crates/xv-viewer" }
+xxv-core = { path = "apps/xxv/crates/xxv-core" }
 xx-archive = { path = "xxplorer/crates/xx-archive" }
 xx-convert = { path = "xxplorer/crates/xx-convert" }
 xx-core = { path = "xxplorer/crates/xx-core" }

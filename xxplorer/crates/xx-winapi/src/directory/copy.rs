@@ -139,6 +139,26 @@ impl Directory {
         source_name: &OsStr,
         expected: Stamp,
         staged_name: &OsStr,
+        progress: impl FnMut(u64) -> io::Result<()>,
+    ) -> Result<StagedCopy, CopyError> {
+        self.copy_regular_with(
+            source_dir,
+            source_name,
+            expected,
+            staged_name,
+            Flush::Now,
+            progress,
+        )
+    }
+
+    /// [`copy_regular_from`](Self::copy_regular_from), for one of many files.
+    pub fn copy_regular_with(
+        &self,
+        source_dir: &Directory,
+        source_name: &OsStr,
+        expected: Stamp,
+        staged_name: &OsStr,
+        flush: Flush,
         mut progress: impl FnMut(u64) -> io::Result<()>,
     ) -> Result<StagedCopy, CopyError> {
         if !valid_component(staged_name) || expected.directory {
@@ -266,7 +286,7 @@ impl Directory {
             {
                 differences.push(MetadataDifference::SparseAllocation);
             }
-            if let FlushStatus::Unconfirmed(limit) = flush_result(output.sync_all())? {
+            if let FlushStatus::Unconfirmed(limit) = self.flush_file(&output, flush)? {
                 unconfirmed_stream = Some(limit);
             }
             named_streams_copied += 1;
@@ -275,7 +295,7 @@ impl Directory {
             .require_unchanged(source.stamp()?)
             .map_err(io::Error::other)?;
         put_basic(&writer.writer, basic)?;
-        let mut file = writer.finish()?;
+        let mut file = writer.finish_with(flush)?;
         if file.flush_status == FlushStatus::Acknowledged
             && let Some(limit) = unconfirmed_stream
         {
@@ -340,7 +360,7 @@ impl Directory {
     }
 
     /// Give the copied folder `name` in `self` the dates and attributes of `source`, once its
-    /// contents are in place. Its own named streams are not copied, and are reported.
+    /// contents are in place, and its own named streams, such as its tags.
     pub fn finish_directory_copy(
         &self,
         name: &OsStr,
@@ -349,8 +369,21 @@ impl Directory {
         let basic = source.0.basic_info()?;
         let mut differences = Vec::new();
         if source.0.volume_info()?.1 & FILE_NAMED_STREAMS != 0 {
+            let copy = self.open_dir(name)?;
+            let keeps_streams = copy.0.volume_info()?.1 & FILE_NAMED_STREAMS != 0;
             for stream in stream_info(&source.0)? {
-                differences.push(MetadataDifference::NamedStream(stream.name()));
+                if !keeps_streams {
+                    differences.push(MetadataDifference::NamedStream(stream.name()));
+                    continue;
+                }
+                let mut input = source.own_stream(&stream, GENERIC_READ, FILE_OPEN)?;
+                let mut output = copy.own_stream(&stream, GENERIC_WRITE, FILE_CREATE)?;
+                if io::copy(&mut input, &mut output)? != stream.size {
+                    return Err(io::Error::other(
+                        "The Windows stream changed during staging",
+                    ));
+                }
+                flush_result(output.sync_all())?;
             }
         }
         let mut target = MetadataHandle(self.relative(
@@ -440,6 +473,23 @@ impl Directory {
             differences,
             metadata_error: repair.err(),
         })
+    }
+
+    /// A stream of this folder itself.
+    fn own_stream(
+        &self,
+        stream: &Stream,
+        access: u32,
+        disposition: NTCREATEFILE_CREATE_DISPOSITION,
+    ) -> io::Result<File> {
+        self.relative_wide(
+            stream.suffix.clone(),
+            access | ENTRY_ACCESS,
+            FILE_SHARE_READ,
+            FILE_NON_DIRECTORY_FILE,
+            disposition,
+            0,
+        )
     }
 
     pub(super) fn open_stream(
