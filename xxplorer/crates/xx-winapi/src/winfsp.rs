@@ -28,7 +28,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::GetSecurityDescriptorLength;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::LibraryLoader::{
@@ -582,16 +582,14 @@ impl Item {
             (self.link, FILE_ATTRIBUTE_REPARSE_POINT),
             (self.hidden, FILE_ATTRIBUTE_HIDDEN),
             (self.read_only, FILE_ATTRIBUTE_READONLY),
+            // Windows gives it to every new file, and a copy without it would seem to have lost it.
+            (!self.folder && !self.link, FILE_ATTRIBUTE_ARCHIVE),
         ] {
             if set {
                 attributes |= attribute;
             }
         }
-        if attributes == 0 {
-            FILE_ATTRIBUTE_NORMAL
-        } else {
-            attributes
-        }
+        attributes
     }
 
     fn info(&self) -> FileInfo {

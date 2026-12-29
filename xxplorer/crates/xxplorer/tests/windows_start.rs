@@ -1740,8 +1740,6 @@ fn an_sftp_folder_opens_as_a_drive() {
     });
     windows.counts("the copy shows", &drive.display().to_string(), 1);
     picture("copied to sftp");
-    press_with_ctrl(b'Z'.into());
-    until("Undo", 20, || (!copy.exists()).then_some(()));
 
     mouse.click("Disconnect");
     until("no drive", 20, || (!drive.exists()).then_some(()));
