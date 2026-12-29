@@ -269,6 +269,15 @@ jobs:
           $env:XXPLORER_TEST_RAW = 'W:\'
           cargo test --locked -p xx-sys --test windows_eject -- --ignored read
           $failed += $LASTEXITCODE
+          # Two that were made for Linux.
+          foreach ($kind in '6a898cc3-1dd2-11b2-99a6-080020736631', '0fc63daf-8483-4772-8e79-3d69d8477de4') {
+            $image = Join-Path $env:RUNNER_TEMP "$kind.vhdx"
+            @("create vdisk file=`"$image`" maximum=100", 'attach vdisk', 'convert gpt',
+              "create partition primary id=$kind") | diskpart | Out-Host
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          cargo test --locked -p xx-sys --test windows_eject -- --ignored made_for_linux
+          $failed += $LASTEXITCODE
           # One that BitLocker has locked, with a password only for this run.
           $image = Join-Path $env:RUNNER_TEMP 'locked.vhdx'
           @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',

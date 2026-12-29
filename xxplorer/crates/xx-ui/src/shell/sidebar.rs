@@ -1176,7 +1176,10 @@ impl Shell {
                 // Windows brings its own dialog, also for a drive that it can't read (WIN-H06).
                 if self.attached
                     && (cfg!(not(windows))
-                        || !volume.image && volume.media != xx_sys::mounts::Media::Disc)
+                        // Only one with a letter, `E:`.
+                        || !volume.image
+                            && volume.media != xx_sys::mounts::Media::Disc
+                            && volume.block.as_ref().is_some_and(|block| block.len() == 2))
                     && volume.block.is_some()
                     && (volume.removable || volume.can_eject)
                     && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some())

@@ -206,6 +206,22 @@ fn a_drive_that_cannot_be_read_is_listed_and_ejected() {
     assert!(find().is_none());
 }
 
+/// Two disk images that Windows gives no letter: one as Linux leaves a stick with ZFS, and one with
+/// a Linux partition (WIN-H08).
+#[test]
+#[ignore = "needs disk images with ZFS's and Linux's kinds of partition"]
+fn drives_made_for_linux_are_listed_and_explained() {
+    for (kind, said) in [("zfs", "has a ZFS pool"), ("linux", "formatted for Linux")] {
+        let find = || (current_volumes().into_iter()).find(|volume| volume.fs_type == kind);
+        let volume = soon(find);
+        assert_eq!(volume.mount_point, None);
+        let why = xx_sys::drives::unreadable(&volume).unwrap();
+        assert!(why.contains(said), "{why}");
+        // An image without a letter can only be detached where it was attached.
+        assert!(!volume.can_eject && volume.image, "{volume:?}");
+    }
+}
+
 /// `XXPLORER_TEST_LOCKED` names a drive that BitLocker has locked, `X:\`, on a disk image, and
 /// `XXPLORER_TEST_LOCKED_KEY` has its password, made for the test.
 #[test]

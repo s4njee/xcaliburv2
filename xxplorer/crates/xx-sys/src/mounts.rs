@@ -763,7 +763,7 @@ pub use crate::drives::wait_for_change;
 /// The drives with a letter.
 #[cfg(windows)]
 pub fn current_volumes() -> Vec<Volume> {
-    use xx_winapi::eject::{Bus, hardware};
+    use xx_winapi::eject::{Bus, foreign_drives, hardware};
     use xx_winapi::volumes::{Closed, DriveKind, drive_letters};
     let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     let drives = drive_letters();
@@ -836,7 +836,45 @@ pub fn current_volumes() -> Vec<Volume> {
             volume.uuid = info.and_then(|v| v.name);
             Some(volume)
         })
+        .chain((foreign_drives().into_iter().enumerate()).map(foreign_volume))
         .collect()
+}
+
+/// One without a letter is listed so that it can be explained and ejected (WIN-H08).
+#[cfg(windows)]
+fn foreign_volume((i, drive): (usize, xx_winapi::eject::ForeignDrive)) -> Volume {
+    use xx_winapi::eject::{Bus, Foreign};
+    let (label, fs_type) = match drive.format {
+        Foreign::Zfs => ("ZFS drive", "zfs"),
+        Foreign::Linux => ("Linux drive", "linux"),
+        Foreign::Luks => ("Encrypted Linux drive", "crypto_LUKS"),
+        Foreign::Lvm => ("Linux drive", "LVM2_member"),
+        Foreign::Apfs => ("Mac drive", "apfs"),
+        Foreign::Hfs => ("Mac drive", "hfs"),
+    };
+    let entry = MountEntry {
+        mount_point: PathBuf::new(),
+        fs_type: fs_type.into(),
+        source: String::new(),
+        options: String::new(),
+    };
+    let mut volume = Volume::mounted(VolumeKind::Local, label.into(), &entry);
+    volume.mount_point = None;
+    volume.id = match &drive.usb {
+        Some(usb) => format!("{}{usb}", crate::drives::NO_LETTER),
+        None => format!("foreign {i}"),
+    };
+    volume.block = drive.usb.is_some().then(|| volume.id.clone());
+    volume.can_eject = drive.usb.is_some();
+    volume.drive = drive.usb;
+    volume.image = drive.bus == Bus::Image;
+    volume.removable = !volume.image;
+    volume.media = match drive.bus {
+        Bus::Card => Media::Card,
+        Bus::Usb => Media::External,
+        _ => Media::Disk,
+    };
+    volume
 }
 
 #[cfg(windows)]
@@ -862,12 +900,13 @@ fn letter_bit(letter: char) -> u32 {
     1 << (letter as u32 - 'A' as u32)
 }
 
-/// Wait until a drive letter comes or goes, a locked drive is unlocked, or `timeout` passes.
+/// Wait until a drive letter or a disk comes or goes, a locked drive is unlocked, or `timeout` passes.
 /// Returns whether that happened.
 #[cfg(windows)]
 pub fn wait_for_change(timeout: std::time::Duration) -> bool {
     use std::time::{Duration, Instant};
-    let (before, end) = (xx_winapi::volumes::letters(), Instant::now() + timeout);
+    let now = || (xx_winapi::volumes::letters(), xx_winapi::eject::disks());
+    let (before, end) = (now(), Instant::now() + timeout);
     loop {
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -881,7 +920,7 @@ pub fn wait_for_change(timeout: std::time::Duration) -> bool {
                 .filter(|&letter| locked & letter_bit(letter) != 0)
                 .any(|letter| !xx_winapi::volumes::is_locked(letter))
         };
-        if changed || xx_winapi::volumes::letters() != before || unlocked() {
+        if changed || now() != before || unlocked() {
             return true;
         }
     }
