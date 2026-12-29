@@ -40,8 +40,33 @@ jobs:
         matrix.copy }}'',$env:GITHUB_REPOSITORY,$env:GITHUB_SHA,$env:BEACON,$env:RUNNER_TEMP
 
 '
+    - name: Windows Search
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        Set-Service WSearch -StartupType Manual
+        Start-Service WSearch
+        cargo test --locked -p xx-winapi --lib -- --ignored --nocapture the_index
+        $failed = $LASTEXITCODE
+        cargo test --locked -p xx-search --test windows_index -- --ignored --nocapture
+        exit ($failed -bor $LASTEXITCODE)
+    - name: Between drives
+      if: success() || failure()
+      run: |
+        export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
+    - name: Case
+      if: success() || failure()
+      shell: pwsh
+      run: |
+        Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' NtfsEnableDirCaseSensitivity 1 -Type DWord
+        cargo test --locked -p xx-ops --test windows_transfer -- --ignored differ_in_case
+        $failed = $LASTEXITCODE
+        cargo test --locked -p xx-ops --test windows_rename -- --ignored sensitive_directory
+        $failed += $LASTEXITCODE
+        exit $failed
     - name: Sticks
-      if: matrix.copy <= 2
+      if: success() || failure()
       shell: pwsh
       run: |
         $n = 0
@@ -68,7 +93,7 @@ jobs:
         $failed += $LASTEXITCODE
         exit $failed
     - name: ReFS
-      if: matrix.copy <= 2
+      if: success() || failure()
       shell: pwsh
       run: |
         $image = Join-Path $env:RUNNER_TEMP 'refs.vhdx'
@@ -101,7 +126,7 @@ jobs:
         Remove-SmbShare -Name xxrefs -Force
         exit $failed
     - name: Pulled
-      if: matrix.copy <= 2
+      if: success() || failure()
       shell: pwsh
       run: |
         $env:XXPLORER_TEST_PULL = (@(@('ntfs', 'P'), @('exfat', 'Q')) | ForEach-Object {
@@ -114,13 +139,13 @@ jobs:
         }) -join ';'
         cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture pulled_
     - name: Power cut
-      if: matrix.copy <= 2
+      if: success() || failure()
       env:
         XXPLORER_TEST_POWER: K:\
       run: cargo test --locked -p xx-ops --test windows_power_cut -- --ignored --nocapture
         --test-threads=1
     - name: Mounted
-      if: matrix.copy <= 2
+      if: success() || failure()
       shell: pwsh
       run: |
         $image = Join-Path $env:RUNNER_TEMP 'mounted.vhdx'
