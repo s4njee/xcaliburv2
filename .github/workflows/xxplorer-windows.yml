@@ -35,19 +35,34 @@ jobs:
       run: xxplorer/scripts/fetch-libarchive.sh
     - name: Build
       run: cargo test --locked --no-run -p xx-winapi -p xx-ops -p xx-sys --tests
-    - name: SFTP
+    - name: Other drives
       shell: pwsh
       run: |
-        cargo test --locked -p xx-winapi --lib winfsp
-        $failed = $LASTEXITCODE
-        cargo test --locked -p xx-sys --lib network
+        $msi = Join-Path $env:RUNNER_TEMP 'winfsp.msi'
+        Invoke-WebRequest 'https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi' -OutFile $msi
+        if ((Get-FileHash $msi).Hash -ne '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19') { throw 'other' }
+        $setup = Start-Process msiexec -ArgumentList '/i', $msi, '/qn', '/norestart', 'ADDLOCAL=ALL' -Wait -PassThru
+        echo "setup $($setup.ExitCode)"
+        $bin = "${env:ProgramFiles(x86)}\WinFsp\bin"
+        Get-ChildItem $bin | Format-Table Name, Length | Out-Host
+        $memfs = "$bin\memfs-x64.exe"
+        Start-Process -NoNewWindow $memfs -ArgumentList '-i', '-F', 'FUSE-rclone', '-m', 'X:'
+        Start-Process -NoNewWindow $memfs -ArgumentList '-i', '-F', 'FUSE-rclone', '-u', '\memfs\remote', '-m', 'Y:'
+        Start-Sleep 5
+        Get-CimInstance Win32_LogicalDisk | Format-Table DeviceID, DriveType, FileSystem, VolumeName, ProviderName | Out-Host
+        fsutil fsinfo volumeinfo X:
+        fsutil fsinfo volumeinfo Y:
+        $env:XXPLORER_TEST_DRIVES = 'X:\;Y:\'
+        $failed = 0
+        cargo test --locked -p xx-sys --test windows_other_drives -- --ignored --nocapture
         $failed += $LASTEXITCODE
-        cargo test --locked -p xx-sys --test sftp_windows -- --ignored without
-        $failed += $LASTEXITCODE
-        . ./xxplorer/scripts/windows-sftp.ps1
-        $env:XXPLORER_TEST_SFTP_RUN = "$PWD/xxplorer/scripts/windows-sftp-others.ps1"
-        cargo test --locked --no-fail-fast -p xx-sys --test sftp_windows -- --ignored --nocapture --test-threads=1 --skip without --skip others
-        $failed += $LASTEXITCODE
-        cargo test --locked -p xx-sys --test sftp_windows -- --ignored --nocapture others
-        $failed += $LASTEXITCODE
+        foreach ($drive in 'X:\', 'Y:\') {
+          echo "=== $drive"
+          $env:XXPLORER_TEST_FAT = $drive
+          foreach ($test in 'windows_transfer --skip nfs stick', 'windows_edit stick', 'windows_attributes stick') {
+            $target, $options = $test -split ' '
+            cargo test --locked -p xx-ops --test $target -- --ignored --test-threads=1 @options
+            $failed += $LASTEXITCODE
+          }
+        }
         exit $failed
