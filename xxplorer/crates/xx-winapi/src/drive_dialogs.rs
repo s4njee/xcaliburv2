@@ -23,7 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Formatted {
     Done,
-    Cancelled,
+    /// It was closed, or Windows failed, and said so itself. It doesn't tell the two apart.
+    Not,
     /// Windows says that this drive can't be formatted.
     Refused,
 }
@@ -131,9 +132,8 @@ pub fn format(drive: &Path) -> io::Result<Formatted> {
         // SAFETY: a live window of this thread.
         let result = unsafe { SHFormatDrive(owner.0, letter, SHFMT_ID_DEFAULT, 0) };
         match result {
-            SHFMT_CANCEL => Ok(Formatted::Cancelled),
+            SHFMT_CANCEL | SHFMT_ERROR => Ok(Formatted::Not),
             SHFMT_NOFORMAT => Ok(Formatted::Refused),
-            SHFMT_ERROR => Err(io::Error::other("Windows couldn't format it")),
             _ => Ok(Formatted::Done),
         }
     })

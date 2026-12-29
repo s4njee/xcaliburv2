@@ -76,7 +76,7 @@ fn windows_formats_a_drive_and_shows_its_tools() {
     let drive = disk.clone();
     let dialog = thread::spawn(move || format(&drive));
     press(topmost(1), IDCANCEL);
-    assert_eq!(dialog.join().unwrap().unwrap(), Formatted::Cancelled);
+    assert_eq!(dialog.join().unwrap().unwrap(), Formatted::Not);
     assert!(file.exists());
 
     let drive = disk.clone();

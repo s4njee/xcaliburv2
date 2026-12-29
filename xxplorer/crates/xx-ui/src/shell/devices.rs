@@ -506,7 +506,7 @@ impl Shell {
             cx.spawn(async move |this, cx| {
                 let text = match task.await {
                     Ok(Formatted::Done) => format!("{label} was formatted"),
-                    Ok(Formatted::Cancelled) => return,
+                    Ok(Formatted::Not) => return,
                     Ok(Formatted::Refused) => format!("Windows can't format {label}"),
                     Err(error) => format!("Couldn't format {label}: {error}"),
                 };
