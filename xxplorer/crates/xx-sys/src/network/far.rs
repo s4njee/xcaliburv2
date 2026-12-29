@@ -236,7 +236,7 @@ impl Ids {
     }
 }
 
-/// A link's target as the Mac should see it: relative, and inside the folder. Anything that
+/// A link's target as this computer should see it: relative, and inside the folder. Anything that
 /// leads out of the folder, or can't be written as plain names, is `None`.
 pub(crate) fn local_link(root: &[u8], link: &[u8], target: &[u8]) -> Option<Vec<u8>> {
     if !within(link, root) || !within(target, root) {
@@ -253,9 +253,13 @@ pub(crate) fn local_link(root: &[u8], link: &[u8], target: &[u8]) -> Option<Vec<
     if target_parts.iter().any(|part| !plain_name(part)) {
         return None;
     }
-    let depth = inside(parent(link)).len();
-    let mut relative: Vec<Vec<u8>> = vec![b"..".to_vec(); depth];
-    relative.extend(target_parts);
+    let link_parts = inside(parent(link));
+    // Not further up than needed, so that a folder can be moved with the links in it.
+    let same = (link_parts.iter().zip(&target_parts))
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut relative: Vec<Vec<u8>> = vec![b"..".to_vec(); link_parts.len() - same];
+    relative.extend(target_parts.into_iter().skip(same));
     if relative.is_empty() {
         return Some(b".".to_vec());
     }
