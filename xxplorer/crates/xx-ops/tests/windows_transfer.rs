@@ -53,7 +53,7 @@ impl Fixture {
         fs::write(album.join("Été 雪").join("b.bin"), vec![7; 300_000])?;
         fs::write(album.join("none"), b"")?;
         for (item, tags) in [("a.txt", TAGS), ("Été 雪", TAGS), ("", b"Album")] {
-            let item = fs::canonicalize(album.join(item))?;
+            let item = xx_winapi::file_identity::real_path(&album.join(item))?;
             fs::write(noted(&item), tags)?;
         }
         let mut hidden = fs::OpenOptions::new();
@@ -156,7 +156,8 @@ fn whole_without_mark(album: &Path) -> Result {
         return Ok(());
     }
     assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
-    for folder in [album, &inner, &inner.join("empty")] {
+    let folders = [album, &inner, &inner.join("empty")];
+    for folder in folders.into_iter().filter(|_| !dates_folders_itself()) {
         assert_eq!(fs::metadata(folder)?.modified()?, old(), "{folder:?}");
     }
     if !through_sftp()? {
@@ -194,6 +195,13 @@ fn through_sftp() -> io::Result<bool> {
         }
         _ => Ok(false),
     }
+}
+
+/// WinFsp's sample drive (WIN-N07) dates every folder in one that is renamed.
+fn dates_folders_itself() -> bool {
+    std::env::var_os("XXPLORER_TEST_FAT")
+        .and_then(|place| xx_winapi::file_identity::filesystem_of(Path::new(&place)).ok())
+        .is_some_and(|system| system == "MEMFS")
 }
 
 fn junction(link: &Path, target: &Path) -> Result {

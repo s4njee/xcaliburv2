@@ -89,10 +89,10 @@ pub fn root_name(path: &std::path::Path) -> String {
 /// [`std::fs::canonicalize`], spelled as the app spells paths: on Windows without the prefix the
 /// system's answer has.
 pub fn canonicalize(path: impl AsRef<std::path::Path>) -> std::io::Result<PathBuf> {
-    let path = std::fs::canonicalize(path)?;
     #[cfg(windows)]
-    let path = crate::windows_path::ordinary(path);
-    Ok(path)
+    return xx_winapi::file_identity::real_path(path.as_ref()).map(crate::windows_path::ordinary);
+    #[cfg(not(windows))]
+    std::fs::canonicalize(path)
 }
 
 /// Keep a console program from flashing a window up on Windows.

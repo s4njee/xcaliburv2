@@ -16,6 +16,7 @@ on:
       - 'xxplorer/scripts/webdav-test-server.py'
       - 'xxplorer/scripts/windows-limit.ps1'
       - 'xxplorer/scripts/windows-sftp*.ps1'
+      - 'xxplorer/scripts/windows-winfsp-drives.ps1'
       - 'rust-toolchain.toml'
       - '.github/workflows/xxplorer-windows.yml'
   pull_request:
@@ -28,6 +29,7 @@ on:
       - 'xxplorer/scripts/webdav-test-server.py'
       - 'xxplorer/scripts/windows-limit.ps1'
       - 'xxplorer/scripts/windows-sftp*.ps1'
+      - 'xxplorer/scripts/windows-winfsp-drives.ps1'
       - 'rust-toolchain.toml'
       - '.github/workflows/xxplorer-windows.yml'
   workflow_dispatch:
@@ -534,7 +536,8 @@ jobs:
           exit $failed
 
   sftp:
-    # Folders on a real SSH server, as drives through WinFsp (WIN-N06).
+    # Folders on a real SSH server, as drives through WinFsp (WIN-N06), and drives that other
+    # programs make with it (WIN-N07).
     name: SFTP
     runs-on: windows-2025
     timeout-minutes: 80
@@ -568,10 +571,13 @@ jobs:
           $env:XXPLORER_TEST_SFTP_RUN = "$PWD/xxplorer/scripts/windows-sftp-others.ps1"
           cargo test --locked -p xx-sys --test sftp_windows -- --ignored --nocapture others
           $failed += $LASTEXITCODE
+          # Drives that other programs make (WIN-N07).
+          . ./xxplorer/scripts/windows-winfsp-drives.ps1
+          $failed += $drivesFailed
           # In the app's own window.
           $env:XXPLORER_TEST_SHOTS = Join-Path $env:RUNNER_TEMP 'shots'
           $env:XXPLORER_TEST_ACCOUNT = 1
-          cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture sftp
+          cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 sftp a_program_makes
           $failed += $LASTEXITCODE
           exit $failed
       - name: Pictures
@@ -703,7 +709,7 @@ jobs:
           XXPLORER_TEST_SHOTS: ${{ runner.temp }}/shots
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
-        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 --skip sftp
+        run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 --skip sftp --skip a_program_makes
       - name: Disk images
         # Written to and read from whole disks, which are files that the test makes (WIN-I00).
         if: success() || failure()
