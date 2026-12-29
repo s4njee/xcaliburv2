@@ -139,6 +139,26 @@ impl Directory {
         source_name: &OsStr,
         expected: Stamp,
         staged_name: &OsStr,
+        progress: impl FnMut(u64) -> io::Result<()>,
+    ) -> Result<StagedCopy, CopyError> {
+        self.copy_regular_with(
+            source_dir,
+            source_name,
+            expected,
+            staged_name,
+            Flush::Now,
+            progress,
+        )
+    }
+
+    /// [`copy_regular_from`](Self::copy_regular_from), for one of many files.
+    pub fn copy_regular_with(
+        &self,
+        source_dir: &Directory,
+        source_name: &OsStr,
+        expected: Stamp,
+        staged_name: &OsStr,
+        flush: Flush,
         mut progress: impl FnMut(u64) -> io::Result<()>,
     ) -> Result<StagedCopy, CopyError> {
         if !valid_component(staged_name) || expected.directory {
@@ -266,7 +286,7 @@ impl Directory {
             {
                 differences.push(MetadataDifference::SparseAllocation);
             }
-            if let FlushStatus::Unconfirmed(limit) = flush_result(output.sync_all())? {
+            if let FlushStatus::Unconfirmed(limit) = self.flush_file(&output, flush)? {
                 unconfirmed_stream = Some(limit);
             }
             named_streams_copied += 1;
@@ -275,7 +295,7 @@ impl Directory {
             .require_unchanged(source.stamp()?)
             .map_err(io::Error::other)?;
         put_basic(&writer.writer, basic)?;
-        let mut file = writer.finish()?;
+        let mut file = writer.finish_with(flush)?;
         if file.flush_status == FlushStatus::Acknowledged
             && let Some(limit) = unconfirmed_stream
         {
