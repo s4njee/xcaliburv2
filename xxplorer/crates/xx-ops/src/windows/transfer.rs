@@ -22,6 +22,7 @@ use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::rename::RenameStamp;
+use xx_winapi::directory::{Flush, SYNC};
 use xx_winapi::file_identity::Stamp;
 
 use super::blame::Blame;
@@ -435,7 +436,7 @@ impl Job {
             torn: false,
         };
         let plan = json_line(&job.plan)?;
-        job.append(&plan)?;
+        job.append(&plan, true)?;
         jobs.flush_namespace()?;
         Ok(job)
     }
@@ -521,7 +522,7 @@ impl Job {
         }
     }
 
-    fn append(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
+    fn append(&mut self, bytes: &[u8], sync: bool) -> anyhow::Result<()> {
         let write = (|| {
             if self.torn {
                 self.journal.set_len(self.valid)?;
@@ -529,7 +530,10 @@ impl Job {
             self.torn = true;
             self.journal.seek(SeekFrom::Start(self.valid))?;
             self.journal.write_all(bytes)?;
-            self.journal.sync_data()
+            if sync {
+                self.journal.sync_data()?;
+            }
+            Ok(())
         })();
         write.map_err(JournalWrite)?;
         self.valid += bytes.len() as u64;
@@ -541,12 +545,19 @@ impl Job {
         self.record_all(vec![record])
     }
 
+    /// Note what a run that goes on after a power cut finds out for itself if the note is lost.
+    /// The next [`record`](Self::record) makes sure of it too.
+    fn record_soon(&mut self, record: Record) -> anyhow::Result<()> {
+        self.append(&json_line(&record)?, false)?;
+        self.apply(record)
+    }
+
     fn record_all(&mut self, records: Vec<Record>) -> anyhow::Result<()> {
         let mut bytes = Vec::new();
         for record in &records {
             bytes.extend(json_line(record)?);
         }
-        self.append(&bytes)?;
+        self.append(&bytes, true)?;
         for record in records {
             self.apply(record)?;
         }
@@ -814,7 +825,7 @@ impl Job {
             self.retire_source(index, &item, report)?;
         }
         self.remove_stage(index, Side::Target, target);
-        self.record(Record::Done { index })
+        self.record_soon(Record::Done { index })
     }
 
     /// Whether the item can have its name: nothing has it, or the user agreed to replace what
@@ -861,8 +872,15 @@ impl Job {
         // What an interrupted copy left. It starts again.
         clear(&stage, ITEM)?;
         clear(&stage, UPLOAD)?;
+        clear(&stage, SYNC)?;
+        // A folder's files are made sure of together, once all are written.
+        let flush = match live.stamp.directory {
+            true => Flush::Data,
+            false => Flush::Now,
+        };
         let mut copier = Copier {
             index,
+            flush,
             report,
             bytes: 0,
             copied: Vec::new(),
@@ -874,12 +892,17 @@ impl Job {
             Path::new(""),
             Path::new(&name),
         )?;
-        let Copier { copied, lost, .. } = copier;
+        let Copier {
+            copied, mut lost, ..
+        } = copier;
         ensure!(
             self.plan.operation == Transfer::Copy || !lost.streams,
             "Moving it would lose data that this disk can't store. The original was kept"
         );
         stage.flush_namespace()?;
+        if flush == Flush::Data {
+            lost.unconfirmed |= stage.0.sync_drive()? != FlushStatus::Acknowledged;
+        }
         let staged = Proof::capture(stage.0.inspect_rename(OsStr::new(ITEM))?)?;
         let mut records = Vec::new();
         if self.plan.operation == Transfer::Move {
@@ -1001,10 +1024,16 @@ impl Job {
             }
         }
         target.flush_namespace()?;
-        self.record(Record::Published {
+        let published = Record::Published {
             index,
             at: Proof::capture(live)?,
-        })
+        };
+        // Nothing is removed on the strength of it.
+        if self.plan.operation == Transfer::Copy && !self.states[index].replaced {
+            self.record_soon(published)
+        } else {
+            self.record(published)
+        }
     }
 
     /// Take the item being replaced out of the way, into the stage.
@@ -1394,6 +1423,7 @@ impl Job {
         if let Some(stage) = self.open_stage(index, Side::Target, target)? {
             clear(&stage, ITEM)?;
             clear(&stage, UPLOAD)?;
+            clear(&stage, SYNC)?;
             if self.states[index].published.is_some() {
                 clear(&stage, DISPLACED)?;
             }
@@ -1750,6 +1780,7 @@ fn scan(
 
 struct Copier<'a> {
     index: usize,
+    flush: Flush,
     report: &'a mut dyn FnMut(JobProgress) -> io::Result<()>,
     bytes: u64,
     /// Every entry of the original as it was copied, by its path below the item.
@@ -1784,7 +1815,7 @@ impl Copier<'_> {
             let before = self.bytes;
             let report = &mut *self.report;
             let copy = to
-                .copy_regular_from(from, name, stamp, new, |count| {
+                .copy_regular_with(from, name, stamp, new, self.flush, |count| {
                     report(JobProgress::Copying {
                         index,
                         bytes: before.saturating_add(count),
