@@ -4,18 +4,8 @@
 use std::io;
 use std::mem::offset_of;
 use std::path::Path;
-use std::time::Duration;
 
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
-    RPC_C_IMP_LEVEL_IMPERSONATE,
-};
-use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::System::Wmi::{
-    IWbemClassObject, IWbemLocator, WBEM_FLAG_CONNECT_USE_MAX_WAIT, WBEM_FLAG_FORWARD_ONLY,
-    WBEM_FLAG_RETURN_IMMEDIATELY, WbemLocator,
-};
-use windows::core::{BSTR, IUnknown, Interface, PCWSTR, Param, w};
+use windows::core::w;
 use windows_sys::Win32::Storage::FileSystem::IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS;
 use windows_sys::Win32::System::Ioctl::{
     DISK_EXTENT, IOCTL_STORAGE_QUERY_PROPERTY, NVMeDataTypeLogPage, ProtocolTypeNvme,
@@ -24,7 +14,7 @@ use windows_sys::Win32::System::Ioctl::{
 };
 
 use crate::eject::{ask, open_device};
-use crate::openers::{failed, own_apartment};
+use crate::management::{Row, STORAGE, rows};
 
 /// What Windows itself makes of a disk.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -143,12 +133,16 @@ fn celsius(disk: &std::fs::File) -> Option<i16> {
     (answer.InfoCount > 0 && now != i16::MIN && now != 0).then_some(now)
 }
 
+/// The parts of disks that a volume is on.
+pub(crate) fn extents(volume: &std::fs::File) -> io::Result<Vec<DISK_EXTENT>> {
+    let on: Extents = ask::<(), _>(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, None)?;
+    Ok(on.extents[..(on.count as usize).min(EXTENTS)].to_vec())
+}
+
 /// The numbers of the disks that a drive's volume is on.
 fn disks_under(letter: char) -> io::Result<Vec<u32>> {
     let volume = open_device(&format!("{letter}:"), 0)?;
-    let on: Extents = ask::<(), _>(&volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, None)?;
-    let mut numbers: Vec<u32> = (on.extents.iter())
-        .take(on.count as usize)
+    let mut numbers: Vec<u32> = (extents(&volume)?.into_iter())
         .map(|extent| extent.DiskNumber)
         .collect();
     numbers.sort_unstable();
@@ -161,7 +155,7 @@ fn disks_under(letter: char) -> io::Result<Vec<u32>> {
 pub fn disks(drive: &Path) -> io::Result<Vec<Disk>> {
     let letter = crate::drive_dialogs::letter(drive)?;
     let numbers = disks_under(char::from(b'A' + letter as u8))?;
-    let mut disks = windows_says()?;
+    let mut disks = rows(STORAGE, "SELECT * FROM MSFT_PhysicalDisk", disk)?;
     disks.retain(|disk| numbers.contains(&disk.number));
     for disk in &mut disks {
         if let Ok(device) = open_device(&format!("PhysicalDrive{}", disk.number), 0) {
@@ -172,101 +166,24 @@ pub fn disks(drive: &Path) -> io::Result<Vec<Disk>> {
     Ok(disks)
 }
 
-/// Have Windows make its answers in this user's name.
-fn as_the_user<T: Interface>(proxy: &T) -> io::Result<()>
-where
-    for<'a> &'a T: Param<IUnknown>,
-{
-    // SAFETY: a live proxy. 10 and 0: Windows' own sign-in, and no authorization service.
-    unsafe {
-        CoSetProxyBlanket(
-            proxy,
-            10,
-            0,
-            PCWSTR::null(),
-            RPC_C_AUTHN_LEVEL_CALL,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-        )
-    }
-    .map_err(failed)
-}
-
-/// How long Windows may take for its list.
-const WAIT: Duration = Duration::from_secs(20);
-
-/// Windows' list of the disks, from its storage management.
-fn windows_says() -> io::Result<Vec<Disk>> {
-    let _apartment = own_apartment();
-    // SAFETY: COM is there for this thread, all strings are live, and the interfaces are dropped
-    // before the apartment.
-    unsafe {
-        let locator: IWbemLocator =
-            CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).map_err(failed)?;
-        let none = BSTR::new();
-        let storage = locator
-            .ConnectServer(
-                &BSTR::from(r"ROOT\Microsoft\Windows\Storage"),
-                &none,
-                &none,
-                &none,
-                WBEM_FLAG_CONNECT_USE_MAX_WAIT.0,
-                &none,
-                None,
-            )
-            .map_err(failed)?;
-        as_the_user(&storage)?;
-        let found = storage
-            .ExecQuery(
-                &BSTR::from("WQL"),
-                &BSTR::from("SELECT * FROM MSFT_PhysicalDisk"),
-                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-                None,
-            )
-            .map_err(failed)?;
-        as_the_user(&found)?;
-        let mut disks = Vec::new();
-        loop {
-            let (mut next, mut count) = ([None], 0);
-            let said = found.Next(WAIT.as_millis() as i32, &mut next, &mut count);
-            said.ok().map_err(failed)?;
-            let [Some(object)] = next else {
-                // It ends with nothing, and so does a wait that was too long.
-                return Ok(disks);
-            };
-            disks.extend(disk(&object));
-        }
-    }
-}
-
-fn disk(object: &IWbemClassObject) -> Option<Disk> {
-    let value = |name: PCWSTR| {
-        let mut value = VARIANT::default();
-        // SAFETY: a live object, name and output.
-        unsafe { object.Get(name, 0, &mut value, None, None) }.ok()?;
-        Some(value)
-    };
-    let text = |name| {
-        let text = BSTR::try_from(&value(name)?).ok()?;
-        Some(text.to_string().trim().to_owned())
-    };
-    let number = |name| i32::try_from(&value(name)?).ok();
+fn disk(row: &Row) -> Option<Disk> {
     // USB, a card, a virtual disk and a disk image: nothing asks these for their health.
-    let silent = matches!(number(w!("BusType")), Some(7 | 12 | 13 | 14 | 15));
+    let silent = matches!(row.number(w!("BusType")), Some(7 | 12 | 13 | 14 | 15));
     Some(Disk {
-        number: text(w!("DeviceId"))?.parse().ok()?,
-        name: text(w!("FriendlyName")).unwrap_or_default(),
+        number: row.text(w!("DeviceId"))?.parse().ok()?,
+        name: row.text(w!("FriendlyName")).unwrap_or_default(),
         // The other one is made up by Windows for NVMe drives. Older Windows has only that.
-        serial: (text(w!("AdapterSerialNumber")).filter(|serial| !serial.is_empty()))
-            .or_else(|| text(w!("SerialNumber")))
-            .unwrap_or_default(),
-        rotational: match number(w!("MediaType")) {
+        serial: (row
+            .text(w!("AdapterSerialNumber"))
+            .filter(|serial| !serial.is_empty()))
+        .or_else(|| row.text(w!("SerialNumber")))
+        .unwrap_or_default(),
+        rotational: match row.number(w!("MediaType")) {
             Some(3) => Some(true),
             Some(4 | 5) => Some(false),
             _ => None,
         },
-        verdict: match number(w!("HealthStatus")) {
+        verdict: match row.number(w!("HealthStatus")) {
             Some(0) if !silent => Verdict::Healthy,
             Some(1) => Verdict::Warning,
             Some(2) => Verdict::Unhealthy,

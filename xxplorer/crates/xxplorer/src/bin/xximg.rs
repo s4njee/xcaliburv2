@@ -39,6 +39,13 @@ fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Option<Args> {
 }
 
 fn main() -> ExitCode {
+    // Started by this program itself, as an administrator, to open a drive for it (WIN-I00).
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(xx_sys::imager::windows::HOLD.as_ref()) {
+        let pipe = std::env::args().nth(2).unwrap_or_default();
+        let answered = xx_sys::imager::windows::answer(&pipe);
+        return ExitCode::from(u8::from(answered.is_err()));
+    }
     // Standard output is for --list-targets.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -67,16 +74,11 @@ fn main() -> ExitCode {
             }
         };
     }
-    #[cfg(windows)]
-    if !xx_sys::imager::available() {
-        eprintln!("xximg: writing images isn't available on Windows yet");
-        return ExitCode::FAILURE;
-    }
-    #[cfg(unix)]
     if !xx_sys::imager::available() {
         eprintln!(
-            "xximg: writing images is off on Linux until it has been tried on a real desktop.\n\
-             XXPLORER_IMAGER=1 turns it on. `xximg --list-targets` works without it."
+            "xximg: writing images is off on {} until it has been tried on a real desktop.\n\
+             XXPLORER_IMAGER=1 turns it on. `xximg --list-targets` works without it.",
+            if cfg!(windows) { "Windows" } else { "Linux" }
         );
         return ExitCode::FAILURE;
     }

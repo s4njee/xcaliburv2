@@ -190,7 +190,7 @@ stick doesn't show up.
 **Testing only:** `XXPLORER_IMAGER_ALLOW_LOOP=1` also lists loop devices whose backing file is
 under `$XDG_RUNTIME_DIR` (the e2e harness's private dir). It is read once at startup, never
 from config, and the binary logs a warning when it's set. On a Mac its value is a folder, and
-only disk images whose files are in that folder are listed.
+only disk images whose files are in that folder are listed. Windows does the same.
 
 ### 4.2 Identity
 
@@ -487,6 +487,13 @@ closed in the middle of a write. Differences from the plan:
 - On a Mac it comes in the bundle and with Install Command-Line Tools…, not as a second app.
 
 Left: "Open with" on a Linux desktop.
+
+### Windows (WIN-I00, WIN-I02)
+
+**Built 2026-12-29** (`xx_sys::imager::windows`, `xx_winapi::raw_disk`, `xx_winapi::elevated`) and
+run on GitHub's Windows machine with disk images as drives
+([results](spikes/win-imager/RESULTS.md)). As on Linux it is off without `XXPLORER_IMAGER=1`, until
+someone has written a real stick with it.
 
 ### I5 — Later
 

@@ -141,7 +141,7 @@ impl std::fmt::Display for Refusal {
             Refusal::TooSmall { need, have } => {
                 write!(f, "too small ({have} bytes; the image needs {need})")
             }
-            Refusal::Loop if cfg!(target_os = "macos") => write!(f, "a disk image"),
+            Refusal::Loop if cfg!(not(target_os = "linux")) => write!(f, "a disk image"),
             Refusal::Loop => write!(f, "a loop device"),
             Refusal::TimeMachine => write!(f, "it holds Time Machine backups"),
         }
@@ -156,6 +156,8 @@ const VOLUME_MEMBERS: &[(&str, &str)] = &[
     ("linux_raid_member", "RAID"),
     ("zfs_member", "ZFS"),
     ("bcache", "bcache"),
+    ("storage_spaces", "Storage Spaces"),
+    ("dynamic_disk", "dynamic disk"),
 ];
 
 fn removable_bus(bus: &str) -> bool {

@@ -652,6 +652,14 @@ jobs:
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
         run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
+      - name: Disk images
+        # Written to and read from whole disks, which are files that the test makes (WIN-I00).
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $env:XXPLORER_IMAGER_ALLOW_LOOP = Join-Path $env:RUNNER_TEMP 'imager'
+          New-Item -ItemType Directory $env:XXPLORER_IMAGER_ALLOW_LOOP | Out-Null
+          cargo test --locked -p xxplorer --test windows_imager -- --ignored --nocapture --test-threads=1
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4
