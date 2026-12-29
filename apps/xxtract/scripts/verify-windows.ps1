@@ -72,7 +72,7 @@ try {
     Test-Cargo 'xxtract tests' @('test', '--locked', '-p', 'xt-core', '-p', 'xt-ui', '-p', 'xxtract')
     Test-Cargo 'Windows archive engine tests' @('test', '--locked', '-p', 'xc-core',
         '--test', 'windows_desktop', '--test', 'windows_transaction', '--test', 'encrypted_jobs',
-        '--test', 'create_mapped')
+        '--test', 'create_mapped', '--test', 'verify_members')
     if ($env:XXTRACT_TEST_RAR4) {
         Test-Cargo 'RAR4 interop with 7-Zip' @('test', '--locked', '-p', 'xc-core',
             '--test', 'windows_desktop', 'legacy_rar_matches_seven_zip', '--', '--ignored', '--exact')

@@ -209,7 +209,10 @@ file that has one, and keeps them only after a yes. The files still belong to wh
 ## Testing archive integrity
 
 `Test` reads each member's payload and verifies the checksums available in
-the format. `TestSelected` checks the members matched by its selectors.
+the format. For a named single-file compressed stream such as `report.gz`
+it reads the whole stream through the decoder and reports one tested
+file. Compressed TAR still goes through archive validation, including a
+TAR with a bare suffix. `TestSelected` checks the members matched by its selectors.
 `matching`, here and in `ExtractSelected`, holds exclusions and whether to ignore case or accept a
 selector that matches nothing. `ArchiveIndex::select` gives the same selection as entry IDs.
 

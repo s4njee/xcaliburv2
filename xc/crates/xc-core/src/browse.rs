@@ -50,6 +50,7 @@ pub use complete::next_parts;
 pub use encoding::{Encoding, NameEncoding, with_name_encoding};
 pub(crate) use encoding::{tar_entry, tar_path};
 pub(crate) use framed::VerificationReader;
+pub(crate) use probe::is_tar_header;
 pub use probe::{FormatInfo, PROBE_BLOCK, ProbeKind, probe};
 pub use read::MemberReader;
 pub(crate) use source::Source;

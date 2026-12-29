@@ -385,7 +385,7 @@ pub struct Create {
     pub overwrite: bool,
 }
 
-/// Read every member and check every checksum, writing nothing.
+/// Verify every archive member or a named compressed stream, writing nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Test {
     /// The archive to read.
@@ -1444,7 +1444,14 @@ fn run_request(
         }
         Request::Test(test) => {
             let entries =
-                test_members(&test.archive, &selection::Selectors::ALL, progress, ledger)?;
+                if archive::test_named_stream(&test.archive, progress).map_err(|error| {
+                    ledger.stopped = true;
+                    error.in_archive(&test.archive)
+                })? {
+                    1
+                } else {
+                    test_members(&test.archive, &selection::Selectors::ALL, progress, ledger)?
+                };
             Ok(Outcome::Tested { entries })
         }
         Request::TestSelected(test) => {

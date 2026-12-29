@@ -719,6 +719,50 @@ pub(crate) fn visit_past_damage(
     )
 }
 
+/// Test a named compressed file when its content is a raw stream. Archives
+/// retain their structural checks, including when a compressed tar has a bare suffix.
+pub(crate) fn test_named_stream(path: &Path, progress: &Progress) -> Result<bool> {
+    use crate::platform::FileReadAt as _;
+
+    let Some(filter) = Filter::from_suffix(path).filter(|_| Format::from_path(path).is_none())
+    else {
+        return Ok(false);
+    };
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Ok(false);
+    }
+    let mut file = File::open(path)?;
+    let mut magic = [0; 8];
+    let read = file.read_at(&mut magic, 0)?;
+    if Filter::detect(&magic[..read]) != filter {
+        return Ok(false);
+    }
+
+    file.rewind()?;
+    let mut first = Vec::with_capacity(512);
+    filter
+        .reader(&mut file)?
+        .take(512)
+        .read_to_end(&mut first)?;
+    // The initial block can be a tar header or the zero block of an empty
+    // tar. An incomplete ustar header also belongs to the archive reader.
+    if crate::browse::is_tar_header(&first)
+        || first.get(257..262) == Some(b"ustar")
+        || (first.len() == 512 && first.iter().all(|&byte| byte == 0))
+    {
+        return Ok(false);
+    }
+
+    file.rewind()?;
+    progress.begin(Some(file.metadata()?.len()), Phase::Reading);
+    progress.file(path.file_name().map(Path::new).unwrap_or(path), None);
+    let mut reader = filter.reader(progress.reader(file))?;
+    crate::copy(&mut reader, &mut std::io::sink())?;
+    progress.file_done();
+    progress.finish();
+    Ok(true)
+}
+
 /// Walk every selected member and require the archive's structural end records.
 pub(crate) fn visit_integrity(
     path: &Path,

@@ -158,7 +158,7 @@ pub fn probe(path: impl AsRef<Path>) -> Option<FormatInfo> {
     probe_source(&*FileSource::open(file).ok()?, path)
 }
 
-fn is_tar_header(block: &[u8]) -> bool {
+pub(crate) fn is_tar_header(block: &[u8]) -> bool {
     if block.len() < 512 || block[..512].iter().all(|&byte| byte == 0) {
         return false;
     }
