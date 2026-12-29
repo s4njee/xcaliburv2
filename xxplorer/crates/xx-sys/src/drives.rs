@@ -1006,10 +1006,8 @@ mod tests {
         );
         assert_eq!(drive_of(&disks, "disk6s2").as_deref(), Some("disk6"));
         let why = unreadable(&volumes[1]);
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", windows)) {
             assert!(why.unwrap().contains("LUKS"));
-        } else if cfg!(windows) {
-            assert!(why.unwrap().contains("formatted for Linux"));
         } else {
             // On Linux a locked LUKS drive is unlocked, not explained.
             assert_eq!(why, None);

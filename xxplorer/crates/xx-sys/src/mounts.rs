@@ -845,12 +845,12 @@ pub fn current_volumes() -> Vec<Volume> {
 fn foreign_volume((i, drive): (usize, xx_winapi::eject::ForeignDrive)) -> Volume {
     use xx_winapi::eject::{Bus, Foreign};
     let (label, fs_type) = match drive.format {
-        Foreign::Zfs => ("ZFS Drive", "zfs"),
-        Foreign::Linux => ("Linux Drive", "linux"),
-        Foreign::Luks => ("Linux Drive", "crypto_LUKS"),
-        Foreign::Lvm => ("Linux Drive", "LVM2_member"),
-        Foreign::Apfs => ("Mac Drive", "apfs"),
-        Foreign::Hfs => ("Mac Drive", "hfs"),
+        Foreign::Zfs => ("ZFS drive", "zfs"),
+        Foreign::Linux => ("Linux drive", "linux"),
+        Foreign::Luks => ("Encrypted Linux drive", "crypto_LUKS"),
+        Foreign::Lvm => ("Linux drive", "LVM2_member"),
+        Foreign::Apfs => ("Mac drive", "apfs"),
+        Foreign::Hfs => ("Mac drive", "hfs"),
     };
     let entry = MountEntry {
         mount_point: PathBuf::new(),
