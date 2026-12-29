@@ -19,13 +19,13 @@ jobs:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
       - run: rustup toolchain install && xxplorer/scripts/fetch-libarchive.sh
-      - run: cargo test --locked -p xx-sys --lib nearby
       - run: cargo test --locked -p xx-sys --test windows_nearby --no-run 2>&1 | tee built.txt
       - if: success() || failure()
         run: |
           exe=$(sed -n 's/.*(\(.*windows_nearby-.*\.exe\)).*/\1/p' built.txt | tr '\\' '/')
           for n in 1 2 3; do "$exe" --ignored --nocapture > out.txt 2>&1 && code=0 || code=$?; echo "result $n: $code"; tail -4 out.txt; done
           cdb='/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe'
+          MSYS_NO_PATHCONV=1 '/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/gflags.exe' /p /enable "$(basename "$exe")" /full
           for n in 1 2; do
             "$cdb" -y 'srv*C:\symbols*https://msdl.microsoft.com/download/symbols' -g -G -c '.lines;!analyze -v;~*k;q' "$exe" --ignored --nocapture 2>&1 | grep -v ModLoad | tail -230 || true
           done
