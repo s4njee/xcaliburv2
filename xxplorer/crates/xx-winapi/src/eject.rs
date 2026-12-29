@@ -37,10 +37,13 @@ use windows_sys::Win32::Storage::Vhd::{
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::{
-    FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_EJECT_MEDIA,
-    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR,
-    STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
+    DRIVE_LAYOUT_INFORMATION_EX, FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, GUID_DEVINTERFACE_DISK,
+    IOCTL_DISK_GET_DRIVE_LAYOUT_EX, IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_GET_DEVICE_NUMBER,
+    IOCTL_STORAGE_QUERY_PROPERTY, PARTITION_INFORMATION_EX, PARTITION_STYLE_GPT,
+    STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
 };
+
+use windows_sys::core::GUID;
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
@@ -129,18 +132,7 @@ fn disk_of(device: &File) -> io::Result<(u32, u32)> {
 pub fn hardware(letter: char) -> io::Result<Hardware> {
     let device = volume(letter, 0)?;
     let disk = disk_of(&device)?;
-    // Zero asks for the device's own description.
-    let about: STORAGE_DEVICE_DESCRIPTOR = ask(
-        &device,
-        IOCTL_STORAGE_QUERY_PROPERTY,
-        Some(&STORAGE_PROPERTY_QUERY::default()),
-    )?;
-    let bus = match about.BusType {
-        kind if kind == BusTypeUsb => Bus::Usb,
-        kind if kind == BusTypeSd || kind == BusTypeMmc => Bus::Card,
-        kind if kind == BusTypeFileBackedVirtual => Bus::Image,
-        _ => Bus::Other,
-    };
+    let bus = bus_of(&device)?;
     let usb = (bus == Bus::Usb).then(|| usb_device(disk)).flatten();
     Ok(Hardware {
         bus,
@@ -151,6 +143,137 @@ pub fn hardware(letter: char) -> io::Result<Hardware> {
         device: usb.map(|(device, _)| device),
         disk,
     })
+}
+
+fn bus_of(device: &File) -> io::Result<Bus> {
+    // Zero asks for the device's own description.
+    let about: STORAGE_DEVICE_DESCRIPTOR = ask(
+        device,
+        IOCTL_STORAGE_QUERY_PROPERTY,
+        Some(&STORAGE_PROPERTY_QUERY::default()),
+    )?;
+    Ok(match about.BusType {
+        kind if kind == BusTypeUsb => Bus::Usb,
+        kind if kind == BusTypeSd || kind == BusTypeMmc => Bus::Card,
+        kind if kind == BusTypeFileBackedVirtual => Bus::Image,
+        _ => Bus::Other,
+    })
+}
+
+/// What a drive was made for, by the kinds of its partitions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Foreign {
+    Zfs,
+    Linux,
+    Luks,
+    Lvm,
+    Apfs,
+    Hfs,
+}
+
+impl Foreign {
+    fn of_gpt(kind: GUID) -> Option<Self> {
+        let [a, b, c]: [u128; 3] = [kind.data1.into(), kind.data2.into(), kind.data3.into()];
+        let number: u128 = a << 96 | b << 80 | c << 64 | u128::from(u64::from_be_bytes(kind.data4));
+        Some(match number {
+            0x6a898cc3_1dd2_11b2_99a6_080020736631 => Self::Zfs,
+            // FreeBSD's own kind for it.
+            0x516e7cba_6ecf_11d6_8ff8_00022d09712b => Self::Zfs,
+            0x0fc63daf_8483_4772_8e79_3d69d8477de4 => Self::Linux,
+            0xca7d7ccb_63ed_4c53_861c_1742536059cc => Self::Luks,
+            0xe6d6d379_f507_44c2_a23c_238f2a3df928 => Self::Lvm,
+            0x7c3457ef_0000_11aa_aa11_00306543ecac => Self::Apfs,
+            0x48465300_0000_11aa_aa11_00306543ecac => Self::Hfs,
+            _ => return None,
+        })
+    }
+
+    fn of_mbr(kind: u8) -> Option<Self> {
+        Some(match kind {
+            0xbf => Self::Zfs,
+            0x83 => Self::Linux,
+            0x8e => Self::Lvm,
+            0xaf => Self::Hfs,
+            _ => return None,
+        })
+    }
+}
+
+/// A drive that Windows gives no letter, since it knows none of its partitions (WIN-H08).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ForeignDrive {
+    pub bus: Bus,
+    pub format: Foreign,
+    /// The USB device, to eject it by. None on a card or an image.
+    pub usb: Option<String>,
+}
+
+/// The sticks, cards and disk images that were made for Linux or a Mac and have no letter. Nothing
+/// on them is read but the list of partitions, which Windows already has.
+pub fn foreign_drives() -> Vec<ForeignDrive> {
+    let letters = crate::volumes::letters();
+    let lettered: Vec<_> = (0..26u8)
+        .filter(|bit| letters & (1 << bit) != 0)
+        .filter_map(|bit| disk_of(&volume(char::from(b'A' + bit), 0).ok()?).ok())
+        .collect();
+    let of = |path: String| {
+        let device = (OpenOptions::new().access_mode(0))
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(path)
+            .ok()?;
+        let bus = bus_of(&device).ok().filter(|bus| *bus != Bus::Other)?;
+        let disk = disk_of(&device).ok()?;
+        if lettered.contains(&disk) {
+            return None;
+        }
+        Some(ForeignDrive {
+            bus,
+            format: foreign(&device)?,
+            usb: (bus == Bus::Usb)
+                .then(|| usb_device(disk))
+                .flatten()
+                .map(|usb| usb.1),
+        })
+    };
+    disk_nodes()
+        .into_iter()
+        .filter_map(|(path, _)| of(path))
+        .collect()
+}
+
+fn foreign(disk: &File) -> Option<Foreign> {
+    /// Windows writes as many partitions as there are, and fails if there is no room.
+    #[repr(C)]
+    struct Layout {
+        first: DRIVE_LAYOUT_INFORMATION_EX,
+        more: [PARTITION_INFORMATION_EX; 127],
+    }
+    impl Default for Layout {
+        fn default() -> Self {
+            // SAFETY: plain numbers, for which zero is fine.
+            unsafe { std::mem::zeroed() }
+        }
+    }
+    let layout: Box<Layout> =
+        Box::new(ask::<(), _>(disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, None).ok()?);
+    let gpt = layout.first.PartitionStyle == PARTITION_STYLE_GPT as u32;
+    (layout.first.PartitionEntry.iter().chain(&layout.more))
+        .take(layout.first.PartitionCount as usize)
+        .find_map(|partition| {
+            // SAFETY: the style says which of the two it is.
+            unsafe {
+                if gpt {
+                    Foreign::of_gpt(partition.Anonymous.Gpt.PartitionType)
+                } else {
+                    Foreign::of_mbr(partition.Anonymous.Mbr.PartitionType)
+                }
+            }
+        })
+}
+
+/// Changes when a disk comes or goes, with or without a letter.
+pub fn disks() -> Vec<String> {
+    disk_nodes().into_iter().map(|(path, _)| path).collect()
 }
 
 fn text(wide: &[u16]) -> String {
@@ -268,6 +391,18 @@ pub fn eject(letter: char) -> Result<(), Refused> {
         Some(device) => remove_device(device),
         None => eject_medium(letter, &hardware),
     }
+}
+
+/// Let go of the USB device that [`ForeignDrive::usb`] names.
+pub fn eject_usb(id: &str) -> Result<(), Refused> {
+    let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
+    let mut node = 0;
+    // SAFETY: `wide` ends in NUL, and the result outlives the call.
+    let found = unsafe { CM_Locate_DevNodeW(&mut node, wide.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
+    if found != CR_SUCCESS || !id.starts_with("USB") {
+        return Err(Refused::Failed(io::ErrorKind::NotFound.into()));
+    }
+    remove_device(node)
 }
 
 // Windows' own names.

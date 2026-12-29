@@ -16,7 +16,7 @@ env:
     -p xx-desktop -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer"
 jobs:
   app:
-    name: Windows app
+    name: Speed
     runs-on: windows-2025
     timeout-minutes: 70
     defaults:
@@ -33,18 +33,7 @@ jobs:
         save-if: 'false'
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
-    - name: App
+    - name: Files
       if: success() || failure()
-      env:
-        XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
-        XXPLORER_TEST_ACCOUNT: 1
-      run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture
-        --test-threads=1 a_file_is_tagged
-    - name: Pictures
-      if: success() || failure()
-      uses: actions/upload-artifact@v4
-      with:
-        name: xxplorer-windows
-        path: "${{ runner.temp }}/shots"
-        if-no-files-found: ignore
-        retention-days: 7
+      run: cargo test --locked --release -p xx-ops --test windows_speed -- --ignored
+        --nocapture --test-threads=1 thousand

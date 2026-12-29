@@ -114,5 +114,6 @@ fn a_thousand_files_go_into_the_recycle_bin_and_back() {
     let start = Instant::now();
     assert_eq!(history.undo(&trash).unwrap(), Some(files.len()));
     println!("speed: 1,000 files back: {:.1?}", start.elapsed());
+    println!("speed: {:#?}", xx_winapi::TIMES.lock().unwrap());
     assert_eq!(fs::read_dir(&work).unwrap().count(), files.len());
 }

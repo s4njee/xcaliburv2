@@ -249,10 +249,10 @@ impl Trash {
             ));
         }
         if entry.restored_stage.is_none() {
-            let (stage_name, stage) = parent.0.create_restore_stage()?;
+            let (stage_name, stage) = xx_winapi::timed("stage", || parent.0.create_restore_stage())?;
             let stage = Dir(stage);
             let pin = stage.pin()?;
-            let result = stage.0.pull_recycled(&entry.recycled, &original.name);
+            let result = xx_winapi::timed("pull", || stage.0.pull_recycled(&entry.recycled, &original.name));
             match stage.0.inspect_batch_rename(&original.name) {
                 Ok(current) => {
                     // Keep the stage in the receipt even on a late Shell failure.
@@ -278,14 +278,14 @@ impl Trash {
         let current = stage.0.inspect_batch_rename(&original.name)?;
         preserved(original.stamp, current, false)?;
         before_publish()?;
-        let metadata_error = publish(&parent, &stage, original, current)?;
+        let metadata_error = xx_winapi::timed("publish", || publish(&parent, &stage, original, current))?;
         entry.restored = true;
         let stage_name = stage_pin
             .path
             .file_name()
             .and_then(OsStr::to_str)
             .ok_or_else(|| io::Error::other("Missing Windows restore stage name"))?;
-        let cleanup_error = clean_stage(&parent, stage, stage_name).err();
+        let cleanup_error = xx_winapi::timed("clean", || clean_stage(&parent, stage, stage_name)).err();
         entry.restored_stage = None;
         Ok(RestoreOutcome {
             metadata_error,
@@ -314,7 +314,7 @@ fn publish(
             )?;
             preserved(original.stamp, repaired, false)?;
         }
-        parent.flush_namespace()?;
+        xx_winapi::timed("publish: flush", || parent.flush_namespace())?;
         Ok(())
     })();
     Ok(metadata.err())

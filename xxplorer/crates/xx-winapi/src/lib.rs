@@ -53,3 +53,6 @@ pub mod virtual_files;
 pub mod volumes;
 pub mod wake;
 pub mod window_chrome;
+
+pub static TIMES: std::sync::Mutex<std::collections::BTreeMap<&str, std::time::Duration>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+pub fn timed<T>(what: &'static str, run: impl FnOnce() -> T) -> T { let s = std::time::Instant::now(); let r = run(); *TIMES.lock().unwrap().entry(what).or_default() += s.elapsed(); r }

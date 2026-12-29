@@ -62,7 +62,7 @@ pub(crate) fn recycle(
         verify()?;
         // SAFETY: RecycleItem and RemoveItem are distinct methods. TSF_NORMAL has no
         // replacement or permanent-removal flag. Never invoke any other method on error.
-        let recycled = unsafe { transfer.RecycleItem(&source, &bin, 0) }.map_err(recycle_error)?;
+        let recycled = unsafe { crate::timed("in: recycle", || transfer.RecycleItem(&source, &bin, 0)) }.map_err(recycle_error)?;
         Ok(Receipt(filesystem_path(&recycled)?))
     })
 }
@@ -74,9 +74,9 @@ pub(crate) fn recover(
     verify: impl FnOnce() -> io::Result<()> + Send,
 ) -> io::Result<()> {
     on_sta(|| {
-        let source = shell_item(&receipt.0)?;
-        let destination = shell_item(folder)?;
-        let bin = recycle_bin()?;
+        let source = crate::timed("pull: source", || shell_item(&receipt.0))?;
+        let destination = crate::timed("pull: dest", || shell_item(folder))?;
+        let bin = crate::timed("pull: bin", || recycle_bin())?;
         let name_units: Vec<_> = name.encode_wide().chain([0]).collect();
         // SAFETY: built-in Recycle Bin Shell folder, with all interfaces living on this STA.
         // MoveItem is directed only at an exclusively claimed, empty recovery stage.
@@ -86,7 +86,7 @@ pub(crate) fn recover(
         verify()?;
         // SAFETY: the checked name is a single component and the buffer is NUL terminated.
         let moved =
-            unsafe { transfer.MoveItem(&source, &destination, PCWSTR(name_units.as_ptr()), 0) }
+            unsafe { crate::timed("pull: move", || transfer.MoveItem(&source, &destination, PCWSTR(name_units.as_ptr()), 0)) }
                 .map_err(com)?;
         if filesystem_path(&moved)? != folder.join(name) {
             return Err(invalid(

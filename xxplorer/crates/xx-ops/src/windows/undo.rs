@@ -228,7 +228,7 @@ impl Inverse {
                     restored_stage: waiting.clone(),
                     restored: false,
                 };
-                let result = trash.undo_recycle(&mut entry);
+                let result = xx_winapi::timed("undo_recycle", || trash.undo_recycle(&mut entry));
                 *waiting = entry.restored_stage;
                 result.with_context(|| format!("Restoring {}", entry.original.name.display()))?;
                 let made = |parent: &PinnedDir| Self::created(&parent.open()?, &decode(name)?);
@@ -335,7 +335,7 @@ impl Batch {
             }
             let result = self.items[index].inverse.undo(trash, exact, &past);
             self.items[index].done = result.is_ok();
-            self.save(path)?;
+            xx_winapi::timed("save", || self.save(path))?;
             if let (Inverse::Edited(edited), true) = (&self.items[index].inverse, result.is_ok()) {
                 edited.forget(&past);
                 // The same file may have been changed twice.
