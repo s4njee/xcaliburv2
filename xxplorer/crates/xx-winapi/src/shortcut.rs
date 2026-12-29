@@ -24,7 +24,8 @@ use windows::{
     core::{Interface, PCWSTR},
 };
 
-const MAX_SHORTCUT: usize = 256 * 1024;
+/// Larger ones aren't read.
+pub const MAX_SHORTCUT: usize = 256 * 1024;
 
 /// Where a shortcut leads, as it says itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -51,6 +52,20 @@ fn target(file: &Path) -> io::Result<Option<Target>> {
     if bytes.len() > MAX_SHORTCUT {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    let link = load(&bytes)?;
+    let mut path = [0u16; 260];
+    let mut found = WIN32_FIND_DATAW::default();
+    // SAFETY: both are writable outputs of the sizes the call expects. This never resolves.
+    unsafe { link.GetPath(&mut path, &mut found, 0) }.map_err(com)?;
+    let len = path.iter().position(|&unit| unit == 0).unwrap_or(0);
+    let path = PathBuf::from(OsString::from_wide(&path[..len]));
+    Ok(path.is_absolute().then_some(Target {
+        path,
+        directory: found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+    }))
+}
+
+fn load(bytes: &[u8]) -> io::Result<IShellLinkW> {
     let link = new_link()?;
     let persist: IPersistStream = link.cast().map_err(com)?;
     // SAFETY: a null HGLOBAL asks for a new stream that owns its storage. All are live on this
@@ -64,16 +79,7 @@ fn target(file: &Path) -> io::Result<Option<Target>> {
         stream.Seek(0, STREAM_SEEK_SET, None).map_err(com)?;
         persist.Load(&stream).map_err(com)?;
     }
-    let mut path = [0u16; 260];
-    let mut found = WIN32_FIND_DATAW::default();
-    // SAFETY: both are writable outputs of the sizes the call expects. This never resolves.
-    unsafe { link.GetPath(&mut path, &mut found, 0) }.map_err(com)?;
-    let len = path.iter().position(|&unit| unit == 0).unwrap_or(0);
-    let path = PathBuf::from(OsString::from_wide(&path[..len]));
-    Ok(path.is_absolute().then_some(Target {
-        path,
-        directory: found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
-    }))
+    Ok(link)
 }
 
 /// Run on a thread of its own, set up for the Shell.
@@ -99,6 +105,18 @@ fn new_link() -> io::Result<IShellLinkW> {
 
 /// A `.lnk` file that leads to `path`.
 pub fn encode(path: &Path) -> io::Result<Vec<u8>> {
+    let units = checked(path)?;
+    on_sta(|| encode_sta(&new_link()?, units))
+}
+
+/// The `.lnk` file `bytes`, leading to `path` instead. Its other settings, such as its icon and the
+/// keys that open it, stay.
+pub fn repoint(bytes: &[u8], path: &Path) -> io::Result<Vec<u8>> {
+    let units = checked(path)?;
+    on_sta(|| encode_sta(&load(bytes)?, units))
+}
+
+fn checked(path: &Path) -> io::Result<Vec<u16>> {
     let units: Vec<_> = path.as_os_str().encode_wide().collect();
     if units.len() >= 260
         || units
@@ -110,7 +128,7 @@ pub fn encode(path: &Path) -> io::Result<Vec<u8>> {
             "The Windows Shell cannot safely represent this shortcut target",
         ));
     }
-    on_sta(|| encode_sta(units))
+    Ok(units)
 }
 
 struct Sta;
@@ -121,9 +139,8 @@ impl Drop for Sta {
     }
 }
 
-fn encode_sta(mut target: Vec<u16>) -> io::Result<Vec<u8>> {
+fn encode_sta(link: &IShellLinkW, mut target: Vec<u16>) -> io::Result<Vec<u8>> {
     target.push(0);
-    let link = new_link()?;
     // SAFETY: target is an initialized, NUL-terminated UTF-16 string for the whole call.
     unsafe { link.SetPath(PCWSTR(target.as_ptr())) }.map_err(com)?;
     let mut actual = [0u16; 260];
@@ -207,6 +224,22 @@ mod tests {
         assert!(found[1].as_ref().unwrap().directory);
         assert_eq!(found[2], file(&gone));
         assert_eq!(found[3..], [None, None]);
+
+        // Another target, and back to a file. The rest of a shortcut stays.
+        let mut old = fs::read(&links[1])?;
+        // Windows keeps the mark of a folder if the new target can't be found, so that isn't asked.
+        for (to, directory) in [
+            (&there, Some(false)),
+            (&folder.to_owned(), Some(true)),
+            (&gone, None),
+        ] {
+            old = repoint(&old, to)?;
+            fs::write(&links[1], &old)?;
+            let found = targets(&links[1..2])?.remove(0).unwrap();
+            assert_eq!(&found.path, to);
+            assert!(directory.is_none_or(|directory| found.directory == directory));
+        }
+        assert!(repoint(b"not a shortcut", &there).is_err());
         Ok(())
     }
 }

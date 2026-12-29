@@ -11,7 +11,7 @@ pub mod delete;
 pub mod disk_usage;
 mod edit;
 mod enumeration;
-mod link_copy;
+pub mod link_copy;
 pub mod links;
 pub mod rename;
 pub mod transfer;

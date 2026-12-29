@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use gpui::{AppContext as _, Context, PathPromptOptions, Window};
 use xx_core::access::Need;
 
-use super::{MakeAlias, Shell, ShowOriginal, is_package};
+#[cfg(not(windows))]
+use super::is_package;
+use super::{MakeAlias, Shell, ShowOriginal};
 
 pub(crate) const MAKE: &str = crate::words::on_windows("Create shortcut", "Make alias");
 #[cfg(not(target_os = "linux"))]
@@ -65,6 +67,33 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A shortcut to a program can hold more than its path, and Windows finds what was moved. So
+        // only a folder is gone to from here.
+        #[cfg(windows)]
+        {
+            let location = self.location.clone();
+            let path = alias.clone();
+            // It may be on a server.
+            let task = cx.background_spawn(async move {
+                xx_core::alias::resolve(&path, false)
+                    .ok()
+                    .filter(|to| to.is_dir())
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let folder = task.await;
+                let _ = this.update_in(cx, |shell, window, cx| {
+                    if shell.location != location {
+                        return; // The user has moved on.
+                    }
+                    match folder {
+                        Some(folder) => shell.navigate(folder, cx),
+                        None => shell.file_or_archive(alias, window, cx),
+                    }
+                });
+            })
+            .detach();
+        }
+        #[cfg(not(windows))]
         self.with_original(alias, window, cx, |shell, original, window, cx| {
             if original.is_dir() && !is_package(&original) {
                 shell.navigate(original, cx);
@@ -131,6 +160,9 @@ impl Shell {
                 }
                 match result {
                     Ok(original) => then(shell, original, window, cx),
+                    Err(_) if cfg!(windows) => {
+                        shell.status_notice("What this shortcut leads to can't be found".into(), cx)
+                    }
                     Err(_) => shell.ask_for_original(alias, window, cx),
                 }
             });

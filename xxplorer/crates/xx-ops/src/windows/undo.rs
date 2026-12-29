@@ -19,6 +19,7 @@ use super::blame::Blame;
 use super::delete::ReadOnlyPolicy;
 use super::edit::{Edited, Past};
 use super::redo::{self, Again};
+use super::relink::Relinked;
 use super::rename::{Proof, decode, encode};
 use super::shell::refusal;
 use super::templates::NewTemplate;
@@ -77,6 +78,8 @@ pub(super) enum Inverse {
     },
     /// The bytes it had are put back.
     Edited(Edited),
+    /// The link leads where it did.
+    Relinked(Relinked),
 }
 
 impl Inverse {
@@ -105,6 +108,7 @@ impl Inverse {
         match self {
             Self::Created { name, .. } | Self::Trashed { name, .. } => decode(name),
             Self::Edited(edited) => decode(&edited.name),
+            Self::Relinked(link) => decode(&link.name),
         }
     }
 
@@ -112,6 +116,7 @@ impl Inverse {
         match self {
             Self::Created { parent, .. } | Self::Trashed { parent, .. } => parent,
             Self::Edited(edited) => &edited.parent,
+            Self::Relinked(link) => &link.parent,
         }
     }
 
@@ -124,6 +129,7 @@ impl Inverse {
         match self {
             // Undo of an edit can't be redone, on any system.
             Self::Edited(_) => anyhow::bail!("This can't be done again"),
+            Self::Relinked(link) => link.check()?,
             Self::Created { proof, .. } => ensure!(
                 live.is_some_and(|live| Proof::capture(live).is_ok_and(|live| live == *proof)),
                 "“{}” was changed or moved since the Undo",
@@ -166,6 +172,7 @@ impl Inverse {
         xx_core::shares::refuse_writes(&self.parent().path)?;
         match self {
             Self::Edited(edited) => edited.undo(past).map(|()| None),
+            Self::Relinked(link) => link.undo().map(|back| Some(Self::Relinked(back))),
             Self::Created {
                 parent,
                 name,
