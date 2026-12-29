@@ -577,7 +577,7 @@ impl Shell {
         let task = cx.background_spawn(async move {
             match &mount {
                 Some(mount) if !eject => xx_sys::drives::unmount(&block, mount),
-                mount => xx_sys::drives::eject(&block, mount.as_deref()),
+                _ => xx_sys::drives::eject_volume(&v),
             }
         });
         cx.spawn(async move |this, cx| {

@@ -569,11 +569,11 @@ impl Shell {
     }
 
     fn eject_after_import(&mut self, volume: Volume, cx: &mut Context<Self>) {
-        let (Some(block), Some(mount)) = (volume.block.clone(), volume.mount_point.clone()) else {
+        if volume.block.is_none() || volume.mount_point.is_none() {
             return;
-        };
+        }
         let label = volume.label.clone();
-        let task = cx.background_spawn(async move { xx_sys::drives::eject(&block, Some(&mount)) });
+        let task = cx.background_spawn(async move { xx_sys::drives::eject_volume(&volume) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {

@@ -102,10 +102,21 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
     );
     assert_eq!(one.drive, two.drive);
     assert_eq!(one.name(), "XXONE");
-    let block = one.block.unwrap();
+    let block = one.block.as_ref().unwrap();
+    // A stale sidebar row must be refused even if the new volume is on the same disk.
+    let mut stale = one.clone();
+    assert!(one.uuid.is_some() && two.uuid.is_some() && one.uuid != two.uuid);
+    stale.uuid = two.uuid.clone();
+    let error = xx_sys::drives::eject_volume(&stale).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("no longer refers to the selected volume")
+    );
+    assert!(volume(first).is_some() && volume(second).is_some());
 
     // Each filesystem takes another name, and the rest of the disk keeps its own.
-    xx_sys::drives::rename(&block, "Other name", None).unwrap();
+    xx_sys::drives::rename(block, "Other name", None).unwrap();
     xx_sys::drives::rename(two.block.as_ref().unwrap(), "", None).unwrap();
     assert_eq!(volume(first).unwrap().label, "Other name (U:)");
     assert_eq!(volume(second).unwrap().label, "Local Disk (V:)");
@@ -124,7 +135,7 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let refused = xx_sys::drives::eject(&block, Some(first.as_ref()));
+    let refused = xx_sys::drives::eject_volume(&one);
     drop(child.stdin.take());
     child.wait().unwrap();
     let busy = refused.unwrap_err().busy.expect("it is in use");
@@ -150,13 +161,13 @@ fn a_disk_goes_with_all_its_volumes_once_nothing_on_it_is_open() {
         .stdout(file)
         .spawn()
         .unwrap();
-    let refused = xx_sys::drives::eject(&block, Some(first.as_ref()));
+    let refused = xx_sys::drives::eject_volume(&one);
     drop(child.stdin.take());
     child.wait().unwrap();
     let busy = refused.unwrap_err().busy.expect("it is in use");
     assert!(busy.iter().any(|(id, _)| *id == child.id()), "{busy:?}");
 
-    xx_sys::drives::eject(&block, Some(first.as_ref())).unwrap();
+    xx_sys::drives::eject_volume(&one).unwrap();
     assert!(volume(first).is_none() && volume(second).is_none());
     watched.hears(first, |what| *what == Heard::Ended);
     drop(watched);

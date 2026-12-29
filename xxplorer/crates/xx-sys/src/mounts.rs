@@ -846,7 +846,7 @@ pub fn current_volumes() -> Vec<Volume> {
             volume.media = media;
             volume.read_only = info.as_ref().is_some_and(|v| v.read_only);
             volume.uuid = info.and_then(|v| v.name).or_else(|| {
-                (drive.closed == Some(Closed::Unknown) && volume.can_eject)
+                (drive.closed.is_some() && volume.can_eject)
                     .then(|| xx_winapi::volumes::volume_name_for_letter(drive.letter).ok())
                     .flatten()
             });

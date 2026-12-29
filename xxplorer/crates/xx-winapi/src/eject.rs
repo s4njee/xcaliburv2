@@ -27,7 +27,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
     BusTypeFileBackedVirtual, BusTypeMmc, BusTypeSd, BusTypeUsb, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
 };
 use windows_sys::Win32::Storage::Vhd::{
     DETACH_VIRTUAL_DISK_FLAG_NONE, DetachVirtualDisk, GET_STORAGE_DEPENDENCY_FLAG_HOST_VOLUMES,
@@ -43,7 +43,10 @@ use windows_sys::Win32::System::Ioctl::{
     PARTITION_STYLE_MBR, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
 };
 
+use windows_sys::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_REMOVABLE};
 use windows_sys::core::GUID;
+
+use crate::volumes::volume_name_for_letter;
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
@@ -88,10 +91,14 @@ impl From<io::Error> for Refused {
 }
 
 fn volume(letter: char, access: u32) -> io::Result<File> {
+    open_device(&format!(r"\\.\{letter}:"), access)
+}
+
+fn open_device(path: &str, access: u32) -> io::Result<File> {
     OpenOptions::new()
         .access_mode(access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(format!(r"\\.\{letter}:"))
+        .open(path)
 }
 
 /// Ask a device something. `T` is plain data for which any bytes are valid.
@@ -429,13 +436,116 @@ fn disk_nodes() -> Vec<(String, u32)> {
         .collect()
 }
 
-/// Let go of the drive behind `letter`, with every volume on it.
-pub fn eject(letter: char) -> Result<(), Refused> {
-    let hardware = hardware(letter)?;
-    match hardware.device {
-        Some(device) => remove_device(device),
-        None => eject_medium(letter, &hardware),
+/// The volume identity and hardware selected for an eject, retained across retries.
+#[derive(Debug)]
+pub struct EjectTarget {
+    letter: char,
+    name: Option<String>,
+    hardware: Hardware,
+}
+
+impl EjectTarget {
+    /// A sidebar selection supplies its volume GUID or USB device ID. A letter alone captures
+    /// the current device for callers without an earlier selection.
+    pub fn capture(
+        letter: char,
+        selected_volume: Option<&str>,
+        selected_drive: Option<&str>,
+    ) -> io::Result<Self> {
+        if !letter.is_ascii_alphabetic() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let letter = letter.to_ascii_uppercase();
+        let name = checked_volume(letter, selected_volume)?;
+        let hardware = hardware(letter)?;
+        if selected_drive.is_some_and(|drive| drive != hardware.id) {
+            return Err(replaced());
+        }
+        if hardware.device.is_none()
+            && (name.is_none() || (selected_volume.is_none() && selected_drive.is_some()))
+        {
+            return Err(io::Error::other(
+                "Windows couldn't identify the selected volume",
+            ));
+        }
+        let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        // SAFETY: root is a NUL-terminated drive root.
+        let drive_type = unsafe { GetDriveTypeW(root.as_ptr()) };
+        if hardware.bus == Bus::Other && !matches!(drive_type, DRIVE_CDROM | DRIVE_REMOVABLE) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "This drive cannot be ejected",
+            ));
+        }
+        let windows = crate::known_folders::KnownFolder::Windows.path()?;
+        let system = crate::volumes::root_of(&windows)?;
+        let system = crate::drive_health::mount_volume(&system)
+            .ok_or_else(|| io::Error::other("Windows couldn't identify its system volume"))?;
+        let system = crate::drive_health::open_volume(&system)?;
+        let system_device = disk_of(&system)?;
+        if hardware.disk == system_device
+            || (hardware.disk.0 == system_device.0
+                && crate::drive_health::disk_numbers(&system)?.contains(&hardware.disk.1))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "This disk runs Windows",
+            ));
+        }
+        let target = Self {
+            letter,
+            name,
+            hardware,
+        };
+        target.verify()?;
+        Ok(target)
     }
+
+    pub fn drive_id(&self) -> &str {
+        &self.hardware.id
+    }
+
+    pub fn verify(&self) -> io::Result<()> {
+        checked_volume(self.letter, self.name.as_deref())?;
+        if hardware(self.letter)? != self.hardware {
+            return Err(replaced());
+        }
+        Ok(())
+    }
+
+    pub fn eject(&self) -> Result<(), Refused> {
+        self.verify()?;
+        match self.hardware.device {
+            Some(device) => {
+                if device_id(device).as_deref() != Some(self.drive_id()) {
+                    return Err(replaced().into());
+                }
+                remove_device(device)
+            }
+            None => eject_medium(self),
+        }
+    }
+}
+
+/// Eject the volume currently assigned to this letter.
+pub fn eject(letter: char) -> Result<(), Refused> {
+    EjectTarget::capture(letter, None, None)?.eject()
+}
+
+fn checked_volume(letter: char, expected: Option<&str>) -> io::Result<Option<String>> {
+    let name = volume_name_for_letter(letter).ok();
+    if let Some(expected) = expected
+        && !name
+            .as_ref()
+            .is_some_and(|live| live.eq_ignore_ascii_case(expected))
+    {
+        return Err(replaced());
+    }
+    Ok(name)
+}
+
+fn replaced() -> io::Error {
+    io::Error::other("The drive letter no longer refers to the selected volume")
 }
 
 /// Let go of the USB device that [`ForeignDrive::usb`] names.
@@ -487,7 +597,14 @@ fn remove_device(device: u32) -> Result<(), Refused> {
 }
 
 /// Lock and unmount every volume on the disk, then eject it from its drive, or detach its image.
-fn eject_medium(letter: char, hardware: &Hardware) -> Result<(), Refused> {
+fn eject_medium(target: &EjectTarget) -> Result<(), Refused> {
+    let letter = target.letter;
+    let hardware = &target.hardware;
+    let selected = target
+        .name
+        .as_deref()
+        .and_then(|name| name.strip_suffix('\\'))
+        .ok_or_else(|| io::Error::other("Windows didn't return a volume device path"))?;
     let mut volumes = Vec::new();
     let letters = crate::volumes::letters();
     let others = (0..26u8)
@@ -501,8 +618,18 @@ fn eject_medium(letter: char, hardware: &Hardware) -> Result<(), Refused> {
             continue;
         }
         // A disc and a card with its lock on can't be written.
-        let volume =
-            volume(other, GENERIC_READ | GENERIC_WRITE).or_else(|_| volume(other, GENERIC_READ))?;
+        // Open the selected volume by GUID so remapping its letter cannot change the target.
+        let open = |access| {
+            if other == letter {
+                open_device(selected, access)
+            } else {
+                volume(other, access)
+            }
+        };
+        let volume = open(GENERIC_READ | GENERIC_WRITE).or_else(|_| open(GENERIC_READ))?;
+        if disk_of(&volume)? != hardware.disk {
+            return Err(replaced().into());
+        }
         match ask::<(), ()>(&volume, FSCTL_LOCK_VOLUME, None) {
             Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
                 return Err(Refused::Busy);
@@ -679,6 +806,17 @@ fn users_of(path: &Path) -> io::Result<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_volume_guid_is_rejected_before_opening_for_eject() {
+        let system = std::env::var("SystemDrive").unwrap();
+        let letter = system.chars().next().unwrap();
+        let current = volume_name_for_letter(letter).unwrap();
+        assert!(checked_volume(letter, Some(&current)).unwrap().is_some());
+        let stale = format!(r"{current}stale");
+        let error = EjectTarget::capture(letter, Some(&stale), None).unwrap_err();
+        assert_eq!(error.to_string(), replaced().to_string());
+    }
 
     #[test]
     fn foreign_layout_uses_partition_types_and_prioritizes_zfs() {

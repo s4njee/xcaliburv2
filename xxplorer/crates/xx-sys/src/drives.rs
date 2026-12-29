@@ -68,7 +68,7 @@ pub(crate) const NO_LETTER: &str = "usb:";
 mod windows {
     use super::{DriveError, Result};
     use std::time::Duration;
-    use xx_winapi::eject::{Refused, eject as let_go, eject_usb, hardware, holders};
+    use xx_winapi::eject::{EjectTarget, Refused, eject_usb, hardware, holders};
 
     fn error(message: String) -> DriveError {
         DriveError {
@@ -78,9 +78,10 @@ mod windows {
     }
 
     fn letter(block: &str) -> Result<char> {
-        (block.chars().next())
-            .filter(char::is_ascii_alphabetic)
-            .ok_or_else(|| error("It has no drive letter".into()))
+        match block.as_bytes() {
+            [letter, b':'] if letter.is_ascii_alphabetic() => Ok(char::from(*letter)),
+            _ => Err(error("It has no drive letter".into())),
+        }
     }
 
     /// Asks for the password in a window of Windows' own, so that it never comes here.
@@ -113,7 +114,7 @@ mod windows {
         Ok(())
     }
 
-    pub(super) fn eject(block: &str) -> Result<()> {
+    pub(super) fn eject(block: &str, volume: Option<&str>, drive: Option<&str>) -> Result<()> {
         if let Some(usb) = block.strip_prefix(super::NO_LETTER) {
             return eject_usb(usb).map_err(|refused| match refused {
                 Refused::Busy => error("It is in use".into()),
@@ -121,10 +122,10 @@ mod windows {
             });
         }
         let letter = letter(block)?;
-        // Asked while it is there.
-        let same = hardware(letter).map_err(|e| error(e.to_string()))?.id;
+        let target =
+            EjectTarget::capture(letter, volume, drive).map_err(|e| error(e.to_string()))?;
         for tried in 1.. {
-            match let_go(letter) {
+            match target.eject() {
                 Ok(()) => return Ok(()),
                 Err(Refused::Failed(e)) => return Err(error(e.to_string())),
                 // Often a program that only looks at each new file for a moment.
@@ -134,9 +135,10 @@ mod windows {
                 Err(Refused::Busy) => break,
             }
         }
+        target.verify().map_err(|e| error(e.to_string()))?;
         let folders: Vec<_> = (xx_winapi::volumes::drive_letters().into_iter())
             .filter(|drive| drive.volume.is_some())
-            .filter(|drive| hardware(drive.letter).is_ok_and(|found| found.id == same))
+            .filter(|drive| hardware(drive.letter).is_ok_and(|found| found.id == target.drive_id()))
             .map(|drive| format!("{}:\\", drive.letter).into())
             .collect();
         Err(DriveError {
@@ -248,7 +250,7 @@ pub fn eject(block: &str, mount: Option<&Path>) -> Result<()> {
     #[cfg(windows)]
     {
         let _ = mount;
-        windows::eject(block)
+        windows::eject(block, None, None)
     }
     #[cfg(target_os = "linux")]
     return with(mount, |udisks| udisks.eject(block));
@@ -258,6 +260,30 @@ pub fn eject(block: &str, mount: Option<&Path>) -> Result<()> {
         let drive = drive_of(&macos::disks(), block).unwrap_or_else(|| block.to_owned());
         diskutil(&["eject", &drive], None)
     }
+}
+
+/// Eject the device represented by the selected sidebar row.
+pub fn eject_volume(volume: &Volume) -> Result<()> {
+    let block = volume
+        .block
+        .as_deref()
+        .filter(|_| volume.can_eject)
+        .ok_or_else(|| DriveError {
+            message: "This drive cannot be ejected".into(),
+            busy: None,
+        })?;
+    #[cfg(windows)]
+    {
+        if !block.starts_with(NO_LETTER) && volume.uuid.is_none() && volume.drive.is_none() {
+            return Err(DriveError {
+                message: "Windows couldn't identify the selected volume".into(),
+                busy: None,
+            });
+        }
+        windows::eject(block, volume.uuid.as_deref(), volume.drive.as_deref())
+    }
+    #[cfg(unix)]
+    eject(block, volume.mount_point.as_deref())
 }
 
 /// Passwords of encrypted volumes in the login Keychain (MAC-D4), by the volume's UUID, which
