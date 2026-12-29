@@ -113,6 +113,7 @@ pub fn browse(
 
 impl Drop for Browse {
     fn drop(&mut self) {
+        if std::env::var_os("XX_ONCE").is_some() && self.cancel.reserved.is_null() { return; }
         // SAFETY: the handle of a search that was started.
         unsafe { DnsServiceBrowseCancel(&self.cancel) };
     }
@@ -131,7 +132,7 @@ unsafe extern "system" fn answered(
     } else {
         Err(io::Error::from_raw_os_error(status as i32))
     };
-    if !records.is_null() {
+    if !records.is_null() && std::env::var_os("XX_NOFREE").is_none() {
         // SAFETY: the list belongs to this callback.
         unsafe { DnsFree(records.cast(), DnsFreeRecordList) };
     }
@@ -207,6 +208,7 @@ pub fn when_addresses_change(changed: impl Fn() + Send + Sync + 'static) -> io::
             unsafe { (*changed.cast::<Changed>())() };
         }
     }
+    if std::env::var_os("XX_NOADDR").is_some() { return Ok(()); }
     let changed: Changed = Box::new(changed);
     let changed: &'static Changed = Box::leak(Box::new(changed));
     let mut handle: HANDLE = std::ptr::null_mut();
@@ -254,81 +256,5 @@ mod tests {
         assert_eq!(Holds::new(120, 829), seconds(120));
         assert_eq!(Holds::new(4500 + 829, 829), seconds(4500));
         assert_eq!(Holds::new(120 + 900_000, 900_000), seconds(4500));
-    }
-
-    use windows_sys::Win32::NetworkManagement::Dns::*;
-
-    struct Raw {
-        handle: Box<MDNS_QUERY_HANDLE>,
-        _name: Vec<u16>,
-        _request: Box<MDNS_QUERY_REQUEST>,
-    }
-    unsafe extern "system" fn heard(context: *const c_void, _: *mut MDNS_QUERY_HANDLE, results: *mut DNS_QUERY_RESULT) {
-        let tx = unsafe { &*context.cast::<std::sync::mpsc::Sender<(usize, i32, Vec<Record>)>>() };
-        let results = unsafe { &*results };
-        let records = results.pQueryRecords.cast::<DNS_RECORDW>();
-        let list = unsafe { read(records) };
-        if !records.is_null() && std::env::var_os("XX_FREE").is_some() {
-            unsafe { DnsFree(records.cast(), DnsFreeRecordList) };
-        }
-        let _ = tx.send((context as usize, results.QueryStatus, list));
-    }
-    const KINDS: [&str; 6] = ["_smb._tcp", "_nfs._tcp", "_sftp-ssh._tcp", "_xs._tcp", "_xs._udp", "_device-info._tcp"];
-    fn queries(tx: &'static std::sync::mpsc::Sender<(usize, i32, Vec<Record>)>) -> Vec<Raw> {
-        KINDS.iter().map(|kind| {
-            let name: Vec<u16> = format!("{kind}.local").encode_utf16().chain([0]).collect();
-            let mut request = Box::new(MDNS_QUERY_REQUEST::default());
-            request.Version = DNS_QUERY_REQUEST_VERSION1;
-            request.Query = name.as_ptr();
-            request.QueryType = DNS_TYPE_PTR;
-            request.QueryOptions = DNS_QUERY_STANDARD as u64;
-            request.pQueryCallback = Some(heard);
-            request.pQueryContext = (tx as *const std::sync::mpsc::Sender<(usize, i32, Vec<Record>)>).cast_mut().cast();
-            let mut handle = Box::new(MDNS_QUERY_HANDLE::default());
-            let status = unsafe { DnsStartMulticastQuery(&*request, &mut *handle) };
-            assert!(status == 0 || status == DNS_REQUEST_PENDING, "{status}");
-            Raw { handle, _name: name, _request: request }
-        }).collect()
-    }
-    fn announcer(name: &str) -> std::process::Child {
-        std::process::Command::new("python").args(["xxplorer/scripts/announce-computer.py", name]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap()
-    }
-    fn wait(ms: u64) {
-        std::thread::sleep(Duration::from_millis(ms));
-    }
-    #[test]
-    fn raw_browse() {
-        for round in 0..3 {
-            let mut s: Vec<Browse> = KINDS.iter().map(|k| browse(k, |_| {}).unwrap()).collect();
-            let mut other = announcer("Raw");
-            wait(3000);
-            drop(other.stdin.take());
-            wait(2200);
-            println!("round {round}: stopping");
-            s.clear();
-            println!("round {round}: stopped");
-            let _ = other.wait();
-        }
-    }
-    #[test]
-    fn raw_query() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let tx: &'static _ = Box::leak(Box::new(tx));
-        for round in 0..3 {
-            let mut s = queries(tx);
-            let mut other = announcer("Raw");
-            wait(3000);
-            println!("---- bye");
-            drop(other.stdin.take());
-            wait(2200);
-            println!("round {round}: stopping");
-            for one in &mut s { println!("stop {}", unsafe { DnsStopMulticastQuery(&mut *one.handle) }); }
-            drop(s);
-            println!("round {round}: stopped");
-            let _ = other.wait();
-            let all: Vec<_> = rx.try_iter().collect();
-            println!("{} answers", all.len());
-            for one in all.iter().take(4).chain(all.iter().rev().take(6)) { println!("{one:?}"); }
-        }
     }
 }

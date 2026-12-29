@@ -345,7 +345,7 @@ fn address((name, service): &Key, at: &At) -> Option<String> {
     if !super::plain_host(&at.host) {
         return None;
     }
-    let known = (at.host.as_str(), at.port)
+    let known = std::env::var_os("XX_NOLOOKUP").is_none() && (at.host.as_str(), at.port)
         .to_socket_addrs()
         .is_ok_and(|mut found| found.next().is_some());
     let host = if known { &at.host } else { ip.as_ref()? };
