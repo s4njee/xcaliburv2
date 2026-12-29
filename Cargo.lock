@@ -16840,6 +16840,7 @@ dependencies = [
  "x-term",
  "xx-core",
  "xx-du",
+ "xx-image",
  "xx-ops",
  "xx-sys",
  "xx-thumb",

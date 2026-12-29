@@ -27,7 +27,8 @@ pub(crate) struct SaveRequest {
 pub(crate) fn drive_of(block: &str) -> Result<Target, String> {
     let snapshot = xx_sys::imager::read_snapshot()?;
     let (targets, refused) = xx_sys::imager::drives_for(&snapshot, None);
-    let whole = whole_disk(&snapshot, block).ok_or("The drive is no longer there.")?;
+    let whole = whole_disk(&snapshot, &xx_sys::imager::block_name(block))
+        .ok_or("The drive is no longer there.")?;
     match targets.into_iter().find(|t| t.block.object == whole.object) {
         Some(target) => Ok(target),
         None => Err(

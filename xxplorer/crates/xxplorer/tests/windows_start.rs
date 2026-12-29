@@ -2161,6 +2161,81 @@ impl Mouse {
     }
 }
 
+/// "Flash to" on a disk image (WIN-I00). The drive is itself an image that this test makes, which
+/// needs an administrator; the app takes no other image for a drive.
+#[test]
+#[ignore = "attaches a disk image, opens windows and types"]
+fn an_image_is_written_to_a_drive_from_its_menu() {
+    fn diskpart(lines: String) {
+        let script = tempfile::Builder::new().suffix(".txt").tempfile().unwrap();
+        fs::write(script.path(), lines).unwrap();
+        let mut command = Command::new("diskpart");
+        let done = command.arg("/s").arg(script.path()).output().unwrap();
+        println!("{}", String::from_utf8_lossy(&done.stdout));
+    }
+    struct Attached(PathBuf);
+    impl Drop for Attached {
+        fn drop(&mut self) {
+            let file = self.0.display();
+            diskpart(format!("select vdisk file=\"{file}\"\ndetach vdisk\n"));
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (work, sticks) = (root.join("work"), root.join("sticks"));
+    fs::create_dir(&work).unwrap();
+    fs::create_dir(&sticks).unwrap();
+    let stick = Attached(sticks.join("stick.vhdx"));
+    let file = stick.0.display();
+    diskpart(format!(
+        "create vdisk file=\"{file}\" maximum=64\nattach vdisk\ncreate partition primary\n\
+         format fs=ntfs label=XXSTICK quick\nassign\n"
+    ));
+    let image: Vec<u8> = (0..4u32 << 20).map(|at| (at / 512 % 251) as u8).collect();
+    fs::write(work.join("tiny.img"), &image).unwrap();
+
+    let windows = Windows::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
+    command
+        .env("XXPLORER_WINDOWS_TEST_PIPE", windows.key.to_string())
+        .env("XXPLORER_IMAGER", "1")
+        .env("XXPLORER_IMAGER_ALLOW_LOOP", &sticks);
+    let mut app = with_the_keyboard_from(&mut command, &work);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &work.display().to_string(), 1);
+    mouse.menu_at(mouse.wait("tiny.img", false));
+    let at = mouse.wait("Flash to", false);
+    click(at.0, at.1);
+    picture("flash menu");
+    let drive = until("the drive in the menu", 15, || {
+        let nodes = mouse.reader.read(mouse.window);
+        let mut nodes = nodes.into_iter();
+        nodes.find(|node| node.name.starts_with("Test loop device"))
+    });
+    click(drive.at.0, drive.at.1);
+    thread::sleep(Duration::from_secs(3));
+    picture("flash question");
+    // From Cancel to the button that erases.
+    press(VK_TAB);
+    press(VK_TAB);
+    press(VK_RETURN);
+    let (_, disk) = (xx_sys::imager::read_snapshot().unwrap().blocks.into_iter())
+        .find_map(|block| {
+            let of = block.loop_file.as_ref()?;
+            (of.file_name() == stick.0.file_name()).then_some((block.number, block.device))
+        })
+        .expect("the stick");
+    until("the image on the drive", 40, || {
+        use std::io::Read;
+        let mut there = vec![0; image.len()];
+        fs::File::open(&disk).ok()?.read_exact(&mut there).ok()?;
+        (there == image).then_some(())
+    });
+    picture("flash done");
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// `settings-s1-hidden.sh` on Windows (WIN-P05): what counts as hidden, Ctrl+H for each folder,
 /// also after a restart, and the settings as they are edited by hand.
 #[test]
