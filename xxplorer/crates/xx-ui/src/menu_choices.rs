@@ -72,13 +72,13 @@ fn fixed() -> Vec<(
         (true, Items, "open-with", "Open with", &["open-with"]),
         (true, Items, "terminal", "Open Terminal Here", &["terminal"]),
         (
-            UNIX,
+            true,
             Items,
             "extract",
             "Extract",
             &["extract-here", "archive-extract"],
         ),
-        (UNIX, Items, "convert", "Convert", &["convert"]),
+        (true, Items, "convert", "Convert", &["convert"]),
         (
             LINUX,
             Items,
@@ -118,7 +118,7 @@ fn fixed() -> Vec<(
             &["make-alias"],
         ),
         (
-            UNIX,
+            true,
             Items,
             "archive-compress",
             "Compress",
@@ -187,7 +187,7 @@ fn fixed() -> Vec<(
             &["gallery-add"],
         ),
         (
-            UNIX,
+            true,
             Tools,
             "connect-sftp",
             "Connect via SFTP…",
