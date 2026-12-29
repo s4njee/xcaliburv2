@@ -774,6 +774,10 @@ pub fn current_volumes() -> Vec<Volume> {
     (drives.into_iter())
         .filter_map(|drive| {
             let network = drive.kind == DriveKind::Remote;
+            // What a program shows as a disk, as rclone does (WIN-N07).
+            let made = !network
+                && drive.volume.as_ref().is_some_and(|v| v.name.is_none())
+                && xx_winapi::volumes::is_unnamed(drive.letter as u8);
             // An empty card reader or disc drive has nothing to open.
             if !network && drive.volume.is_none() && drive.closed.is_none() {
                 return None;
@@ -795,11 +799,12 @@ pub fn current_volumes() -> Vec<Volume> {
             let is_system = system.starts_with(drive.letter);
             let kind = match drive.kind {
                 DriveKind::Remote => VolumeKind::Network,
+                _ if made => VolumeKind::Network,
                 _ if is_system => VolumeKind::Root,
                 _ => VolumeKind::Local,
             };
             // Another computer isn't asked, and the disk that Windows runs from stays.
-            let hardware = (!network && !is_system)
+            let hardware = (!network && !made && !is_system)
                 .then(|| hardware(drive.letter).ok())
                 .flatten();
             let bus = hardware.as_ref().map(|hardware| hardware.bus);

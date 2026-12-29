@@ -46,14 +46,16 @@ jobs:
         $bin = "${env:ProgramFiles(x86)}\WinFsp\bin"
         Get-ChildItem $bin | Format-Table Name, Length | Out-Host
         $memfs = "$bin\memfs-x64.exe"
-        Start-Process -NoNewWindow $memfs -ArgumentList '-i', '-F', 'FUSE-rclone', '-m', 'X:'
-        Start-Process -NoNewWindow $memfs -ArgumentList '-i', '-F', 'FUSE-rclone', '-u', '\memfs\remote', '-m', 'Y:'
+        Start-Process -NoNewWindow $memfs -ArgumentList '-i', '-F', 'MEMFS', '-m', 'X:'
+        Start-Process -NoNewWindow $memfs -ArgumentList '-i', '-F', 'MEMFS', '-u', '\memfs\remote', '-m', 'Y:'
         Start-Sleep 5
         Get-CimInstance Win32_LogicalDisk | Format-Table DeviceID, DriveType, FileSystem, VolumeName, ProviderName | Out-Host
         fsutil fsinfo volumeinfo X:
         fsutil fsinfo volumeinfo Y:
         $env:XXPLORER_TEST_DRIVES = 'X:\;Y:\'
         $failed = 0
+        cargo test --locked -p xx-winapi --lib
+        $failed += $LASTEXITCODE
         cargo test --locked -p xx-sys --test windows_other_drives -- --ignored --nocapture
         $failed += $LASTEXITCODE
         foreach ($drive in 'X:\', 'Y:\') {
