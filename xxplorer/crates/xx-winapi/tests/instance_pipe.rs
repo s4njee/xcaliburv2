@@ -2,17 +2,22 @@
 #![cfg(windows)]
 
 use std::{
-    io, thread,
+    io,
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 use xx_winapi::instance_pipe::{Endpoint, MAX_FRAME, Service};
 
+/// The tests run side by side, and Windows' clock can tell two of them the same time.
 fn key() -> u64 {
-    SystemTime::now()
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
-        .as_nanos() as u64
+        .as_nanos() as u64;
+    now / 100 * 100 + NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[test]

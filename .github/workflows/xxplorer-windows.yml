@@ -338,8 +338,8 @@ jobs:
       - name: Notices
         run: cargo test --locked -p xx-winapi --lib -- --ignored a_notice
 
-  # On a machine of its own: right after the steps above, some machines stopped answering here,
-  # and took their logs with them.
+  # On a machine of its own: after all the steps above, some machines stopped answering when Linux
+  # was to start here, and took their logs with them.
   shares:
     name: Windows shares
     runs-on: windows-2025
