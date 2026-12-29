@@ -1110,9 +1110,9 @@ fn row(
     let value: SharedString = value.into();
     div()
         .id(label)
-        // For screen readers, which are told of nothing without a role.
+        // For screen readers. The text of a label is its value.
         .role(Role::Label)
-        .aria_label(format!("{label}: {value}"))
+        .aria_value(format!("{label}: {value}"))
         .flex()
         .gap(px(12.))
         .text_size(px(13.))
@@ -1888,7 +1888,7 @@ impl PropertiesView {
                 div()
                     .id(("drive-health", i))
                     .role(Role::Label)
-                    .aria_label(said)
+                    .aria_value(said)
                     .flex()
                     .flex_col()
                     .gap(px(2.))
