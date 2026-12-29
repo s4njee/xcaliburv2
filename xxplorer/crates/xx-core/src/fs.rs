@@ -181,6 +181,7 @@ fn entry_of(path: PathBuf, meta: &std::fs::Metadata) -> Entry {
     if !e.is_symlink {
         e.attributes &= !REPARSE;
     }
+    e.is_alias = crate::alias::is_alias(&e.path, meta);
     // Only what kind of item it is: Windows has no permission bits.
     e.mode = if is_dir { 0o040_000 } else { 0o100_000 };
     e.created = meta.created().ok();

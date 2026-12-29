@@ -494,7 +494,8 @@ impl MimeDb {
 
     /// Fill `mime`, `type_name` and a better `kind` for an entry (lister and watcher threads).
     pub fn annotate(&self, e: &mut Entry) {
-        if e.is_alias {
+        // Windows says itself that a file is a shortcut.
+        if e.is_alias && cfg!(not(windows)) {
             // Neither its name nor its contents say what it is, only its original does.
             e.type_name = Some(self.intern("Alias"));
             e.mime = Some(self.intern(OCTET_STREAM));

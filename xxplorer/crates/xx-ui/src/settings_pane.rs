@@ -4674,6 +4674,12 @@ impl SettingsPane {
                     .description("System mounts: /boot, /home and so on. Empty drives: no card or disc in."),
                 )
             })
+            .when(cfg!(windows), |form| {
+                form.row(
+                    Row::new("Sidebar", div().child(self.general.cloud_section.clone()))
+                        .description("The folders of OneDrive and other providers."),
+                )
+            })
             .when(cfg!(target_os = "macos"), |form| {
                 form.row(
                     Row::new(

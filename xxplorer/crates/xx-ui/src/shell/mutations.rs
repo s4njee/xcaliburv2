@@ -1013,17 +1013,27 @@ impl Shell {
                 vec![("Name", String::new()), ("Address", "https://".into())],
             ),
             Intent::Repoint(link) => {
-                let now = std::fs::read_link(link).unwrap_or_default();
-                let gone = std::fs::metadata(link).is_err();
+                let now = leads_to(link).unwrap_or_default();
+                let gone = link
+                    .parent()
+                    .is_none_or(|folder| std::fs::metadata(folder.join(&now)).is_err());
                 (
-                    "Repoint link",
+                    if is_shortcut(link) {
+                        "Change the shortcut's target"
+                    } else {
+                        "Repoint link"
+                    },
                     Some(format!(
                         "“{}” points to {}{}. Undo puts the link back as it was.",
                         link.file_name().unwrap_or_default().to_string_lossy(),
                         now.display(),
                         if gone { ", which is gone" } else { "" },
                     )),
-                    "Repoint",
+                    if is_shortcut(link) {
+                        "Change"
+                    } else {
+                        "Repoint"
+                    },
                     vec![("Points to", editable_name(now.as_os_str()))],
                 )
             }
@@ -2059,14 +2069,12 @@ impl Shell {
             }
             Intent::Repoint(link) => {
                 let text = first.trim();
-                let target = if text.starts_with('~') {
+                let target = if text.starts_with('~') || is_shortcut(link) {
                     super::expand_user_path(text, &self.location).into_os_string()
                 } else {
                     parse_name(text)
                 };
-                if !target.is_empty()
-                    && std::fs::read_link(link).ok().as_deref() != Some(Path::new(&target))
-                {
+                if !target.is_empty() && leads_to(link).as_deref() != Some(Path::new(&target)) {
                     self.repoint(link.clone(), PathBuf::from(target), cx);
                 }
             }
@@ -2608,6 +2616,28 @@ pub(crate) fn cloud_note(provider: Option<&str>, count: usize) -> String {
         let them = if count == 1 { "it" } else { "them" };
         format!(" This also removes {them} from {provider} on your other devices.")
     })
+}
+
+/// Whether `link` is one of Windows' shortcuts, not a link of the file system.
+fn is_shortcut(link: &Path) -> bool {
+    #[cfg(windows)]
+    let shortcut = xx_core::alias::is_shortcut(link)
+        && std::fs::symlink_metadata(link).is_ok_and(|meta| meta.is_file());
+    #[cfg(not(windows))]
+    let shortcut = {
+        let _ = link;
+        false
+    };
+    shortcut
+}
+
+/// Where a link says it leads.
+fn leads_to(link: &Path) -> Option<PathBuf> {
+    if is_shortcut(link) {
+        xx_core::alias::resolve(link, false).ok()
+    } else {
+        std::fs::read_link(link).ok()
+    }
 }
 
 #[cfg(test)]

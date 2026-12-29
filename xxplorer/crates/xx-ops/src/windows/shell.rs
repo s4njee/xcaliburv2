@@ -3,12 +3,12 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, bail};
 use xx_winapi::directory::delete::HeldRemoteDelete;
 use xx_winapi::directory::trash::RecycleRefused;
 
@@ -17,7 +17,6 @@ use super::blame::Blame;
 use super::delete::{PreparedDelete, ReadOnlyPolicy};
 use super::trash::bin::{BinItem, EmptyPlan};
 use super::trash::{Trash, TrashFailure};
-use super::undo::{ConversionUndo, UndoHistory};
 use crate::report::NoTrash;
 use crate::{Job, JobControl, JobProgress, Transfer};
 
@@ -330,53 +329,5 @@ impl Job {
             .map(|(path, name)| (path.clone(), Some(name.clone())))
             .collect();
         Self::create_named(job_dir, items, parent, Transfer::Move, false, report)
-    }
-}
-
-/// Editing pictures in place isn't available on Windows yet, so there is none of these.
-pub enum EditBatch {}
-
-impl EditBatch {
-    pub fn journal(&self) -> Option<&Path> {
-        match *self {}
-    }
-
-    pub fn edit(
-        &mut self,
-        _path: &Path,
-        _keep_date: bool,
-        _change: impl FnOnce(&mut File) -> anyhow::Result<()>,
-    ) -> anyhow::Result<bool> {
-        match *self {}
-    }
-}
-
-/// A file as it was before a conversion.
-pub struct TrashSnapshot(());
-
-impl TrashSnapshot {
-    pub fn file(_path: &Path) -> anyhow::Result<Self> {
-        bail!("Converting isn't available on Windows yet")
-    }
-}
-
-impl ConversionUndo {
-    pub fn journal(&self) -> Option<&Path> {
-        match *self {}
-    }
-
-    pub fn trash_originals(&mut self, _snapshots: &[TrashSnapshot]) -> anyhow::Result<()> {
-        match *self {}
-    }
-}
-
-impl UndoHistory {
-    pub fn begin_edit(&self) -> anyhow::Result<EditBatch> {
-        bail!("Changing files in place isn't available on Windows yet")
-    }
-
-    pub fn repoint_link(&self, _trash: &Trash, _link: &Path, target: &Path) -> anyhow::Result<()> {
-        ensure!(!target.as_os_str().is_empty(), "The link needs a target");
-        bail!("Changing where a link leads isn't available on Windows yet")
     }
 }

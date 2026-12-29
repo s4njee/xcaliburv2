@@ -24,10 +24,6 @@ impl Default for MenuShortcut {
 }
 
 impl MenuShortcut {
-    pub(crate) fn chord(self) -> (u32, u32, Duration) {
-        (self.modifier, self.button, self.hold)
-    }
-
     pub fn new(buttons: Option<&[String; 2]>, hold_ms: Option<u16>) -> Result<Self> {
         let mut shortcut = Self::default();
         if let Some([modifier, trigger]) = buttons {
@@ -101,10 +97,6 @@ pub(crate) enum Action {
     Fullscreen,
     Connection,
     TypeClipboard,
-    Clipboard,
-    CaptureKeys,
-    CapturePointer,
-    SendFiles,
     SaveReplay,
     Quit,
 }
@@ -115,38 +107,26 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            Mode | Display | Scaling | AudioDevice | Mute | Microphone | ViewOnly | Clipboard
+            Mode | Display | Scaling | AudioDevice | Mute | Microphone | ViewOnly
         )
     }
 
-    pub fn shortcut(self) -> Option<xv_ctl::shortcuts::Shortcut> {
-        use xv_ctl::shortcuts::Shortcut;
-        Some(match self {
-            Self::Resume | Self::Display => return None,
-            Self::Mode => Shortcut::Mode,
-            Self::Scaling => Shortcut::Scaling,
-            Self::AudioDevice => Shortcut::AudioDevice,
-            Self::Mute => Shortcut::Mute,
-            Self::Microphone => Shortcut::Microphone,
-            Self::ViewOnly => Shortcut::ViewOnly,
-            Self::Fullscreen => Shortcut::Fullscreen,
-            Self::Connection => Shortcut::Connection,
-            Self::TypeClipboard => Shortcut::TypeClipboard,
-            Self::Clipboard => Shortcut::Clipboard,
-            Self::CaptureKeys => Shortcut::CaptureKeys,
-            Self::CapturePointer => Shortcut::CapturePointer,
-            Self::SendFiles => Shortcut::SendFiles,
-            Self::SaveReplay => Shortcut::SaveReplay,
-            Self::Quit => Shortcut::Quit,
-        })
-    }
-
-    /// The key to press with Ctrl, Alt and Shift, except for Escape.
-    pub fn key(self, shortcuts: &xv_ctl::shortcuts::Shortcuts) -> &'static str {
+    /// The key to press with Ctrl, Alt and Shift.
+    pub fn key(self) -> &'static str {
         match self {
             Self::Resume => "ESC",
+            Self::Mode => "P",
             Self::Display => "1-9",
-            action => shortcuts.key(action.shortcut().expect("configurable action")),
+            Self::Scaling => "Z",
+            Self::AudioDevice => "U",
+            Self::Mute => "M",
+            Self::Microphone => "K",
+            Self::ViewOnly => "V",
+            Self::Fullscreen => "F",
+            Self::Connection => "S",
+            Self::TypeClipboard => "T",
+            Self::SaveReplay => "I",
+            Self::Quit => "Q",
         }
     }
 }
@@ -229,7 +209,6 @@ impl SessionMenu {
             MenuPress::Back => self.toggle(),
             MenuPress::Up => self.selected = (self.selected + count - 1) % count,
             MenuPress::Down => self.selected = (self.selected + 1) % count,
-            MenuPress::Left | MenuPress::Right | MenuPress::Menu => return Change::None,
         }
         Change::Redraw
     }
@@ -347,11 +326,7 @@ pub(crate) fn image(quit_selected: bool, rate_prompt: bool) -> Vec<u8> {
 const PANEL: (u32, u32) = (480, 360);
 
 /// The window's menu: a line for each action, with its shortcut on the right.
-pub(crate) fn panel(
-    rows: &[(Action, String)],
-    selected: usize,
-    shortcuts: &xv_ctl::shortcuts::Shortcuts,
-) -> ((u32, u32), Vec<u8>) {
+pub(crate) fn panel(rows: &[(Action, String)], selected: usize) -> ((u32, u32), Vec<u8>) {
     let width = PANEL.0 as usize;
     let mut canvas = vec![16; width * PANEL.1 as usize];
     let mut fill = |at, shade| fill_in(&mut canvas, width, at, shade);
@@ -369,7 +344,7 @@ pub(crate) fn panel(
         let (y, shade) = (40 + index * 24, if index == selected { 20 } else { 238 });
         let text: String = text.chars().take(31).collect();
         write(26, y, 2, shade, &text);
-        let key = action.key(shortcuts);
+        let key = action.key();
         write(454 - key.len() * 12, y, 2, shade, key);
     }
     write(
@@ -647,9 +622,9 @@ mod tests {
         ]
         .map(|action| (action, "a very long name with an é in it, too long".into()))
         .into();
-        let ((width, height), image) = panel(&rows, 11, &Default::default());
+        let ((width, height), image) = panel(&rows, 11);
         assert_eq!(image.len(), (width * height) as usize);
-        assert_ne!(image, panel(&rows, 0, &Default::default()).1);
+        assert_ne!(image, panel(&rows, 0).1);
     }
 
     #[test]

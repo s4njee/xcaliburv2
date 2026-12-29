@@ -31,16 +31,13 @@ mod pointer;
 pub mod render;
 pub mod requests;
 mod session;
-mod session_theme;
 mod typing;
 pub use session::{LinkUse, Percentiles, Stall, Window};
 mod timing;
-mod transfer;
 mod window;
-pub use window::SessionControl;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -86,7 +83,6 @@ pub struct Options {
     /// Play on the output device whose name contains this, instead of the default.
     pub audio_device: Option<String>,
     pub presentation: PresentationProfile,
-    pub shortcuts: xv_ctl::shortcuts::Shortcuts,
     pub menu_shortcut: MenuShortcut,
     pub other_presentation: Option<PresentationProfile>,
     pub vsync: Option<render::Vsync>,
@@ -107,8 +103,6 @@ pub struct Options {
     /// While set, input is held back: this machine is being controlled from elsewhere, and
     /// sending would loop (BL-108).
     pub input_hold: Arc<AtomicBool>,
-    pub session_process: bool,
-    pub connect_started: Option<Instant>,
 }
 
 /// Why the window closed.
@@ -158,15 +152,6 @@ pub enum DisplayChoice {
 struct DisplaySwitch {
     wanted: Option<DisplayChoice>,
     showing: String,
-    available: DisplayButtons,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct DisplayButtons {
-    pub count: usize,
-    pub all: bool,
-    /// Zero represents the selection "all".
-    pub selected: Option<usize>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -221,28 +206,8 @@ impl Link {
     }
     /// The display being shown, in words, for the menu.
     pub fn set_display(&self, name: String) {
-        let mut display = self.display.lock().unwrap();
-        display.available.selected = if name == "all" {
-            Some(0)
-        } else {
-            name.split_whitespace()
-                .next()
-                .and_then(|number| number.parse().ok())
-        };
-        display.showing = name;
+        self.display.lock().unwrap().showing = name;
     }
-    pub fn set_display_buttons(&self, count: usize, all: bool, selected: Option<usize>) {
-        self.display.lock().unwrap().available = DisplayButtons {
-            count,
-            all,
-            selected,
-        };
-    }
-
-    pub(crate) fn display_buttons(&self) -> DisplayButtons {
-        self.display.lock().unwrap().available
-    }
-
     pub(crate) fn display(&self) -> String {
         self.display.lock().unwrap().showing.clone()
     }
@@ -376,7 +341,6 @@ impl SinkMaker {
     pub fn make(&self, keyframes: KeyframeRequester) -> Sink {
         Sink {
             decoder: None,
-            stream_token: [0; 16],
             ten_bit: false,
             hardware: self.hardware,
             require_hardware: self.require_hardware,
@@ -401,15 +365,12 @@ pub(crate) struct Wake;
 /// The newest decoded picture, waiting for the window.
 pub(crate) struct Mailbox {
     picture: Mutex<Option<DecodedFrame>>,
-    pub(crate) overwritten: AtomicU64,
     proxy: EventLoopProxy<Wake>,
 }
 
 impl Mailbox {
     fn put(&self, picture: DecodedFrame) {
-        if self.picture.lock().unwrap().replace(picture).is_some() {
-            self.overwritten.fetch_add(1, Ordering::Relaxed);
-        }
+        *self.picture.lock().unwrap() = Some(picture);
         let _ = self.proxy.send_event(Wake);
     }
 
@@ -419,7 +380,6 @@ impl Mailbox {
 }
 
 pub(crate) struct DecodedFrame {
-    pub stream_token: [u8; 16],
     pub picture: Picture,
     pub received_us: u64,
     pub decode_started_us: u64,
@@ -449,8 +409,6 @@ pub struct Viewer {
     audio_buffer_ms: Arc<AtomicU16>,
     audio_device: Arc<Mutex<Option<String>>>,
     opts: Options,
-    control: Option<SessionControl>,
-    view_only_locked: bool,
     tape: Option<Arc<capture::Tape>>,
     monitors: Vec<displays::MonitorTile>,
 }
@@ -464,18 +422,11 @@ pub struct DisplayMetrics {
 
 impl Viewer {
     pub fn new(opts: Options) -> Result<Self> {
-        let mut builder = EventLoop::<Wake>::with_user_event();
-        #[cfg(target_os = "macos")]
-        if opts.session_process {
-            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-            builder.with_activation_policy(ActivationPolicy::Accessory);
-        }
-        let event_loop = builder.build().context(
+        let event_loop = EventLoop::<Wake>::with_user_event().build().context(
             "cannot open a window here (no graphical session: is WAYLAND_DISPLAY or DISPLAY set?)",
         )?;
         let mailbox = Arc::new(Mailbox {
             picture: Mutex::new(None),
-            overwritten: AtomicU64::new(0),
             proxy: event_loop.create_proxy(),
         });
         Ok(Self {
@@ -487,8 +438,6 @@ impl Viewer {
             audio_device: Arc::new(Mutex::new(opts.audio_device.clone())),
             tape: opts.replay_folder.is_some().then(Arc::default),
             opts,
-            control: None,
-            view_only_locked: false,
             monitors: Vec::new(),
         })
     }
@@ -548,11 +497,6 @@ impl Viewer {
     /// Sends no input, whatever the options said.
     pub fn force_view_only(&mut self) {
         self.opts.view_only = true;
-        self.view_only_locked = true;
-    }
-
-    pub fn control(&mut self, control: SessionControl) {
-        self.control = Some(control);
     }
 
     /// Makes the media sinks for this window's connections.
@@ -576,17 +520,7 @@ impl Viewer {
     }
 
     /// Shows the stream until the window closes, the link goes down or `stop` says so.
-    pub fn run(self, link: Arc<Link>, stop: &dyn Fn() -> bool) -> Result<Ended> {
-        self.run_with_picture(link, stop, None)
-    }
-
-    /// Retains the last presented picture for callers that explicitly requested it.
-    pub fn run_with_picture(
-        mut self,
-        link: Arc<Link>,
-        stop: &dyn Fn() -> bool,
-        last: Option<&mut Option<decode::Picture>>,
-    ) -> Result<Ended> {
+    pub fn run(mut self, link: Arc<Link>, stop: &dyn Fn() -> bool) -> Result<Ended> {
         let mut app = window::App::new(
             link,
             self.opts,
@@ -597,26 +531,18 @@ impl Viewer {
             stop,
         );
         app.monitors = self.monitors;
-        app.control = self.control;
-        app.view_only_locked = self.view_only_locked;
         app.replay = self.tape;
         app.later = Some(self.reports.0);
         app.audio_device = self.audio_device;
-        app.keep_picture = last.is_some();
-        app.init_gamepads();
         self.event_loop
             .run_app_on_demand(&mut app)
             .context("window event loop")?;
-        if let Some(last) = last {
-            *last = app.last_picture.take();
-        }
         app.finish()
     }
 }
 
 /// Decodes video and plays audio on client-core's media thread.
 pub struct Sink {
-    stream_token: [u8; 16],
     decoder: Option<Decoder>,
     ten_bit: bool,
     hardware: bool,
@@ -635,7 +561,6 @@ pub struct Sink {
 
 impl MediaSink for Sink {
     fn configure(&mut self, info: &StreamInfo) -> Result<()> {
-        self.stream_token = info.token;
         let bit_depth = info.color.bit_depth();
         let decoder = if self.require_hardware {
             Decoder::hardware_only(info.codec, bit_depth)?
@@ -691,7 +616,6 @@ impl MediaSink for Sink {
                     picture.decoded_us.saturating_sub(decode_started_us) as u32,
                 ));
                 self.mailbox.put(DecodedFrame {
-                    stream_token: self.stream_token,
                     picture,
                     received_us: frame.received_us,
                     decode_started_us,

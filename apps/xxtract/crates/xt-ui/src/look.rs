@@ -6,7 +6,7 @@
 
 use blackbird::{
     Accent, Choice, Palette, scale,
-    theme::{self, BackgroundTint, Scheme},
+    theme::{self, Scheme},
 };
 use gpui::{App, AppContext, FontWeight, Global, Window, WindowAppearance};
 
@@ -18,8 +18,8 @@ impl Global for Look {}
 
 /// The red accent of the themes that are not Blackbird, whose own red is [`Accent::Red`].
 const ACCENT: [u8; 3] = [0xe5, 0x48, 0x4d];
-/// What the dark backgrounds lean toward, as xxplorer's Red background.
-const TINT: BackgroundTint = BackgroundTint::Red;
+/// The hue the dark backgrounds lean toward: red, as xxplorer's Red background.
+const TINT: f32 = 0.;
 /// The scale xxplorer ships at. Tests lay out at 100 %.
 const SCALE: f32 = if cfg!(test) { 1. } else { 0.85 };
 
@@ -75,18 +75,16 @@ pub fn init(cx: &mut App) {
 
 fn apply(cx: &mut App) {
     let look = cx.global::<Look>();
-    theme::apply(
-        palette(look.choice.scheme(theme::is_dark(look.appearance))),
-        cx,
-    );
+    theme::apply(palette(look.choice.scheme(look.appearance)), cx);
 }
 
 /// `scheme` as xxtract paints it.
 fn palette(scheme: Scheme) -> Palette {
+    let p = Palette::new(scheme, Accent::Red);
     if scheme.is_blackbird() {
-        Palette::new(scheme, Accent::Red)
+        p
     } else {
-        Palette::new_tinted(scheme, Accent::Red, TINT).with_accent(ACCENT)
+        p.with_tint(Some(TINT)).with_accent(ACCENT)
     }
 }
 

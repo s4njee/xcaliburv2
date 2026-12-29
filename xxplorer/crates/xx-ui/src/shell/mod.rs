@@ -3206,9 +3206,18 @@ impl Shell {
                         .shortcut(pick("Ctrl+Alt+R", "")),
                     );
                 }
-                if entry.is_symlink && !self.is_trash() {
+                let shortcut = cfg!(windows) && entry.is_alias;
+                if (entry.is_symlink || shortcut) && !self.is_trash() {
                     items.push(
-                        MenuItem::new("repoint-link", "Repoint link…").icon("icons/link.svg"),
+                        MenuItem::new(
+                            "repoint-link",
+                            if shortcut {
+                                "Change target…"
+                            } else {
+                                "Repoint link…"
+                            },
+                        )
+                        .icon("icons/link.svg"),
                     );
                 }
             }
@@ -3280,7 +3289,7 @@ impl Shell {
             items.extend(archives::extract_menu(&self.listing.selected_entries()));
             items.extend(conversion::menu(&self.listing.selected_entries(), cx));
             // A Mac has it in Quick Actions.
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             if !self.is_trash()
                 && self
                     .listing

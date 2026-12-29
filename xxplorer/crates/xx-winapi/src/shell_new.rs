@@ -256,10 +256,10 @@ fn valid_key_name(name: &OsStr) -> bool {
     crate::file_identity::valid_component(name) && name.encode_wide().take(256).count() < 256
 }
 
-struct Key(HKEY, bool);
+pub(crate) struct Key(HKEY, bool);
 
 impl Key {
-    fn open(parent: HKEY, name: &OsStr) -> io::Result<Option<Self>> {
+    pub(crate) fn open(parent: HKEY, name: &OsStr) -> io::Result<Option<Self>> {
         let name = wide(name);
         let mut key = ptr::null_mut();
         // SAFETY: key is a live out-pointer and the path is NUL-terminated. Open read-only.
@@ -279,7 +279,11 @@ impl Key {
         }
     }
 
-    fn child_name(&self, index: u32) -> io::Result<Option<OsString>> {
+    pub(crate) fn inside(&self, name: &OsStr) -> io::Result<Option<Self>> {
+        Self::open(self.0, name)
+    }
+
+    pub(crate) fn child_name(&self, index: u32) -> io::Result<Option<OsString>> {
         let mut buf = [0u16; 256];
         let mut count = buf.len() as u32;
         // SAFETY: count is in UTF-16 code units, and all unused optional outputs are null.
@@ -356,7 +360,7 @@ impl Key {
         }
     }
 
-    fn string(&self, name: Option<&str>) -> io::Result<Option<OsString>> {
+    pub(crate) fn string(&self, name: Option<&str>) -> io::Result<Option<OsString>> {
         let Some((kind, bytes)) = self.value(name, MAX_PATH_UNITS * 2)? else {
             return Ok(None);
         };

@@ -111,20 +111,18 @@ impl Hosts {
         }
     }
 
-    /// The saved host last reached at this address and port, if any.
+    /// The saved host last reached at the same IP as `addr`, if any.
     pub fn at_address(&self, addr: &str) -> Option<Saved> {
-        let normalize = |address: &str| {
-            let address = crate::addr::with_port(address, crate::cli::CONTROL_PORT);
-            address
-                .parse::<std::net::SocketAddr>()
-                .map_or(address, |socket| socket.to_string())
-        };
-        let addr = normalize(addr);
-        let matches = |address: &str| normalize(address).eq_ignore_ascii_case(&addr);
+        let ip = crate::addr::host_part(addr);
         self.known
             .hosts
             .iter()
-            .find(|h| matches(&h.last_addr) || h.preferred_addr.as_deref().is_some_and(matches))
+            .find(|h| {
+                crate::addr::host_part(&h.last_addr) == ip
+                    || h.preferred_addr
+                        .as_deref()
+                        .is_some_and(|p| crate::addr::host_part(p) == ip)
+            })
             .map(Saved::from)
     }
 
@@ -320,19 +318,6 @@ mod tests {
             hosts.at_address("192.168.1.20:47810").unwrap().name,
             "studio"
         );
-    }
-
-    #[test]
-    fn an_address_matches_only_the_saved_port() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut hosts = saved(dir.path());
-        hosts.set_address("laptop", "192.168.1.20:49110").unwrap();
-        assert_eq!(hosts.at_address("192.168.1.20:47810").unwrap().name, "desk");
-        assert_eq!(
-            hosts.at_address("192.168.1.20:49110").unwrap().name,
-            "laptop"
-        );
-        assert!(hosts.at_address("192.168.1.20:49888").is_none());
     }
 
     #[test]

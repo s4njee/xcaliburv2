@@ -1,5 +1,5 @@
 //! Finder aliases (MAC-F10): small files that find their original by its identity, so they still
-//! work after it is moved or renamed. Linux has none.
+//! work after it is moved or renamed. Windows' shortcuts take their place there. Linux has none.
 
 use std::fs::Metadata;
 use std::io;
@@ -45,9 +45,22 @@ pub fn finder_info(path: &Path) -> Option<[u8; 32]> {
     (read == info.len() as isize).then_some(info)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn is_alias(_: &Path, _: &Metadata) -> bool {
     false
+}
+
+/// Only its name says so. Looking into every shortcut of a folder would take too long.
+#[cfg(windows)]
+pub fn is_alias(path: &Path, meta: &Metadata) -> bool {
+    meta.is_file() && is_shortcut(path)
+}
+
+/// Whether `path` is called as a shortcut is.
+#[cfg(windows)]
+pub fn is_shortcut(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
 }
 
 /// Where the original is now. `mount` may connect to the disk or server it is on; nothing asks
@@ -74,9 +87,23 @@ pub fn resolve(alias: &Path, mount: bool) -> io::Result<PathBuf> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn resolve(_: &Path, _: bool) -> io::Result<PathBuf> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Where a shortcut says it leads. Only with `mount` is that looked at: it may be on a server.
+/// Shortcuts to things without a path, such as an app from the Store, lead nowhere here.
+#[cfg(windows)]
+pub fn resolve(alias: &Path, mount: bool) -> io::Result<PathBuf> {
+    let target = xx_winapi::shortcut::targets(&[alias.to_owned()])?
+        .pop()
+        .flatten()
+        .ok_or(io::ErrorKind::NotFound)?;
+    if mount {
+        std::fs::symlink_metadata(&target.path)?;
+    }
+    Ok(target.path)
 }
 
 /// What an alias to `original` contains, and its Finder information. The system writes one to
@@ -105,6 +132,32 @@ pub fn contents(original: &Path, scratch: &Path) -> io::Result<(Vec<u8>, [u8; 32
     info[..8].copy_from_slice(if folder { b"fdrpMACS" } else { b"alisMACS" });
     info[8] = IS_ALIAS;
     Ok((std::fs::read(scratch)?, info))
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_shortcut_says_where_it_leads() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(dir.path()).unwrap();
+        let (file, link) = (root.join("file.txt"), root.join("file.LNK"));
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::write(&link, xx_winapi::shortcut::encode(&file).unwrap()).unwrap();
+        assert!(crate::fs::stat_entry(&link).unwrap().is_alias);
+        assert!(!crate::fs::stat_entry(&file).unwrap().is_alias);
+        assert_eq!(resolve(&link, true).unwrap(), file);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(resolve(&link, false).unwrap(), file);
+        assert!(resolve(&link, true).is_err());
+        std::fs::create_dir(root.join("folder.lnk")).unwrap();
+        assert!(
+            !crate::fs::stat_entry(&root.join("folder.lnk"))
+                .unwrap()
+                .is_alias
+        );
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

@@ -97,7 +97,80 @@ pub(super) fn volume_of(link: &MetadataHandle) -> io::Result<Option<PathBuf>> {
     Ok(crate::file_identity::guid_from_path(&root).map(|_| root))
 }
 
+/// The bytes of a link as the file system keeps them.
+fn raw(tag: u32, target: &[u16], shown: &[u16], flags: Option<u32>) -> Option<Vec<u8>> {
+    let units = |text: &[u16]| -> Vec<u8> { text.iter().flat_map(|u| u.to_le_bytes()).collect() };
+    let (target, shown) = (units(target), units(shown));
+    // A junction's names each have a zero after them.
+    let end = if tag == IO_REPARSE_TAG_MOUNT_POINT {
+        2
+    } else {
+        0
+    };
+    let mut body = Vec::new();
+    for short in [0, target.len(), target.len() + end, shown.len()] {
+        body.extend(u16::try_from(short).ok()?.to_le_bytes());
+    }
+    body.extend(flags.into_iter().flat_map(u32::to_le_bytes));
+    body.extend(&target);
+    body.resize(body.len() + end, 0);
+    body.extend(&shown);
+    body.resize(body.len() + end, 0);
+    let mut raw = tag.to_le_bytes().to_vec();
+    raw.extend(u16::try_from(body.len()).ok()?.to_le_bytes());
+    raw.extend([0, 0]);
+    raw.extend(body);
+    (raw.len() <= MAX_DATA).then_some(raw)
+}
+
 impl LinkData {
+    /// A junction to the folder `to`, which has to be a whole path on a drive.
+    pub fn junction(to: &Path) -> io::Result<Self> {
+        use std::path::{Component, Prefix};
+        let on_a_drive = to.is_absolute()
+            && matches!(to.components().next(), Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_)));
+        let shown: Vec<u16> = to.as_os_str().encode_wide().collect();
+        let target: Vec<u16> = r"\??\"
+            .encode_utf16()
+            .chain(shown.iter().copied())
+            .collect();
+        (on_a_drive && !shown.contains(&0))
+            .then(|| raw(IO_REPARSE_TAG_MOUNT_POINT, &target, &shown, None))
+            .flatten()
+            .and_then(|raw| Self::from_bytes(raw, true))
+            .ok_or_else(|| unsupported("This link can only lead to a folder on a drive"))
+    }
+
+    /// What [`bytes`](Self::bytes) gave, for a link to a folder or to a file.
+    pub fn from_bytes(raw: Vec<u8>, directory: bool) -> Option<Self> {
+        let text = Text::parse(&raw)?;
+        (!text.is_volume()).then_some(Self {
+            raw,
+            directory,
+            text,
+        })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.raw
+    }
+
+    pub fn is_directory(&self) -> bool {
+        self.directory
+    }
+
+    pub fn is_junction(&self) -> bool {
+        self.text.tag == IO_REPARSE_TAG_MOUNT_POINT
+    }
+
+    /// Both lead to the same place in the same way.
+    pub fn leads_as(&self, other: &Self) -> bool {
+        (self.text.tag, self.directory, self.text.relative)
+            == (other.text.tag, other.directory, other.text.relative)
+            && self.text.target == other.text.target
+    }
+
     fn read(link: &MetadataHandle, directory: bool) -> io::Result<Self> {
         let mut raw = vec![0u8; MAX_DATA];
         let mut written = 0;
@@ -185,25 +258,33 @@ impl Directory {
         self.publication_volume()?;
         let data = from.link_data(name, expected)?;
         let basic = from.open_rename(name, 0, None)?.basic_info()?;
-        match self.write_link(new, &data) {
+        self.make_link(new, &data)?;
+        copy::put_basic(&self.open_rename(new, FILE_WRITE_ATTRIBUTES, None)?, basic)
+    }
+
+    /// Make the link `new` here, in a folder of our own.
+    pub fn make_link(&self, new: &OsStr, data: &LinkData) -> io::Result<()> {
+        match self.write_link(new, data) {
             // Only an administrator may write one this way. In Developer Mode Windows makes one
             // for everybody, if it is asked by path.
             Err(error)
                 if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD as i32)
                     && data.text.tag == IO_REPARSE_TAG_SYMLINK =>
             {
-                self.make_symbolic(new, &data)?;
+                let text = if data.text.relative || data.text.shown.is_empty() {
+                    &data.text.target
+                } else {
+                    &data.text.shown
+                };
+                let to = PathBuf::from(OsString::from_wide(text));
+                self.make_symbolic(new, &to, data.directory)?;
             }
             result => result?,
         }
-        let made = self.open_rename(new, FILE_WRITE_ATTRIBUTES, None)?;
-        copy::put_basic(&made, basic)?;
-        let stamp = made.stamp()?;
-        let same = LinkData::read(&made, stamp.directory)?;
-        if (same.directory, &same.text.target, same.text.relative)
-            != (data.directory, &data.text.target, data.text.relative)
-        {
-            return Err(io::Error::other("The copied link leads somewhere else"));
+        let made = self.open_rename(new, 0, None)?;
+        let same = LinkData::read(&made, made.stamp()?.directory)?;
+        if !same.leads_as(data) {
+            return Err(io::Error::other("The new link leads somewhere else"));
         }
         Ok(())
     }
@@ -227,19 +308,16 @@ impl Directory {
         })
     }
 
-    fn make_symbolic(&self, new: &OsStr, data: &LinkData) -> io::Result<()> {
+    /// Make the symbolic link `new` here, in a folder of our own. It holds `to` as it is written,
+    /// and nothing looks whether that is there.
+    pub fn make_symbolic(&self, new: &OsStr, to: &Path, directory: bool) -> io::Result<()> {
         // A child that can't be removed, so that no folder on the way can become a link itself.
         let _marker = Marker::new(self, OsStr::new(".xxpart-path-guard"))?;
         let folder = StableStagePath::open(self)?;
         let link = wide_path(&folder.path.join(new))?;
-        let text = if data.text.relative || data.text.shown.is_empty() {
-            &data.text.target
-        } else {
-            &data.text.shown
-        };
-        let target = wide_path(Path::new(&OsString::from_wide(text)))?;
+        let target = wide_path(to)?;
         let flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
-            | if data.directory {
+            | if directory {
                 SYMBOLIC_LINK_FLAG_DIRECTORY
             } else {
                 0
@@ -265,20 +343,8 @@ mod tests {
     use std::fs;
 
     fn raw(tag: u32, target: &str, shown: &str, flags: Option<u32>) -> Vec<u8> {
-        let units =
-            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
-        let (target, shown) = (units(target), units(shown));
-        let mut body = Vec::new();
-        for short in [0, target.len(), target.len(), shown.len()] {
-            body.extend((short as u16).to_le_bytes());
-        }
-        body.extend(flags.into_iter().flat_map(u32::to_le_bytes));
-        body.extend(target);
-        body.extend(shown);
-        let mut raw = tag.to_le_bytes().to_vec();
-        raw.extend((body.len() as u32).to_le_bytes());
-        raw.extend(body);
-        raw
+        let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+        super::raw(tag, &units(target), &units(shown), flags).unwrap()
     }
 
     #[test]
@@ -334,7 +400,7 @@ mod tests {
             }
             let name = OsStr::new(&name);
             let data = from.link_data(name, from.inspect_rename(name)?)?;
-            to.make_symbolic(name, &data)?;
+            to.make_symbolic(name, target, false)?;
             let made = to.link_data(name, to.inspect_rename(name)?)?;
             assert_eq!(made.text.target, data.text.target);
             assert_eq!(fs::read_link(folder.join("inside").join(name))?, *target);
