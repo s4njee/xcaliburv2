@@ -2207,12 +2207,13 @@ fn an_image_is_written_to_a_drive_from_its_menu() {
     mouse.menu_at(mouse.wait("tiny.img", false));
     let at = mouse.wait("Flash to", false);
     click(at.0, at.1);
+    picture("flash menu");
+    screen_reader::print("the menu", &mouse.reader.read(mouse.window));
     let drive = until("the drive in the menu", 15, || {
         let nodes = mouse.reader.read(mouse.window);
         let mut nodes = nodes.into_iter();
         nodes.find(|node| node.name.contains("Msft") && node.at.0 >= SIDEBAR)
     });
-    picture("flash menu");
     click(drive.at.0, drive.at.1);
     thread::sleep(Duration::from_secs(3));
     picture("flash question");

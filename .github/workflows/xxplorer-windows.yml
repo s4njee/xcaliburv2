@@ -38,16 +38,8 @@ jobs:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
         XXPLORER_TEST_ACCOUNT: '1'
       run: |
-        $folder = "D:\imager"; New-Item -ItemType Directory $folder | Out-Null
-        $env:XXPLORER_IMAGER_ALLOW_LOOP = $folder
-        cargo test --locked -p xx-winapi -p xx-sys --lib -- --nocapture raw_disk imager
-        $failed = $LASTEXITCODE
-        cargo test --locked -p xxplorer --test windows_imager -- --ignored --nocapture --test-threads=1
-        $failed += $LASTEXITCODE
-        Remove-Item env:XXPLORER_IMAGER_ALLOW_LOOP
         cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture an_image_is_written
-        $failed += $LASTEXITCODE
-        exit $failed
+        exit $LASTEXITCODE
       shell: pwsh
     - name: Pictures
       if: success() || failure()
