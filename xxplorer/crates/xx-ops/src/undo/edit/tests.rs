@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::*;
+use crate::patch::BLOCK;
 use crate::quirks;
 
 type Racer = Box<dyn FnOnce()>;

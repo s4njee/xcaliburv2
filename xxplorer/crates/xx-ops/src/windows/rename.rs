@@ -261,11 +261,11 @@ impl RenameJob {
                 let temporary = slot(index);
                 let temporary = OsStr::new(&temporary);
                 if let Some(parked) = observe(&stage, temporary)? {
-                    item.original.after_rename(parked, false)?;
+                    item.original.is_still_after_rename(parked, false)?;
                     continue;
                 }
                 let original = directory.0.inspect_batch_rename(&names.old)?;
-                if Proof::capture(original)? != item.original {
+                if !item.original.is_still(Proof::capture(original)?) {
                     return Err(io::Error::other("An original Windows rename item changed"));
                 }
                 stage
@@ -273,7 +273,7 @@ impl RenameJob {
                     .rename_item_from(&directory.0, &names.old, original, temporary, true)?;
                 report(RenameCheckpoint::ParkedItem(index))?;
                 item.original
-                    .after_rename(stage.0.inspect_batch_rename(temporary)?, false)?;
+                    .is_still_after_rename(stage.0.inspect_batch_rename(temporary)?, false)?;
             }
             directory.flush_namespace()?;
             stage.flush_namespace()?;
@@ -285,21 +285,21 @@ impl RenameJob {
             let temporary = slot(index);
             let temporary = OsStr::new(&temporary);
             if let Some(parked) = observe(&stage, temporary)? {
-                item.original.after_rename(parked, false)?;
+                item.original.is_still_after_rename(parked, false)?;
                 directory
                     .0
                     .rename_item_from(&stage.0, temporary, parked, &names.new, true)?;
                 report(RenameCheckpoint::PublishedItem(index))?;
             }
             let published = directory.0.inspect_batch_rename(&names.new)?;
-            item.original.after_rename(published, true)?;
+            item.original.is_still_after_rename(published, true)?;
             if published.stamp.created != item.original.created {
                 let repaired = directory.0.restore_rename_creation(
                     &names.new,
                     published,
                     item.original.created,
                 )?;
-                item.original.after_rename(repaired, false)?;
+                item.original.is_still_after_rename(repaired, false)?;
             }
         }
         stage.flush_namespace()?;
@@ -537,9 +537,44 @@ impl Proof {
             && (self.in_place || self.id == live.id)
     }
 
+    /// Unchanged since. A folder on a share or a stick may show other dates of its own: Windows
+    /// answers from memory there, so what was done in it a moment ago can show late. Whoever
+    /// relies on what is in a folder looks at that itself.
+    pub(super) fn is_still(self, live: Self) -> bool {
+        self == self.with_late_dates(live)
+    }
+
+    /// [`after_rename`](Self::after_rename), with the same exception as [`is_still`](Self::is_still).
+    pub(super) fn is_still_after_rename(self, stamp: RenameStamp, tunnel: bool) -> io::Result<()> {
+        let live = self.with_late_dates(Self::capture(stamp)?);
+        self.after_rename(live.stamp(), tunnel)
+    }
+
+    /// `live`, with the dates of this proof if they needn't be the same.
+    fn with_late_dates(self, live: Self) -> Self {
+        if self.in_place && self.directory && self.reparse_tag.is_none() {
+            Self {
+                modified: self.modified,
+                changed: self.changed,
+                ..live
+            }
+        } else {
+            live
+        }
+    }
+
     /// Which item this is, on whatever way it was reached: a folder and a share of it say the same.
     pub(super) fn anywhere(self) -> (u32, [u8; 8]) {
         anywhere(self.serial, self.id)
+    }
+
+    pub(super) fn modified_time(self) -> Option<std::time::SystemTime> {
+        const SECOND: i64 = 10_000_000;
+        /// From 1601 to 1970, in Windows' steps of 100 ns.
+        const EPOCH: i64 = 11_644_473_600 * SECOND;
+        let since = self.modified - EPOCH;
+        let below = std::time::Duration::from_nanos(since.rem_euclid(SECOND) as u64 * 100);
+        Some(xx_core::dates::from_unix(since.div_euclid(SECOND))? + below)
     }
 
     /// The same file or folder, whatever it holds now.

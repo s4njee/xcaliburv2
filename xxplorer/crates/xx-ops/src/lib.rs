@@ -31,6 +31,7 @@ mod locked;
 mod mutations;
 #[cfg(target_os = "macos")]
 mod native;
+mod patch;
 #[cfg(unix)]
 mod publish;
 #[cfg(unix)]
@@ -106,22 +107,21 @@ pub use trash_limits::{Expired, TrashLimits, WhenFull, expire_trash};
 #[cfg(unix)]
 pub use tree::without_companions;
 #[cfg(unix)]
-pub use undo::{AclReport, ConversionUndo, EditBatch, TrashSnapshot, UndoHistory};
+pub use undo::{AclReport, ConversionUndo, EditBatch, ItemId, TrashSnapshot, UndoHistory};
 
 #[cfg(windows)]
 pub use windows::{
+    conversion::{ConversionUndo, ItemId, TrashSnapshot},
+    edit::EditBatch,
     permissions::{
         AdminItem, AdminName, AdminReport, AdminRequest, AttributeChange, AttributeFailure,
         AttributeJob, AttributeOutcome, AttributeReport, EntryAttributes, PendingAttributeJob,
         admin_available, pending_attribute_jobs, run_as_admin,
     },
-    shell::{
-        EditBatch, ErasePlan, TrashEntry, TrashSnapshot, locked_items, without_companions,
-        without_trash,
-    },
+    shell::{ErasePlan, TrashEntry, locked_items, without_companions, without_trash},
     transfer::{Job, UnlockPermit, pending_jobs},
     trash::Trash,
-    undo::{ConversionUndo, UndoHistory},
+    undo::UndoHistory,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -19,7 +19,7 @@ use xx_winapi::directory::{
 use xx_winapi::file_identity::Stamp;
 
 /// Target-specific Recycle Bin backend. This interface cannot permanently erase files.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Trash;
 
 /// Observation from the selected row, made before committing the operation.

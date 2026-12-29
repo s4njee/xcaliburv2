@@ -26,6 +26,9 @@ xx-ops.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["event", "fs"] }
 
+[target.'cfg(windows)'.dependencies]
+xx-winapi.workspace = true
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]

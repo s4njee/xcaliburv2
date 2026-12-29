@@ -31,27 +31,8 @@ fn main() -> ExitCode {
             };
         }
     };
-    let use_pipe = match &cli.command {
-        Some(Command::Connect { view, .. } | Command::Play { view, .. }) => view.session_pipe,
-        Some(Command::Ssh(args)) => args.view.session_pipe,
-        None if cli.host.is_some() => cli.view.session_pipe,
-        _ => false,
-    };
-    if !use_pipe && cli.view.session_pipe {
-        eprintln!(
-            "xv: --session-pipe requires a windowed xv HOST, xv connect HOST, xv play HOST APP or xv ssh DEST"
-        );
-        return ExitCode::from(Code::Usage.number());
-    }
-    let pipe = use_pipe.then(xv::session_pipe::Pipe::start);
-    if let Some(pipe) = &pipe {
-        let outcome = pipe
-            .stage(xv_ctl::viewer::Stage::Configuration)
-            .and_then(|()| run(cli, Some(pipe)));
-        return ExitCode::from(pipe.finish(&outcome));
-    }
     logging::init(cli.verbose, cli.quiet);
-    match run(cli, None) {
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xv: {e:#}");
@@ -60,7 +41,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli, pipe: Option<&xv::session_pipe::Pipe>) -> Result<()> {
+fn run(cli: Cli) -> Result<()> {
     match &cli.command {
         Some(Command::Completions { shell }) => {
             clap_complete::generate(*shell, &mut Cli::command(), "xv", &mut std::io::stdout());
@@ -79,35 +60,27 @@ fn run(cli: Cli, pipe: Option<&xv::session_pipe::Pipe>) -> Result<()> {
     }
 
     let paths = Paths::resolve(cli.config_dir)?;
-    if let Some(Command::Config { action, host }) = &cli.command {
-        return xv::settings::run(&paths, action, host.as_deref());
-    }
     let config = Config::load(&paths.config_file())?;
     tracing::debug!(dir = %paths.root.display(), "config");
 
     match (cli.command, cli.host) {
-        (Some(Command::Config { .. }), _) => unreachable!("config handled before loading"),
-        (Some(Command::Connect { host, view }), _) => {
-            let mut opts = view::Options::new(&view, &config, &host, cli.quiet);
-            opts.pipe = pipe.cloned();
-            view::run(&paths, &host, &opts)
-        }
+        (Some(Command::Connect { host, view }), _) => view::run(
+            &paths,
+            &host,
+            &view::Options::new(&view, &config, &host, cli.quiet),
+        ),
         (
             Some(Command::Send {
                 host,
                 paths: sources,
-                json,
-                control_stdin,
             }),
             _,
-        ) => {
-            let opts = view::Options::new(&Default::default(), &config, &host, cli.quiet);
-            if json {
-                view::send_files_json(&paths, &host, &opts, sources, control_stdin)
-            } else {
-                view::exchange_files(&paths, &host, &opts, view::FileExchange::Send(sources))
-            }
-        }
+        ) => view::exchange_files(
+            &paths,
+            &host,
+            &view::Options::new(&Default::default(), &config, &host, cli.quiet),
+            view::FileExchange::Send(sources),
+        ),
         (Some(Command::Recv { host, directory }), _) => {
             let directory = directory
                 .or_else(|| {
@@ -176,21 +149,11 @@ fn run(cli: Cli, pipe: Option<&xv::session_pipe::Pipe>) -> Result<()> {
             let opts = view::Options::new(&Default::default(), &config, &host, cli.quiet);
             files::open(&paths, &host, &opts, &url)
         }
-        (
-            Some(Command::Apps {
-                host,
-                json,
-                paired_only,
-                artwork_dir,
-            }),
-            _,
-        ) => view::list_apps(
+        (Some(Command::Apps { host, json }), _) => view::list_apps(
             &paths,
             &host,
             &view::Options::new(&Default::default(), &config, &host, cli.quiet),
             json,
-            paired_only,
-            artwork_dir.as_deref(),
         ),
         (
             Some(Command::Play {
@@ -203,18 +166,16 @@ fn run(cli: Cli, pipe: Option<&xv::session_pipe::Pipe>) -> Result<()> {
             view.mode.get_or_insert(xv::config::Mode::Play);
             let mut opts = view::Options::new(&view, &config, &host, cli.quiet);
             opts.app = Some(app);
-            opts.pipe = pipe.cloned();
             view::run(&paths, &host, &opts)
         }
-        (None, Some(host)) => {
-            let mut opts = view::Options::new(&cli.view, &config, &host, cli.quiet);
-            opts.pipe = pipe.cloned();
-            view::run(&paths, &host, &opts)
-        }
+        (None, Some(host)) => view::run(
+            &paths,
+            &host,
+            &view::Options::new(&cli.view, &config, &host, cli.quiet),
+        ),
         (Some(Command::Server(args)), _) => server_command(&paths, &config, args, cli.quiet),
         (Some(Command::Ssh(args)), _) => {
-            let mut opts = view::Options::new(&args.view, &config, &args.destination, cli.quiet);
-            opts.pipe = pipe.cloned();
+            let opts = view::Options::new(&args.view, &config, &args.destination, cli.quiet);
             ssh::run(&paths, &args, &opts)
         }
         (Some(Command::List { wait, json }), _) => {
@@ -231,9 +192,6 @@ fn run(cli: Cli, pipe: Option<&xv::session_pipe::Pipe>) -> Result<()> {
         }
         (Some(Command::Note { text, json }), _) => {
             xv::sessions::note(&paths, &text.join(" "), json, cli.quiet)
-        }
-        (Some(Command::ControllerEvents { control_stdin }), _) => {
-            xv::launcher::controller_events(&config, control_stdin)
         }
         (Some(Command::Wake { host }), _) => xv::wake::run(&paths, &config, &host, cli.quiet),
         (
@@ -318,13 +276,6 @@ fn hosts_command(
             if json {
                 for h in &all {
                     let mut value = serde_json::to_value(h)?;
-                    value["can_wake"] = (!h.wake_targets.is_empty()).into();
-                    if let Some((path, saved)) =
-                        xv::thumbnails::saved(&paths.viewer_dir(), &h.fingerprint)
-                    {
-                        value["picture"] = serde_json::json!(path);
-                        value["picture_saved_ms"] = serde_json::json!(saved);
-                    }
                     peer_identity_json(&mut value, &h.fingerprint, h.key.as_deref());
                     if let Some(list) = routes.hosts.get(&h.fingerprint) {
                         value["routes"] = serde_json::to_value(list)?;
@@ -362,15 +313,21 @@ fn hosts_command(
                 }
             }
         }
-        Some(HostsAction::Inspect {
-            name,
-            json: inspect_json,
-        }) => {
-            return xv::view::inspect(paths, config, &name, json || inspect_json);
-        }
         Some(HostsAction::Show { name, mode }) => {
             let profile = config.viewer_profile(&name, mode);
-            let values = xv::settings::viewer_values(&profile)?;
+            let mut values = serde_json::to_value(profile.settings)?;
+            values["mode"] = profile.mode.name().into();
+            if values["fps"].is_null() {
+                values["fps"] = "display refresh (60 fps fallback)".into();
+            }
+            for (key, fallback) in [
+                ("display", "server default"),
+                ("audio_device", "system default"),
+            ] {
+                if values[key].is_null() {
+                    values[key] = fallback.into();
+                }
+            }
             if json {
                 println!(
                     "{}",
@@ -391,7 +348,6 @@ fn hosts_command(
         Some(HostsAction::SetAddress { name, address }) => hosts.set_address(&name, &address)?,
         Some(HostsAction::Forget { name }) => {
             let gone = hosts.remove(&name)?;
-            xv::thumbnails::forget(&paths.viewer_dir(), &gone.fingerprint)?;
             eprintln!(
                 "forgot \"{}\" ({}); connecting again will ask for a PIN",
                 gone.name,
@@ -431,37 +387,8 @@ fn server_command(paths: &Paths, config: &Config, mut args: ServerArgs, quiet: b
         return serve::run(paths, config, &args, quiet);
     };
     let (request, json) = match action {
-        ServerAction::Pair {
-            pin,
-            fingerprint,
-            guest,
-            ..
-        } => {
-            let request = if let Some(fingerprint) = fingerprint {
-                use std::io::{BufRead, Read};
-                let mut text = String::new();
-                std::io::BufReader::new(std::io::stdin().lock().take(32)).read_line(&mut text)?;
-                let pin = xv_ctl::viewer::Pin::try_from(text.trim().to_owned())
-                    .map_err(|message| fail(Code::Usage, message))?;
-                Request::PairPending {
-                    pin,
-                    fingerprint,
-                    guest,
-                }
-            } else {
-                Request::Pair {
-                    pin: pin.expect("clap requires a PIN"),
-                    guest,
-                }
-            };
-            (request, false)
-        }
-        ServerAction::Refuse { fingerprint } => (
-            fingerprint.map_or(Request::Refuse, |fingerprint| Request::RefusePending {
-                fingerprint,
-            }),
-            false,
-        ),
+        ServerAction::Pair { pin, guest } => (Request::Pair { pin, guest }, false),
+        ServerAction::Refuse => (Request::Refuse, false),
         ServerAction::Invite { cancel: true, .. } => (Request::CancelInvite, false),
         ServerAction::Invite { length, .. } => (
             Request::Invite {
@@ -493,35 +420,14 @@ fn server_command(paths: &Paths, config: &Config, mut args: ServerArgs, quiet: b
             },
             false,
         ),
-        ServerAction::Log { device, json, path } => {
-            if path {
-                println!("{}", xv::audit::file(&paths.server_dir()).display());
-                return Ok(());
-            }
+        ServerAction::Log { device, json } => {
             return xv::audit::show(paths, device.as_deref(), json);
         }
-        ServerAction::Start { fake_capture, port } => {
-            return xv::sharing::start(paths, fake_capture, port);
-        }
-        ServerAction::Events { json } => return xv::sharing::events(paths, json),
-        ServerAction::Agent { action } => return xv::agent::run(paths, action),
-        ServerAction::Pause { length } => (
-            Request::Pause {
-                seconds: length.as_secs(),
-            },
-            false,
-        ),
-        ServerAction::Resume => (Request::Resume, false),
         ServerAction::Revoke { device } => (Request::Revoke { device }, false),
         ServerAction::Files { action } => {
             use xv::cli::FilesAction;
             let request = match action {
-                FilesAction::Status { json: true } => Request::FilesStatusJson,
-                FilesAction::Status { json: false } => Request::FilesStatus,
-                FilesAction::Cancel { id, outgoing } => Request::FilesCancel {
-                    id,
-                    incoming: !outgoing,
-                },
+                FilesAction::Status => Request::FilesStatus,
                 FilesAction::Offer { path } => Request::FilesOffer {
                     path: std::path::absolute(path)?,
                 },
@@ -564,10 +470,8 @@ fn server_command(paths: &Paths, config: &Config, mut args: ServerArgs, quiet: b
         other => fail(Code::Usage, other.to_string()),
     })?;
     match reply {
-        Reply::KeepAlive => return Err(fail(Code::Usage, "unexpected reply from xv server")),
         Reply::Ok { message } => println!("{message}"),
         Reply::Error { message } => return Err(fail(Code::Usage, message)),
-        Reply::Files { transfers } => println!("{}", serde_json::to_string(&transfers)?),
         Reply::Status(s) if json => {
             let mut value = serde_json::to_value(&s)?;
             let key = serve::server_public_key(paths, &s.fingerprint);

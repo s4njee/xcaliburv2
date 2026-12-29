@@ -51,7 +51,6 @@ Two more are unfinished. Use them only when someone asks for them by name:
 | `xxdu`, `xximg` | Parts of `xxplorer`: a map of what fills a disk, and writing an image to a USB drive | [xxplorer](#xxplorer-open-a-file-manager-for-a-person) |
 | `xxtract` | Archive manager | `xxtract FILE` opens it. Use `xc` to work without a window |
 | `xview` | Document and image viewer | `xview FILE` opens it |
-| `xxv` | Remote desktop: the app for `xv` | `xxv HOST` opens a session. Use [`xv`](#xv-see-and-control-another-machines-desktop) for commands |
 
 They open windows for a person. You can start them, but you can't read what they show.
 
