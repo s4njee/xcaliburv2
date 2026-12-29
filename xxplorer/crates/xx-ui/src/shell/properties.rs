@@ -315,10 +315,13 @@ impl PropertiesView {
     /// thread; a plain folder only costs a read of mountinfo).
     fn load_drive(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let task = cx.background_spawn(async move {
             xx_sys::udisks::UDisks::system().ok()?.drive_tools(&path)
         });
+        #[cfg(windows)]
+        let task =
+            cx.background_spawn(async move { xx_sys::drive_tools::windows_drive_tools(&path) });
         // diskutil's SMART status and NVMe log (MAC-D11).
         #[cfg(target_os = "macos")]
         let task = cx.background_spawn(async move { xx_sys::drive_tools::mac_drive_tools(&path) });
@@ -1104,7 +1107,12 @@ fn row(
     mono: bool,
     p: Palette,
 ) -> impl IntoElement {
+    let value: SharedString = value.into();
     div()
+        .id(label)
+        // For screen readers. The text of a label is its value.
+        .role(Role::Label)
+        .aria_value(format!("{label}: {value}"))
         .flex()
         .gap(px(12.))
         .text_size(px(13.))
@@ -1125,7 +1133,7 @@ fn row(
                 .when(mono, |d| {
                     d.font_family(crate::theme::mono()).text_size(px(12.))
                 })
-                .child(value.into()),
+                .child(value),
         )
 }
 
@@ -1867,9 +1875,20 @@ impl PropertiesView {
                 .temperature_c
                 .map(|c| format!("{c:.0} °C"))
                 .unwrap_or_default();
+            let mut said = format!("{}: {}", d.name, d.verdict.label());
+            for more in [Some(temp.as_str()), d.verdict.detail()]
+                .into_iter()
+                .flatten()
+            {
+                if !more.is_empty() {
+                    said = format!("{said}, {more}");
+                }
+            }
             body = body.child(
                 div()
                     .id(("drive-health", i))
+                    .role(Role::Label)
+                    .aria_value(said)
                     .flex()
                     .flex_col()
                     .gap(px(2.))

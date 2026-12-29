@@ -88,14 +88,19 @@ impl From<io::Error> for Refused {
 }
 
 fn volume(letter: char, access: u32) -> io::Result<File> {
+    open_device(&format!("{letter}:"), access)
+}
+
+/// Without any `access`, a device can be asked about itself by everyone.
+pub(crate) fn open_device(name: &str, access: u32) -> io::Result<File> {
     OpenOptions::new()
         .access_mode(access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(format!(r"\\.\{letter}:"))
+        .open(format!(r"\\.\{name}"))
 }
 
 /// Ask a device something. `T` is plain data for which any bytes are valid.
-fn ask<I, T: Default>(device: &File, code: u32, input: Option<&I>) -> io::Result<T> {
+pub(crate) fn ask<I, T: Default>(device: &File, code: u32, input: Option<&I>) -> io::Result<T> {
     let mut answer = T::default();
     let mut written = 0;
     // SAFETY: a live handle. Both buffers are as long as they say and outlive the call, which
