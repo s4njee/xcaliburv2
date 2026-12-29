@@ -20,6 +20,13 @@ use xx_du::{NodeId, SizeMode, Tree};
 
 use super::{DiskUsageEvent, DiskUsageView};
 
+#[derive(Clone)]
+pub(super) struct CheckedSelection {
+    ids: Vec<NodeId>,
+    #[cfg(windows)]
+    prepared: Vec<xx_ops::windows::delete::PreparedDiskUsageDelete>,
+}
+
 /// A folder itself, not a link to one.
 fn is_folder(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
@@ -87,12 +94,7 @@ impl DiskUsageView {
                     .icon("icons/terminal.svg"),
             );
         }
-        items.extend([
-            MenuItem::new("trash", crate::words::MOVE_TO_TRASH)
-                .icon("icons/trash.svg")
-                .shortcut("Delete"),
-            MenuItem::new("delete", "Delete permanently…").shortcut("Shift+Delete"),
-        ]);
+        items.extend(self.removal_items(&paths));
         let items = crate::keymap::mac_menu(items, cx);
         let menu = cx.new(|_| {
             ContextMenu::controlled(items, true)
@@ -121,6 +123,30 @@ impl DiskUsageView {
         self.menu = Some((menu, paths, [picked, checked, closed]));
         self.hover = None;
         cx.notify();
+    }
+
+    pub(super) fn removal_items(&self, paths: &[PathBuf]) -> [MenuItem; 2] {
+        #[cfg(windows)]
+        let disabled = !paths.iter().all(|path| {
+            self.tree.as_ref().is_some_and(|tree| {
+                tree.find(path)
+                    .is_some_and(|id| xx_du::verify::check_displayed(tree, id).is_ok())
+            })
+        });
+        #[cfg(unix)]
+        let disabled = {
+            let _ = paths;
+            false
+        };
+        [
+            MenuItem::new("trash", crate::words::MOVE_TO_TRASH)
+                .icon("icons/trash.svg")
+                .shortcut("Delete")
+                .disabled(disabled),
+            MenuItem::new("delete", "Delete permanently…")
+                .shortcut("Shift+Delete")
+                .disabled(disabled),
+        ]
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,12 +234,20 @@ impl DiskUsageView {
 
     /// Each path's node, after checking it still is what the scan saw. On the first that
     /// isn't, says why and offers its folder for a rescan (§8).
-    fn checked(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) -> Option<Vec<NodeId>> {
+    pub(super) fn checked(
+        &mut self,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Option<CheckedSelection> {
         let Some(tree) = self.tree.clone() else {
             self.notice("Wait for the scan to finish first".into(), cx);
             return None;
         };
-        let mut ids = Vec::new();
+        let mut selection = CheckedSelection {
+            ids: Vec::with_capacity(paths.len()),
+            #[cfg(windows)]
+            prepared: Vec::with_capacity(paths.len()),
+        };
         for p in paths {
             // The Mac's own folders (MAC-D8): refused before anything is asked.
             #[cfg(unix)]
@@ -232,7 +266,14 @@ impl DiskUsageView {
             let found = tree.find(p);
             let problem = match found {
                 None => Some("isn't in the scan".to_owned()),
-                Some(id) => xx_du::verify::check(&tree, id).err().map(|e| e.to_string()),
+                Some(id) => {
+                    #[cfg(windows)]
+                    let check = xx_du::verify::prepare_delete(&tree, id)
+                        .map(|prepared| selection.prepared.push(prepared));
+                    #[cfg(unix)]
+                    let check = xx_du::verify::check(&tree, id);
+                    check.err().map(|e| e.to_string())
+                }
             };
             if let Some(why) = problem {
                 let name = p
@@ -246,9 +287,9 @@ impl DiskUsageView {
                 );
                 return None;
             }
-            ids.extend(found);
+            selection.ids.extend(found);
         }
-        Some(ids)
+        Some(selection)
     }
 
     /// Move `paths` to the Trash through `xx-ops` (undoable with Ctrl+Z), then drop from the
@@ -259,12 +300,15 @@ impl DiskUsageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() || self.checked(&paths, cx).is_none() {
+        if paths.is_empty() {
             return;
         }
+        let Some(selection) = self.checked(&paths, cx) else {
+            return;
+        };
         let always = crate::settings::general(cx).confirm_trash;
         if cfg!(target_os = "linux") && !always {
-            self.trash_checked(paths, false, window, cx);
+            self.trash_checked(paths, selection, false, window, cx);
             return;
         }
         let task = cx.background_spawn(async move {
@@ -284,7 +328,7 @@ impl DiskUsageView {
                     let ask = crate::settings::general(cx).confirm_cloud_trash;
                     let cloud = cloud.filter(|_| ask);
                     if !always && locked == 0 && cloud.is_none() {
-                        return v.trash_checked(paths, false, window, cx);
+                        return v.trash_checked(paths, selection, false, window, cx);
                     }
                     v.confirm(
                         crate::words::bin(format!("Move {} to the Trash?", count(paths.len()))),
@@ -294,7 +338,15 @@ impl DiskUsageView {
                         crate::words::MOVE_TO_TRASH.into(),
                         window,
                         cx,
-                        move |v, window, cx| v.trash_checked(paths.clone(), locked > 0, window, cx),
+                        move |v, window, cx| {
+                            v.trash_checked(
+                                paths.clone(),
+                                selection.clone(),
+                                locked > 0,
+                                window,
+                                cx,
+                            )
+                        },
                     );
                 });
             });
@@ -306,15 +358,15 @@ impl DiskUsageView {
     fn trash_checked(
         &mut self,
         paths: Vec<PathBuf>,
+        selection: CheckedSelection,
         unlock: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.checked(&paths, cx).is_none() {
-            return;
-        }
         let cleanup = self.cleanup_row(&paths[0]).is_some();
-        let task = self.remove(&paths, true, unlock, cx);
+        let Some(task) = self.remove(&paths, selection, true, unlock, cx) else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
             let Ok(removed) = task.recv().await else {
                 return;
@@ -362,15 +414,16 @@ impl DiskUsageView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ids) = self.checked(&paths, cx) else {
+        let Some(selection) = self.checked(&paths, cx) else {
             return;
         };
         let tree = self.tree.clone().expect("checked() needs the tree");
-        let bytes: u64 = ids
+        let bytes: u64 = selection
+            .ids
             .iter()
             .map(|&id| tree.size(id, SizeMode::Allocated))
             .sum();
-        let items: u64 = ids.iter().map(|&id| tree.items(id) + 1).sum();
+        let items: u64 = selection.ids.iter().map(|&id| tree.items(id) + 1).sum();
         let title = format!("Delete {} permanently?", count(paths.len()));
         let text = format!(
             "{} in {} will be gone for good: this can't be undone.",
@@ -383,7 +436,7 @@ impl DiskUsageView {
         );
         if cfg!(target_os = "linux") {
             self.confirm(title, text, "Delete".into(), window, cx, move |v, _, cx| {
-                v.delete(paths.clone(), false, cx)
+                v.delete(paths.clone(), selection.clone(), false, cx)
             });
             return;
         }
@@ -404,7 +457,7 @@ impl DiskUsageView {
                     let text =
                         text + &locked_note(locked) + &cloud_note(cloud.as_deref(), paths.len());
                     v.confirm(title, text, "Delete".into(), window, cx, move |v, _, cx| {
-                        v.delete(paths.clone(), locked > 0, cx)
+                        v.delete(paths.clone(), selection.clone(), locked > 0, cx)
                     });
                 });
             });
@@ -423,11 +476,12 @@ impl DiskUsageView {
         let Some(command) = self.cleanup_row(&paths[0]).and_then(|c| c.command.clone()) else {
             return;
         };
-        let Some(ids) = self.checked(&paths, cx) else {
+        let Some(selection) = self.checked(&paths, cx) else {
             return;
         };
         let tree = self.tree.clone().expect("checked() needs the tree");
-        let bytes: u64 = ids
+        let bytes: u64 = selection
+            .ids
             .iter()
             .map(|&id| tree.size(id, SizeMode::Allocated))
             .sum();
@@ -546,12 +600,16 @@ impl DiskUsageView {
         .detach();
     }
 
-    pub(super) fn delete(&mut self, paths: Vec<PathBuf>, unlock: bool, cx: &mut Context<Self>) {
-        // Checked again: time passed while the dialog was open.
-        if self.checked(&paths, cx).is_none() {
+    pub(super) fn delete(
+        &mut self,
+        paths: Vec<PathBuf>,
+        selection: CheckedSelection,
+        unlock: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self.remove(&paths, selection, false, unlock, cx) else {
             return;
-        }
-        let task = self.remove(&paths, false, unlock, cx);
+        };
         cx.spawn(async move |this, cx| {
             let Ok(removed) = task.recv().await else {
                 return;
@@ -593,25 +651,36 @@ impl DiskUsageView {
     fn remove(
         &mut self,
         paths: &[PathBuf],
+        selection: CheckedSelection,
         trash: bool,
         unlock: bool,
         cx: &mut Context<Self>,
-    ) -> async_channel::Receiver<xx_ops::Removed> {
+    ) -> Option<async_channel::Receiver<xx_ops::Removed>> {
+        // Windows keeps the original stamps and rechecks them at the point of removal.
+        #[cfg(unix)]
+        {
+            drop(selection);
+            self.checked(paths, cx)?;
+        }
         let entries = self.tree.as_ref().map_or(0, |tree| {
-            (paths.iter().filter_map(|path| tree.find(path)))
+            paths
+                .iter()
+                .filter_map(|path| tree.find(path))
                 .map(|id| tree.items(id) + 1)
                 .sum()
         });
         self.notice = None;
-        crate::operations::enqueue_remove(
+        Some(crate::operations::enqueue_remove(
             crate::operations::RemoveRequest {
                 paths: paths.to_vec(),
+                #[cfg(windows)]
+                checked: selection.prepared,
                 trash,
                 unlock,
                 entries,
             },
             cx,
-        )
+        ))
     }
 
     /// Ctrl+Z: undo the last file operation (here, a trash), then rescan where it came back.

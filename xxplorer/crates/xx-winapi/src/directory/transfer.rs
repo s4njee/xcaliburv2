@@ -38,6 +38,10 @@ impl Directory {
         Ok(self.rename_volume()? != target.rename_volume()?)
     }
 
+    pub fn holds_named_streams(&self) -> io::Result<bool> {
+        Ok(self.0.volume_info()?.1 & FILE_NAMED_STREAMS != 0)
+    }
+
     pub fn volume_space(&self) -> io::Result<VolumeSpace> {
         self.check_directory()?;
         let mut info = FILE_FS_FULL_SIZE_INFORMATION::default();
@@ -111,14 +115,25 @@ impl Directory {
 impl CheckedFile<'_> {
     /// Count primary data and each independently allocated named data stream before writing.
     pub fn logical_stream_lengths(self) -> io::Result<Vec<u64>> {
+        readable(self.observed)?;
+        let mut sizes = vec![self.observed.len];
+        sizes.extend(self.named_stream_lengths()?);
+        Ok(sizes)
+    }
+
+    /// Read the stream inventory without opening file data. The copy worker handles EFS refusal.
+    pub fn named_stream_lengths(self) -> io::Result<Vec<u64>> {
+        if self.observed.attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
+            return Ok(Vec::new());
+        }
         let metadata = self.parent.open_entry(self.name)?;
         self.observed
             .require_unchanged(metadata.stamp()?)
             .map_err(io::Error::other)?;
-        readable(self.observed)?;
-        let mut sizes = vec![self.observed.len];
-        sizes.extend(streams(&metadata)?.into_iter().map(|stream| stream.size));
-        Ok(sizes)
+        Ok(streams(&metadata)?
+            .into_iter()
+            .map(|stream| stream.size)
+            .collect())
     }
 
     /// Check both byte payloads and ADS inventories while data writers and rename are excluded.

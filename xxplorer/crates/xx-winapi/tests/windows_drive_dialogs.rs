@@ -1,6 +1,7 @@
 //! Windows' own Format dialog and drive tools, on a disk made for the test (WIN-H06, WIN-H07).
 #![cfg(windows)]
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -13,6 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::BOOL;
 use xx_winapi::drive_dialogs::{Formatted, format, has_tools, tools};
+use xx_winapi::eject::{Bus, hardware};
 
 /// The dialogs of this process, the topmost first, with their titles.
 fn dialogs() -> Vec<(HWND, String)> {
@@ -60,27 +62,39 @@ fn press(dialog: HWND, button: i32) {
     unsafe { PostMessageW(dialog, WM_COMMAND, button as usize, 0) };
 }
 
-fn test_disk() -> PathBuf {
-    let disks = std::env::var("XXPLORER_TEST_FORMAT").expect("a disk made for this test");
-    assert!(!disks.to_ascii_uppercase().starts_with('C'), "{disks}");
-    disks.into()
+fn test_disk() -> (PathBuf, String) {
+    let disk = std::env::var("XXPLORER_TEST_FORMAT").expect("a disk image made for this test");
+    let letter = disk.chars().next().unwrap();
+    assert!(letter.is_ascii_uppercase());
+    assert_eq!(disk, format!("{letter}:\\"));
+    assert_eq!(hardware(letter).unwrap().bus, Bus::Image);
+    let drive = xx_winapi::volumes::drive_letters()
+        .into_iter()
+        .find(|drive| drive.letter == letter)
+        .unwrap()
+        .volume
+        .unwrap();
+    assert_eq!(drive.label, "XXFORMAT");
+    (disk.into(), drive.name.unwrap())
 }
 
 #[test]
 #[ignore = "shows dialogs, and erases a disk made for it"]
 fn windows_formats_a_drive_and_shows_its_tools() {
-    let disk = test_disk();
-    let file = disk.join("old.txt");
-    fs::write(&file, "x").unwrap();
+    let (disk, selected) = test_disk();
+    let mut sentinel = tempfile::NamedTempFile::new_in(&disk).unwrap();
+    sentinel.write_all(b"disposable format fixture").unwrap();
+    let file = sentinel.into_temp_path();
 
     let drive = disk.clone();
-    let dialog = thread::spawn(move || format(&drive));
+    let first_selection = selected.clone();
+    let dialog = thread::spawn(move || format(&drive, &first_selection));
     press(topmost(1), IDCANCEL);
     assert_eq!(dialog.join().unwrap().unwrap(), Formatted::Not);
-    assert!(file.exists());
+    assert_eq!(fs::read(&file).unwrap(), b"disposable format fixture");
 
     let drive = disk.clone();
-    let dialog = thread::spawn(move || format(&drive));
+    let dialog = thread::spawn(move || format(&drive, &selected));
     let first = topmost(1);
     press(first, IDOK);
     // "This will erase all data", and then "Format complete".

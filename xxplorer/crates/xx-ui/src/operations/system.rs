@@ -142,6 +142,7 @@ mod tests {
                     finished_bytes: finished,
                     ..Default::default()
                 }),
+                #[cfg(unix)]
                 tracker: None,
                 converted: Vec::new(),
             },

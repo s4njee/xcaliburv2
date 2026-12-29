@@ -45,13 +45,16 @@
 //! another that depends on it.
 //!
 //! Paths are absolute byte strings: filenames are bytes, as everywhere in xs.
+//! Clients on Windows use the same byte paths when connecting to a Unix server.
 
 use std::io;
 
 use xs_wire::{DecodeError, Decoder, Encoder};
 
+#[cfg(unix)]
 mod change;
 pub mod client;
+#[cfg(unix)]
 pub mod server;
 
 pub use client::{Client, Target};
@@ -261,6 +264,7 @@ impl OpenHow {
             .fold(0, |byte, (bit, on)| byte | (u8::from(*on) << bit))
     }
 
+    #[cfg(any(unix, test))]
     fn from_byte(byte: u8) -> Option<OpenHow> {
         let on = |bit: u8| byte & (1 << bit) != 0;
         (byte < 1 << 5).then(|| OpenHow { read: on(0), write: on(1), create: on(2), exclusive: on(3), truncate: on(4) })
@@ -281,6 +285,7 @@ impl Replace {
         self as u8
     }
 
+    #[cfg(any(unix, test))]
     fn from_byte(byte: u8) -> Option<Replace> {
         [Replace::No, Replace::Yes, Replace::Exchange].into_iter().find(|r| r.byte() == byte)
     }
@@ -417,6 +422,7 @@ impl Failure {
     }
 
     /// The failure an I/O error on the serving machine stands for.
+    #[cfg(unix)]
     pub fn of(error: &io::Error) -> Failure {
         match error.raw_os_error() {
             Some(libc::ENOENT) => Failure::NotFound,
@@ -447,6 +453,7 @@ impl Failure {
     }
 
     /// This machine's errno for it.
+    #[cfg(unix)]
     pub fn errno(self) -> i32 {
         match self {
             Failure::NotFound => libc::ENOENT,
@@ -473,11 +480,39 @@ impl Failure {
 
     /// An I/O error on this machine, keeping the server's words.
     pub fn into_error(self, message: &str) -> io::Error {
-        let errno = io::Error::from_raw_os_error(self.errno());
-        if message.is_empty() {
-            errno
-        } else {
-            io::Error::new(errno.kind(), Refused { failure: self, message: format!("{message} ({errno})") })
+        #[cfg(unix)]
+        {
+            let errno = io::Error::from_raw_os_error(self.errno());
+            if message.is_empty() {
+                errno
+            } else {
+                io::Error::new(errno.kind(), Refused { failure: self, message: format!("{message} ({errno})") })
+            }
+        }
+        #[cfg(windows)]
+        {
+            use io::ErrorKind;
+            let kind = match self {
+                Failure::NotFound => ErrorKind::NotFound,
+                Failure::PermissionDenied => ErrorKind::PermissionDenied,
+                Failure::NotADirectory => ErrorKind::NotADirectory,
+                Failure::IsADirectory => ErrorKind::IsADirectory,
+                Failure::NameTooLong => ErrorKind::InvalidFilename,
+                Failure::InvalidRequest => ErrorKind::InvalidInput,
+                Failure::Cancelled => ErrorKind::Interrupted,
+                Failure::Exists => ErrorKind::AlreadyExists,
+                Failure::NotEmpty => ErrorKind::DirectoryNotEmpty,
+                Failure::NoSpace => ErrorKind::StorageFull,
+                Failure::OtherFilesystem => ErrorKind::CrossesDevices,
+                Failure::ReadOnly => ErrorKind::ReadOnlyFilesystem,
+                Failure::Busy => ErrorKind::ResourceBusy,
+                Failure::Unsupported => ErrorKind::Unsupported,
+                Failure::OverQuota => ErrorKind::QuotaExceeded,
+                Failure::TooLarge => ErrorKind::FileTooLarge,
+                Failure::TooManyLinks | Failure::BadHandle | Failure::Other => ErrorKind::Other,
+            };
+            let message = if message.is_empty() { io::Error::from(kind).to_string() } else { message.to_owned() };
+            io::Error::new(kind, Refused { failure: self, message })
         }
     }
 }
@@ -561,13 +596,19 @@ mod tests {
         ] {
             assert_eq!(Failure::from_code(failure.code()), failure);
             let error = failure.into_error("");
+            #[cfg(unix)]
             if failure != Failure::Cancelled && failure != Failure::Other {
                 assert_eq!(Failure::of(&error), failure);
             }
+            #[cfg(windows)]
+            assert_eq!(Refused::failure(&error), Some(failure));
         }
         let error = Failure::NotFound.into_error("/x/y");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        #[cfg(unix)]
         assert!(error.to_string().starts_with("/x/y ("));
+        #[cfg(windows)]
+        assert_eq!(error.to_string(), "/x/y");
         assert_eq!(Refused::failure(&error), Some(Failure::NotFound));
     }
 

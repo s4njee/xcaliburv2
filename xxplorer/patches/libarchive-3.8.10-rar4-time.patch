@@ -1,0 +1,8 @@
+Preserve the fractional time stored in classic RAR headers. Each unit of rem
+is 100 nanoseconds. The integral seconds are already in t.
+
+--- a/libarchive/archive_read_support_format_rar.c
++++ b/libarchive/archive_read_support_format_rar.c
+@@ -1932,1 +1932,1 @@
+-      nsec = tm->tm_sec + rem / NS_UNIT;
++      nsec = (long)rem * 100;

@@ -4115,8 +4115,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a9ca98fdcad06276de623c2f48ebd710f1e7724eebef2f2673c583e85dc8335"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -14926,6 +14924,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "windows-sys 0.61.2",
  "x-block",
  "x-config",
 ]
@@ -16559,6 +16558,7 @@ dependencies = [
  "tempfile",
  "toml_edit 0.25.21+spec-1.1.0",
  "xx-core",
+ "xx-winapi",
  "yaml-rust2",
 ]
 
@@ -16676,7 +16676,9 @@ dependencies = [
  "image",
  "libc",
  "md-5 0.10.6",
+ "percent-encoding",
  "png 0.18.1",
+ "quick-xml 0.42.0",
  "resvg",
  "rustix 1.1.6",
  "tempfile",
@@ -16684,6 +16686,7 @@ dependencies = [
  "xx-desktop",
  "xx-sys",
  "xx-winapi",
+ "zip",
 ]
 
 [[package]]
@@ -16845,7 +16848,6 @@ dependencies = [
  "xx-thumb",
  "xx-ui",
  "xx-winapi",
- "zbus 5.19.0",
 ]
 
 [[package]]

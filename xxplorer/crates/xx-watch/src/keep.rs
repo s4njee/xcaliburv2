@@ -2,9 +2,9 @@
 //! back, or be unable to tell of changes.
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) trait Folder: Send + 'static {
@@ -12,7 +12,7 @@ pub(crate) trait Folder: Send + 'static {
     type Watch: Send + 'static;
 
     /// Hear of changes from now on. `ended` is told if the watch ends by itself.
-    fn watch(&self, ended: Sender<Tell>) -> io::Result<Self::Watch>;
+    fn watch(&self, ended: Sender<Tell>, stopped: &Arc<AtomicBool>) -> io::Result<Self::Watch>;
     /// A number that differs once the folder does, from what its listing says. `None` if it
     /// can't be read.
     fn look(&self) -> Option<u64>;
@@ -51,32 +51,81 @@ impl Default for Waits {
 pub(crate) struct Kept {
     tell: Sender<Tell>,
     stopped: Arc<AtomicBool>,
+    initial: Option<Arc<InitialWatch>>,
+    #[cfg(windows)]
+    worker: std::thread::JoinHandle<()>,
+}
+
+/// Waiting for this remote folder's initial registration does not hold up other watches.
+#[derive(Default)]
+pub(crate) struct InitialWatch {
+    finished: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl InitialWatch {
+    fn finish(&self) {
+        *self.finished.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn wait(&self, timeout: Duration) -> bool {
+        let finished = self.finished.lock().unwrap();
+        *self
+            .changed
+            .wait_timeout_while(finished, timeout, |finished| !*finished)
+            .unwrap()
+            .0
+    }
 }
 
 impl Kept {
-    /// Changes from when this returns on are heard, if the server can tell of them.
-    pub(crate) fn start(folder: impl Folder, waits: Waits) -> io::Result<Self> {
+    /// A directory watch can defer setup, keeping an unresponsive share off the watch queue.
+    pub(crate) fn start(folder: impl Folder, waits: Waits, deferred: bool) -> io::Result<Self> {
         let (tell, told) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
+        let initial = deferred.then(|| Arc::new(InitialWatch::default()));
         let keeper = Keeper {
-            watch: folder.watch(tell.clone()).ok(),
+            watch: if deferred {
+                None
+            } else {
+                folder.watch(tell.clone(), &stopped).ok()
+            },
             folder,
             tell: tell.clone(),
             told,
             stopped: stopped.clone(),
             waits,
+            initial: initial.clone(),
         };
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("xx-share-watch".into())
             .spawn(move || keeper.run())?;
-        Ok(Self { tell, stopped })
+        #[cfg(not(windows))]
+        drop(worker);
+        Ok(Self {
+            tell,
+            stopped,
+            initial,
+            #[cfg(windows)]
+            worker,
+        })
+    }
+
+    pub(crate) fn initial(&self) -> Option<Arc<InitialWatch>> {
+        self.initial.clone()
     }
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
+        if let Some(initial) = &self.initial {
+            initial.finish();
+        }
         let _ = self.tell.send(Tell::Stop);
+        #[cfg(windows)]
+        xx_winapi::cancel::blocked_io(&self.worker);
     }
 }
 
@@ -87,15 +136,31 @@ struct Keeper<F: Folder> {
     told: Receiver<Tell>,
     stopped: Arc<AtomicBool>,
     waits: Waits,
+    initial: Option<Arc<InitialWatch>>,
 }
 
 impl<F: Folder> Keeper<F> {
     fn run(mut self) {
+        let deferred = self.initial.is_some();
+        if let Some(initial) = self.initial.take() {
+            if self.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            self.watch = self.folder.watch(self.tell.clone(), &self.stopped).ok();
+            initial.finish();
+        }
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
         let mut since = Instant::now();
         let mut seen = match self.watch {
             Some(_) => None,
             None => self.folder.look(),
         };
+        if deferred && (self.watch.is_some() || seen.is_some()) {
+            // Refresh anything that changed between the first listing and watch setup.
+            self.lost();
+        }
         // Watches in a row that ended as soon as they were made.
         let mut brief = 0;
         let mut wait = self.waits.retry;
@@ -125,7 +190,7 @@ impl<F: Folder> Keeper<F> {
                 Ok(Tell::Ended) | Err(RecvTimeoutError::Timeout) => {}
             }
             if brief < 2
-                && let Ok(watch) = self.folder.watch(self.tell.clone())
+                && let Ok(watch) = self.folder.watch(self.tell.clone(), &self.stopped)
             {
                 self.watch = Some(watch);
                 since = Instant::now();
@@ -159,7 +224,6 @@ impl<F: Folder> Keeper<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     #[derive(Default)]
     struct Server {
@@ -178,7 +242,7 @@ mod tests {
     impl Folder for Fake {
         type Watch = ();
 
-        fn watch(&self, ended: Sender<Tell>) -> io::Result<()> {
+        fn watch(&self, ended: Sender<Tell>, _: &Arc<AtomicBool>) -> io::Result<()> {
             let mut server = self.0.lock().unwrap();
             if !server.up || server.tells == Some(false) {
                 return Err(io::ErrorKind::Unsupported.into());
@@ -235,7 +299,82 @@ mod tests {
             retry_at_most: wait * 3,
             soon: SOON,
         };
-        Kept::start(fake.clone(), waits).unwrap()
+        Kept::start(fake.clone(), waits, false).unwrap()
+    }
+
+    struct SlowStart {
+        waiting: Sender<()>,
+        release: Receiver<()>,
+        rescanned: Sender<()>,
+    }
+
+    impl Folder for SlowStart {
+        type Watch = ();
+
+        fn watch(&self, _: Sender<Tell>, _: &Arc<AtomicBool>) -> io::Result<()> {
+            let _ = self.waiting.send(());
+            self.release
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(io::Error::other)
+        }
+
+        fn look(&self) -> Option<u64> {
+            None
+        }
+
+        fn lost(&self) {
+            let _ = self.rescanned.send(());
+        }
+    }
+
+    #[test]
+    fn a_stalled_first_watch_is_deferred_and_rescanned_when_ready() {
+        let (waiting, waiting_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (rescanned, rescanned_rx) = mpsc::channel();
+        let kept = Kept::start(
+            SlowStart {
+                waiting,
+                release: release_rx,
+                rescanned,
+            },
+            Waits::default(),
+            true,
+        )
+        .unwrap();
+        waiting_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let initial = kept.initial().unwrap();
+        assert!(!initial.wait(Duration::ZERO));
+        assert!(rescanned_rx.try_recv().is_err());
+        release.send(()).unwrap();
+        assert!(initial.wait(Duration::from_secs(3)));
+        rescanned_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    }
+
+    #[test]
+    fn unwatching_a_stalled_share_releases_its_waiter_and_suppresses_the_late_rescan() {
+        let (waiting, waiting_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (rescanned, rescanned_rx) = mpsc::channel();
+        let kept = Kept::start(
+            SlowStart {
+                waiting,
+                release: release_rx,
+                rescanned,
+            },
+            Waits::default(),
+            true,
+        )
+        .unwrap();
+        waiting_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let initial = kept.initial().unwrap();
+        drop(kept);
+        assert!(initial.wait(Duration::ZERO));
+        release.send(()).unwrap();
+        assert!(matches!(
+            rescanned_rx.recv_timeout(Duration::from_secs(3)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
     }
 
     #[test]

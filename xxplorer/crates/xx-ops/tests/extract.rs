@@ -8,16 +8,26 @@ use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use xx_ops::JobControl;
 use xx_ops::archive::{self, Format, MemberOutcome, Progress, ReadOptions};
 
-/// Only the archives have links on Windows: none is made there.
-#[cfg(windows)]
-use std::os::windows::fs::symlink_file as symlink;
+/// On Windows the fixture account may lack permission to create a filesystem symlink.
+fn fixture_link(target: &str, link: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    let result = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let result = std::os::windows::fs::symlink_file(target, link);
+    match result {
+        Ok(()) => Ok(true),
+        #[cfg(windows)]
+        Err(error) if error.raw_os_error() == Some(1314) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 
 /// "The disk is full".
 #[cfg(unix)]
@@ -26,6 +36,7 @@ const NO_SPACE: i32 = 28;
 const NO_SPACE: i32 = 112;
 
 const PW: &str = "correct-horse";
+const WIDE_NAME: &str = "ünïcödé — 日本語.txt";
 
 fn quiet(_: Progress) -> io::Result<()> {
     Ok(())
@@ -49,31 +60,39 @@ fn have(tool: &str) -> bool {
 
 /// The tree every archive holds: a non-ASCII name, a nested file, a symlink, an empty folder.
 fn tree(root: &Path) -> PathBuf {
+    tree_with_name(root, WIDE_NAME)
+}
+
+fn tree_with_name(root: &Path, name: &str) -> PathBuf {
     let t = root.join("src/tree");
     fs::create_dir_all(t.join("sub/deeper")).unwrap();
     fs::create_dir_all(t.join("empty")).unwrap();
     fs::write(t.join("hello.txt"), b"hello\n").unwrap();
-    fs::write(t.join("sub/ünïcödé — 日本語.txt"), b"unicode\n").unwrap();
+    fs::write(t.join("sub").join(name), b"unicode\n").unwrap();
     fs::write(t.join("sub/deeper/data.bin"), vec![7u8; 300_000]).unwrap();
-    symlink(
+    fixture_link(
         if cfg!(windows) {
             r"..\hello.txt"
         } else {
             "../hello.txt"
         },
-        t.join("sub/link"),
+        &t.join("sub/link"),
     )
     .unwrap();
     t
 }
 
 fn check_tree(out: &Path, what: &str) {
+    check_named_tree(out, what, WIDE_NAME);
+}
+
+fn check_named_tree(out: &Path, what: &str, name: &str) {
     let t = out.join("tree");
     assert_eq!(fs::read(t.join("hello.txt")).unwrap(), b"hello\n", "{what}");
     assert_eq!(
-        fs::read(t.join("sub/ünïcödé — 日本語.txt")).unwrap(),
+        fs::read(t.join("sub").join(name)).unwrap(),
         b"unicode\n",
-        "{what}: a non-ASCII name"
+        "{what}: the named member {name}"
     );
     assert_eq!(
         fs::read(t.join("sub/deeper/data.bin")).unwrap().len(),
@@ -132,6 +151,15 @@ fn every_common_format_extracts_the_same_tree() {
     fs::create_dir(&a).unwrap();
     let mut made = Vec::new();
     if run(bsdtar().arg("--version")) {
+        // Windows' bundled tar can reject names outside the active code page.
+        // Keep its external format coverage with an ASCII fixture and exercise wide names below.
+        let (tar_src, tar_name) = if cfg!(windows) {
+            let ascii = f.path().join("ascii");
+            tree_with_name(&ascii, "named.txt");
+            (ascii.join("src"), "named.txt")
+        } else {
+            (src.clone(), WIDE_NAME)
+        };
         for (name, flags) in [
             ("t.tar", &[][..]),
             ("t.tar.gz", &["-z"][..]),
@@ -149,24 +177,24 @@ fn every_common_format_extracts_the_same_tree() {
             // A UTF-8 locale: under C, bsdtar can't put the non-ASCII name in a xar and
             // writes a member with none.
             if run(bsdtar()
-                .current_dir(&src)
+                .current_dir(&tar_src)
                 .env("LC_ALL", "C.UTF-8")
                 .arg("-cf")
                 .arg(&out)
                 .args(flags)
                 .arg("tree"))
             {
-                made.push(out);
+                made.push((out, tar_name));
             }
         }
     }
     if cfg!(windows) {
-        // Its tar can't store these names, so what it was asked for above isn't there.
+        // Exercise Unicode member names with every native writer.
         for format in Format::WRITABLE {
             let out = a.join(format!("own.{}", format.extension()));
             let tree = [src.join("tree")];
             archive::compress(&tree, &out, format, &JobControl::default(), quiet).unwrap();
-            made.push(out);
+            made.push((out, WIDE_NAME));
         }
     }
     if have("7z") {
@@ -185,12 +213,12 @@ fn every_common_format_extracts_the_same_tree() {
                 .arg(&out)
                 .arg("tree"))
             {
-                made.push(out);
+                made.push((out, WIDE_NAME));
             }
         }
     }
     let control = JobControl::default();
-    for archive_path in &made {
+    for (archive_path, member_name) in &made {
         let name = archive_path.file_name().unwrap().to_string_lossy();
         let out = f.path().join(format!("out-{name}"));
         let mut lines = Vec::new();
@@ -205,7 +233,7 @@ fn every_common_format_extracts_the_same_tree() {
         } else {
             name.to_string()
         };
-        check_tree(&out, &what);
+        check_named_tree(&out, &what, member_name);
         assert!(
             lines.iter().any(|e| matches!(e, Progress::Opened { .. })),
             "{name}: reports its format"
@@ -1544,8 +1572,12 @@ fn the_seven_zip_path_drops_links_that_leave() {
     let src = f.path().join("src/tree");
     fs::create_dir_all(&src).unwrap();
     fs::write(src.join("a.txt"), b"hello").unwrap();
-    symlink("../../../../etc/passwd", src.join("out")).unwrap();
-    symlink("a.txt", src.join("in")).unwrap();
+    if !fixture_link("../../../../etc/passwd", &src.join("out")).unwrap()
+        || !fixture_link("a.txt", &src.join("in")).unwrap()
+    {
+        eprintln!("Skipping 7-Zip link fixture: Windows denied symlink creation");
+        return;
+    }
     let archive = f.path().join("links.7z");
     assert!(run(Command::new("7z")
         .current_dir(f.path().join("src"))
@@ -1916,17 +1948,22 @@ fn split_sets_extract_from_any_volume() {
         return;
     }
     let f = tempfile::tempdir().unwrap();
-    tree(f.path());
-    let src = f.path().join("src");
+    // Use regular files so no Windows symlink privilege is required to exercise split sets.
+    let src = f.path().join("tree");
+    fs::create_dir(&src).unwrap();
+    let data: Vec<u8> = (0..300_000).map(|i| (i % 251) as u8).collect();
+    let member = "données.bin";
+    fs::write(src.join(member), &data).unwrap();
     // 7-Zip volumes (byte splits) of a 7z and of a zip.
     for (name, kind) in [("set.7z", "-t7z"), ("set.zip", "-tzip")] {
         assert!(run(Command::new("7z")
-            .current_dir(&src)
-            .args(["a", kind, "-snl", "-mx0", "-v100k"])
+            .current_dir(f.path())
+            .args(["a", kind, "-mx0", "-v100k"])
             .arg(f.path().join(name))
             .arg("tree")));
         let second = f.path().join(format!("{name}.002"));
-        assert!(second.exists(), "{name}: split into volumes");
+        let third = f.path().join(format!("{name}.003"));
+        assert!(third.exists(), "{name}: split into at least three volumes");
         // From the second volume: the whole set.
         assert_eq!(
             archive::folder_name(&second),
@@ -1935,19 +1972,37 @@ fn split_sets_extract_from_any_volume() {
         let out = f.path().join(format!("out-{name}"));
         archive::extract(&second, &out, &JobControl::default(), quiet)
             .unwrap_or_else(|e| panic!("{name}: {e:#}"));
-        check_tree(&out, name);
+        assert_eq!(
+            fs::read(out.join("tree").join(member)).unwrap(),
+            data,
+            "{name}"
+        );
+
+        fs::remove_file(&second).unwrap();
+        let out = f.path().join("out-missing");
+        let jobs = f.path().join("jobs-missing");
+        for source in [f.path().join(format!("{name}.001")), third] {
+            let error = archive::extract(&source, &out, &JobControl::default(), quiet).unwrap_err();
+            let action = archive::Action::Extract {
+                source,
+                placement: archive::Placement::Exact,
+                only: Vec::new(),
+            };
+            let create_error = archive::ArchiveJob::create(&jobs, &action, &out)
+                .err()
+                .expect("creating the job should fail");
+            for error in [error, create_error] {
+                assert!(
+                    error.chain().any(|cause| {
+                        cause
+                            .downcast_ref::<xx_archive::volumes::Missing>()
+                            .is_some_and(|missing| missing.0.file_name() == second.file_name())
+                    }),
+                    "{error:#}"
+                );
+            }
+            assert!(!out.exists(), "nothing published");
+            assert!(!jobs.exists(), "no job to recover");
+        }
     }
-    // A missing volume is caught before anything is written.
-    fs::remove_file(f.path().join("set.7z.002")).unwrap();
-    let out = f.path().join("out-missing");
-    assert!(
-        archive::extract(
-            &f.path().join("set.7z.001"),
-            &out,
-            &JobControl::default(),
-            quiet
-        )
-        .is_err()
-    );
-    assert!(!out.exists());
 }

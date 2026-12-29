@@ -96,6 +96,8 @@ pub use native::rules::{
 #[cfg(unix)]
 pub use publish::{finish_publications, publish_complete, publish_noreplace};
 pub use remove::{RemoveProgress, Removed, erase_items, trash_items};
+#[cfg(windows)]
+pub use remove::{erase_disk_usage, trash_disk_usage};
 pub use report::{
     Conflict, EntryDetails, JobError, JobOutcome, JobProgress, LastOperation, Locked, MergeRequest,
     NoSpace, NoTrash, OperationKind, OverwritePermit, PendingJob, TrashHidden,

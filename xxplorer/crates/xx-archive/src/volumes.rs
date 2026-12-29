@@ -48,8 +48,8 @@ fn run(mut name: impl FnMut(usize) -> Vec<u8>, path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The set `path` belongs to, or `None` if it isn't part of a split archive. A set whose first
-/// volume or a middle one is missing is an error; volumes stop at the first gap after that.
+/// The set `path` belongs to, or `None` if it isn't part of a split archive. For plain numbered
+/// splits, report the first gap if a later volume exists. The final volume's number isn't known.
 pub fn discover(path: &Path) -> Result<Option<Volumes>, Missing> {
     let Some(name) = path.file_name().map(|n| n.as_encoded_bytes().to_vec()) else {
         return Ok(None);
@@ -72,6 +72,41 @@ pub fn discover(path: &Path) -> Result<Option<Volumes>, Missing> {
                 return Err(Missing(first));
             }
             let paths = run(volume, path);
+            let missing = paths.len() + 1;
+            let later = |number: &[u8]| {
+                number.len() == width
+                    && number.iter().all(u8::is_ascii_digit)
+                    && std::str::from_utf8(number)
+                        .ok()
+                        .and_then(|number| number.parse::<usize>().ok())
+                        .is_some_and(|number| number > missing)
+            };
+            let folder = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            if later(digits)
+                || std::fs::read_dir(folder)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|entry| {
+                        let name = entry.file_name();
+                        let Some((prefix, digits)) =
+                            name.as_encoded_bytes().split_at_checked(stem.len())
+                        else {
+                            return false;
+                        };
+                        let same_stem = if cfg!(windows) {
+                            prefix.eq_ignore_ascii_case(stem)
+                        } else {
+                            prefix == stem
+                        };
+                        same_stem && later(digits) && entry.path().is_file()
+                    })
+            {
+                return Err(Missing(with_name(path, volume(paths.len()))));
+            }
             return Ok((paths.len() > 1 || digits != b"001").then_some(Volumes { paths }));
         }
     }
@@ -202,6 +237,24 @@ mod tests {
         assert_eq!(
             discover(&d.path().join("z.z01")),
             Err(Missing(d.path().join("z.zip")))
+        );
+    }
+
+    #[test]
+    fn a_gap_in_a_plain_split_is_reported_from_either_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        touch(folder, &["x.zip.001", "x.zip.003", "other.zip.004"]);
+        for source in ["x.zip.001", "x.zip.003"] {
+            assert_eq!(
+                discover(&folder.join(source)),
+                Err(Missing(folder.join("x.zip.002")))
+            );
+        }
+        touch(folder, &["x.zip.002"]);
+        assert_eq!(
+            names(&discover(&folder.join("x.zip.003")).unwrap().unwrap()),
+            ["x.zip.001", "x.zip.002", "x.zip.003"]
         );
     }
 }

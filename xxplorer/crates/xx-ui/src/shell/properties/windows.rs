@@ -17,6 +17,24 @@ pub(super) struct Flags {
 }
 
 impl PropertiesView {
+    /// Open the native Tools page for Check and Optimize (WIN-H07).
+    pub(super) fn open_drive_tools(&mut self, cx: &mut Context<Self>) {
+        let drive = self.path.clone();
+        let task = cx.background_spawn(async move { xx_sys::drives::tools_dialog(&drive) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.drive_note = Some((
+                        format!("Couldn't open Windows' drive tools · {error}"),
+                        true,
+                    ));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     /// The item's switches as they are now.
     pub(super) fn load_flags(&mut self, attributes: EntryAttributes, cx: &mut Context<Self>) {
         let folder = attributes.attributes & 0x10 != 0;
@@ -114,21 +132,6 @@ impl PropertiesView {
         .detach();
     }
 
-    /// Check and Optimize (WIN-H07).
-    fn open_drive_tools(&mut self, cx: &mut Context<Self>) {
-        let drive = self.path.clone();
-        let task = cx.background_spawn(async move { xx_sys::drives::tools_dialog(&drive) });
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = task.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.notice = Some(format!("Couldn't open Windows' drive tools · {error}"));
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     pub(super) fn get_info_panel(
         &self,
         p: Palette,
@@ -162,30 +165,15 @@ impl PropertiesView {
                     )
                     .when(of_folder, |d| d.child(self.recursive.clone()))
             })
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .child(more)
-                    .when(self.new_flags(cx).is_some(), |d| {
-                        d.child(
-                            Self::action_button(22, "Apply attributes", Self::apply_flags, cx)
-                                .disabled(self.saving),
-                        )
-                    })
-                    // A share has no tools.
-                    .when(xx_sys::drives::has_tools(&self.path), |d| {
-                        d.child(
-                            Self::action_button(
-                                23,
-                                "Check or Optimize…",
-                                Self::open_drive_tools,
-                                cx,
-                            )
-                            .variant(Variant::Outline),
-                        )
-                    }),
-            );
+            .child(div().flex().justify_between().child(more).when(
+                self.new_flags(cx).is_some(),
+                |d| {
+                    d.child(
+                        Self::action_button(22, "Apply attributes", Self::apply_flags, cx)
+                            .disabled(self.saving),
+                    )
+                },
+            ));
         Some(body.into_any_element())
     }
 }

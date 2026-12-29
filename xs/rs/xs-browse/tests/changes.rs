@@ -1,4 +1,5 @@
 //! Changing files over a browse session, and the sessions that may not.
+#![cfg(unix)]
 
 use std::fs;
 use std::io;

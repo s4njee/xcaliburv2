@@ -287,16 +287,29 @@ mod tests {
 
     #[test]
     fn timeouts_kill_the_child() {
+        #[cfg(unix)]
+        let commands: [&[&str]; 3] = [&["sleep", "5"], &["true"], &["false"]];
+        #[cfg(windows)]
+        let commands: [&[&str]; 3] = [
+            &[
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 5",
+            ],
+            &["cmd.exe", "/d", "/c", "exit", "0"],
+            &["cmd.exe", "/d", "/c", "exit", "1"],
+        ];
+        let launch = |args: &[&str], timeout| {
+            let argv: Vec<_> = args.iter().map(OsString::from).collect();
+            run(&argv, timeout, None)
+        };
         let started = Instant::now();
-        let err = run(
-            &["sleep".into(), "5".into()],
-            Duration::from_millis(200),
-            None,
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("timed out"));
+        let err = launch(commands[0], Duration::from_millis(200)).unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err:#}");
         assert!(started.elapsed() < Duration::from_secs(2));
-        run(&["true".into()], Duration::from_secs(2), None).unwrap();
-        assert!(run(&["false".into()], Duration::from_secs(2), None).is_err());
+        launch(commands[1], Duration::from_secs(2)).unwrap();
+        assert!(launch(commands[2], Duration::from_secs(2)).is_err());
     }
 }

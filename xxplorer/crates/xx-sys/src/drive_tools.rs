@@ -6,17 +6,9 @@
 //! is-enabled`. Starting a scrub or a trim runs through pkexec, so polkit asks for the
 //! administrator password; every value reaches the shell as a positional parameter.
 
-use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
-
-use crate::udisks::{BUS, Interfaces, ROOT, UDisks, bool_prop, prop, snapshot_from, str_prop};
-
-const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
-const ATA: &str = "org.freedesktop.UDisks2.Drive.Ata";
-const NVME: &str = "org.freedesktop.UDisks2.NVMe.Controller";
+use std::path::Path;
+use std::path::PathBuf;
 
 /// What a drive says about its own health.
 #[derive(Debug, Clone, PartialEq)]
@@ -364,6 +356,70 @@ pub struct Tools {
     pub trim: Option<Trim>,
 }
 
+/// Windows' read-only status for the disks under this volume, separate from maintenance actions.
+#[cfg(windows)]
+pub fn windows_drive_tools(mount: &Path) -> Option<Tools> {
+    let mut drives: Vec<_> = xx_winapi::drive_health::at_mount(mount)?
+        .into_iter()
+        .map(windows_health)
+        .collect();
+    drives.sort_by_key(|drive| std::cmp::Reverse(drive.verdict.severity()));
+    Some(Tools {
+        mount: mount.to_owned(),
+        volume: Volume::Other {
+            fs_type: xx_winapi::file_identity::filesystem_of(mount).unwrap_or_default(),
+        },
+        drives,
+        scrub: None,
+        trim: None,
+    })
+}
+
+#[cfg(windows)]
+fn windows_health(disk: xx_winapi::drive_health::DiskHealth) -> Health {
+    use xx_winapi::drive_health::Status;
+
+    let windows = match disk.status {
+        Status::Healthy => Verdict::Good,
+        Status::Warning => Verdict::Warning("Windows reports a disk warning".into()),
+        Status::Unhealthy => Verdict::Failing("Windows reports an unhealthy disk".into()),
+        Status::Unknown => Verdict::Unknown,
+    };
+    let from_log = disk.nvme.map(|log| {
+        let names = [
+            "spare",
+            "temperature",
+            "degraded",
+            "readonly",
+            "volatile_mem",
+            "pmr_readonly",
+            "unknown",
+            "unknown",
+        ];
+        let critical: Vec<_> = names
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| log.critical & (1 << bit) != 0)
+            .map(|(_, name)| (*name).to_owned())
+            .collect();
+        nvme_verdict(&critical, Some(log.worn_percent), log.media_errors, "")
+    });
+    let verdict = from_log
+        .filter(|log| windows == Verdict::Unknown || log.severity() >= windows.severity())
+        .unwrap_or(windows);
+    Health {
+        object: disk.number.to_string(),
+        name: disk.name,
+        serial: disk.serial,
+        rotational: disk.nvme.map(|_| false),
+        temperature_c: disk.nvme.and_then(|log| log.celsius).map(f64::from),
+        power_on_hours: disk.nvme.map(|log| log.power_on_hours),
+        worn_percent: disk.nvme.map(|log| log.worn_percent),
+        selftest: None,
+        verdict,
+    }
+}
+
 /// TRIM is offered only when every drive is known to be solid-state.
 pub fn trim_applies(drives: &[Health]) -> bool {
     !drives.is_empty() && drives.iter().all(|d| d.rotational == Some(false))
@@ -393,242 +449,6 @@ pub fn devices_of(
             },
             vec![PathBuf::from(source)],
         ),
-    }
-}
-
-fn health_of(object: &str, ifaces: &Interfaces, nvme_log: Option<&Log>) -> Health {
-    let vendor = str_prop(ifaces, DRIVE, "Vendor");
-    let model = str_prop(ifaces, DRIVE, "Model");
-    let name = match (vendor.trim(), model.trim()) {
-        ("", m) => m.to_owned(),
-        (v, m) if m.starts_with(v) => m.to_owned(),
-        (v, m) => format!("{v} {m}"),
-    };
-    let rotation = prop(ifaces, DRIVE, "RotationRate").and_then(|v| i32::try_from(v).ok());
-    let num = |iface: &str, name: &str| -> Option<f64> {
-        let v = prop(ifaces, iface, name)?;
-        f64::try_from(v)
-            .ok()
-            .or_else(|| u64::try_from(v).ok().map(|n| n as f64))
-            .or_else(|| u16::try_from(v).ok().map(f64::from))
-            .or_else(|| i64::try_from(v).ok().map(|n| n as f64))
-            .or_else(|| i32::try_from(v).ok().map(f64::from))
-    };
-    let kelvin = |k: Option<f64>| k.filter(|k| *k > 0.).map(|k| k - 273.15);
-    let mut health = Health {
-        object: object.to_owned(),
-        name,
-        serial: str_prop(ifaces, DRIVE, "Serial"),
-        rotational: match rotation {
-            Some(0) => Some(false),
-            Some(r) if r > 0 => Some(true),
-            _ => None,
-        },
-        temperature_c: None,
-        power_on_hours: None,
-        worn_percent: None,
-        selftest: None,
-        verdict: Verdict::Unknown,
-    };
-    let updated = |iface| num(iface, "SmartUpdated").is_some_and(|t| t > 0.);
-    if ifaces.contains_key(ATA)
-        && bool_prop(ifaces, ATA, "SmartSupported")
-        && bool_prop(ifaces, ATA, "SmartEnabled")
-        && updated(ATA)
-    {
-        let selftest = str_prop(ifaces, ATA, "SmartSelftestStatus");
-        health.temperature_c = kelvin(num(ATA, "SmartTemperature"));
-        health.power_on_hours = num(ATA, "SmartPowerOnSeconds").map(|s| (s / 3600.) as u64);
-        health.selftest = selftest_words(&selftest);
-        health.verdict = ata_verdict(
-            bool_prop(ifaces, ATA, "SmartFailing"),
-            num(ATA, "SmartNumAttributesFailing").unwrap_or(0.) as i32,
-            num(ATA, "SmartNumAttributesFailedInThePast").unwrap_or(0.) as i32,
-            num(ATA, "SmartNumBadSectors").unwrap_or(0.) as i64,
-            &selftest,
-        );
-    } else if ifaces.contains_key(NVME) && updated(NVME) {
-        let selftest = str_prop(ifaces, NVME, "SmartSelftestStatus");
-        let critical: Vec<String> = prop(ifaces, NVME, "SmartCriticalWarning")
-            .and_then(|v| v.try_clone().ok())
-            .and_then(|v| Vec::<String>::try_from(v).ok())
-            .unwrap_or_default();
-        health.temperature_c = kelvin(num(NVME, "SmartTemperature"));
-        health.power_on_hours = num(NVME, "SmartPowerOnHours").map(|h| h as u64);
-        health.worn_percent = nvme_log.and_then(|l| l.byte("percent_used"));
-        health.selftest = selftest_words(&selftest);
-        health.verdict = nvme_verdict(
-            &critical,
-            health.worn_percent,
-            nvme_log.and_then(|l| l.u64("media_errors")).unwrap_or(0),
-            &selftest,
-        );
-    }
-    health
-}
-
-/// NVMe `SmartGetAttributes` (the health log).
-struct Log(HashMap<String, OwnedValue>);
-
-impl Log {
-    fn byte(&self, key: &str) -> Option<u8> {
-        u8::try_from(self.0.get(key)?).ok()
-    }
-    fn u64(&self, key: &str) -> Option<u64> {
-        u64::try_from(self.0.get(key)?).ok()
-    }
-}
-
-/// The resolved device and drive object of every udisks2 block.
-fn block_devices(s: &crate::udisks::Snapshot) -> Vec<(PathBuf, String)> {
-    s.blocks
-        .iter()
-        .filter_map(|b| {
-            let drive = crate::udisks::drive_of(s, b)?;
-            let dev = std::fs::canonicalize(&b.device).unwrap_or_else(|_| b.device.clone());
-            Some((dev, drive.path.clone()))
-        })
-        .collect()
-}
-
-fn command(program: &str, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(program)
-        .args(args)
-        .output()
-        .ok()?;
-    Some(
-        String::from_utf8_lossy(if out.status.success() {
-            &out.stdout
-        } else {
-            &out.stderr
-        })
-        .into_owned(),
-    )
-}
-
-impl UDisks {
-    /// The drive tools for a mount point, or `None` when it isn't a local volume on drives
-    /// udisks2 knows (a network share, tmpfs, a FUSE mount).
-    pub fn drive_tools(&self, mount: &Path) -> Option<Tools> {
-        let text = std::fs::read("/proc/self/mountinfo").ok()?;
-        let entry = crate::mounts::parse_mountinfo(&text)
-            .into_iter()
-            .rfind(|m| m.mount_point == mount)?;
-        let vdevs = if entry.fs_type == "zfs" {
-            crate::zfs::imported_vdevs()
-        } else {
-            Vec::new()
-        };
-        let (volume, devices) = devices_of(&entry.fs_type, &entry.source, &vdevs);
-        let devices: Vec<PathBuf> = devices
-            .iter()
-            .filter_map(|d| std::fs::canonicalize(d).ok())
-            .collect();
-        if devices.is_empty() {
-            return None;
-        }
-        let reply = self
-            .conn
-            .call_method(
-                Some(BUS),
-                ROOT,
-                Some("org.freedesktop.DBus.ObjectManager"),
-                "GetManagedObjects",
-                &(),
-            )
-            .ok()?;
-        let objects: HashMap<OwnedObjectPath, Interfaces> = reply.body().deserialize().ok()?;
-        let mut drive_objects: Vec<String> = Vec::new();
-        let mut healths = Vec::new();
-        {
-            // Map devices to drives first (the snapshot consumes the objects).
-            let drives: HashMap<String, Interfaces> = objects
-                .iter()
-                .filter(|(_, i)| i.contains_key(DRIVE))
-                .map(|(p, i)| {
-                    let copy: Interfaces = i
-                        .iter()
-                        .map(|(name, props)| {
-                            let props = props
-                                .iter()
-                                .filter_map(|(k, v)| Some((k.clone(), v.try_clone().ok()?)))
-                                .collect();
-                            (name.clone(), props)
-                        })
-                        .collect();
-                    (p.as_str().to_owned(), copy)
-                })
-                .collect();
-            let snapshot = snapshot_from(objects);
-            for (dev, drive) in block_devices(&snapshot) {
-                if devices.contains(&dev) && !drive_objects.contains(&drive) {
-                    drive_objects.push(drive);
-                }
-            }
-            for object in &drive_objects {
-                let Some(ifaces) = drives.get(object) else {
-                    continue;
-                };
-                let log = ifaces
-                    .contains_key(NVME)
-                    .then(|| self.nvme_log(object))
-                    .flatten();
-                healths.push(health_of(object, ifaces, log.as_ref()));
-            }
-        }
-        if healths.is_empty() {
-            return None;
-        }
-        // Drives that need attention first, then by name and serial.
-        healths.sort_by(|a, b| {
-            (b.verdict.severity(), &a.name, &a.serial).cmp(&(
-                a.verdict.severity(),
-                &b.name,
-                &b.serial,
-            ))
-        });
-        let scrub = match &volume {
-            Volume::Zfs { pool } => {
-                command("zpool", &["status", pool]).map(|t| parse_zpool_scan(&t))
-            }
-            Volume::Btrfs => command("btrfs", &["scrub", "status", &mount.to_string_lossy()])
-                .map(|t| parse_btrfs_scrub(&t)),
-            Volume::Other { .. } => None,
-        };
-        let trim = trim_applies(&healths).then(|| match &volume {
-            Volume::Zfs { pool } => {
-                match command("zpool", &["get", "-H", "-o", "value", "autotrim", pool]) {
-                    Some(v) if v.trim() == "on" => Trim::Automatic,
-                    _ => Trim::Off,
-                }
-            }
-            _ => match command("systemctl", &["is-enabled", "fstrim.timer"]) {
-                Some(v) if v.trim() == "enabled" => Trim::Weekly,
-                _ => Trim::Off,
-            },
-        });
-        Some(Tools {
-            mount: mount.to_owned(),
-            volume,
-            drives: healths,
-            scrub,
-            trim,
-        })
-    }
-
-    fn nvme_log(&self, object: &str) -> Option<Log> {
-        let options: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
-        let reply = self
-            .conn
-            .call_method(
-                Some(BUS),
-                object,
-                Some(NVME),
-                "SmartGetAttributes",
-                &(options,),
-            )
-            .ok()?;
-        Some(Log(reply.body().deserialize().ok()?))
     }
 }
 
@@ -762,73 +582,6 @@ pub fn mac_drive_tools(mount: &Path) -> Option<Tools> {
     })
 }
 
-/// The Drive tab on Windows (WIN-H07): the health of the disks under a drive letter. Windows trims
-/// and checks its drives by itself, and "Check or Optimize…" opens its own tools for that.
-#[cfg(windows)]
-pub fn windows_drive_tools(drive: &Path) -> Option<Tools> {
-    let drives: Vec<Health> = (xx_winapi::drive_health::disks(drive).ok()?.into_iter())
-        .map(windows_health)
-        .collect();
-    // Most sticks and virtual disks have nothing to say.
-    let says = |d: &Health| d.verdict != Verdict::Unknown || d.temperature_c.is_some();
-    drives.iter().any(says).then(|| Tools {
-        mount: drive.to_owned(),
-        volume: Volume::Other {
-            fs_type: String::new(),
-        },
-        drives,
-        scrub: None,
-        trim: None,
-    })
-}
-
-#[cfg(windows)]
-fn windows_health(disk: xx_winapi::drive_health::Disk) -> Health {
-    use xx_winapi::drive_health::Verdict as Says;
-    let log = disk.nvme;
-    let from_log = log.map(|log| {
-        // The bits of the NVMe specification, in udisks2's words.
-        let names = [
-            "spare",
-            "temperature",
-            "degraded",
-            "readonly",
-            "volatile_mem",
-            "pmr_readonly",
-        ];
-        let critical: Vec<String> = (names.iter().enumerate())
-            .filter(|(bit, _)| log.critical & (1 << bit) != 0)
-            .map(|(_, name)| (*name).to_owned())
-            .collect();
-        nvme_verdict(&critical, Some(log.worn_percent), log.media_errors, "")
-    });
-    let verdict = match (disk.verdict, from_log) {
-        // The drive says more than Windows does.
-        (_, Some(verdict)) if verdict != Verdict::Good => verdict,
-        (Says::Unhealthy, _) => {
-            Verdict::Failing("Windows reports the drive is failing; back it up now".into())
-        }
-        (Says::Warning, _) => Verdict::Warning(
-            "Windows reports a problem with the drive; keep an eye on it and keep backups".into(),
-        ),
-        (_, Some(verdict)) => verdict,
-        (Says::Healthy, None) => Verdict::Good,
-        (Says::Unknown, None) => Verdict::Unknown,
-    };
-    Health {
-        object: disk.number.to_string(),
-        name: disk.name,
-        serial: disk.serial,
-        rotational: disk.rotational,
-        temperature_c: disk.celsius.map(f64::from),
-        // Virtual drives say 0.
-        power_on_hours: log.map(|log| log.power_on_hours).filter(|&hours| hours > 0),
-        worn_percent: log.map(|log| log.worn_percent),
-        selftest: None,
-        verdict,
-    }
-}
-
 /// `pkexec /bin/sh -c SCRIPT sh VALUE`: the value is a positional parameter, never script text.
 fn sh(script: &str, value: OsString) -> Vec<OsString> {
     vec![
@@ -953,6 +706,45 @@ mod tests {
         assert_eq!(mac_health("disk6", &stick), None);
     }
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn disk_health_uses_the_stronger_windows_or_nvme_warning() {
+        use xx_winapi::drive_health::{DiskHealth, NvmeLog, Status};
+
+        let health = |status, critical, media_errors| {
+            windows_health(DiskHealth {
+                number: 17,
+                name: "NVMe test drive".into(),
+                serial: String::new(),
+                status,
+                nvme: Some(NvmeLog {
+                    critical,
+                    celsius: Some(38),
+                    worn_percent: 15,
+                    power_on_hours: 42,
+                    media_errors,
+                }),
+            })
+        };
+        let warning = health(Status::Healthy, 0, 1);
+        assert_eq!(
+            warning.verdict,
+            Verdict::Warning("1 media error recorded".into())
+        );
+        assert_eq!(warning.temperature_c, Some(38.0));
+        assert_eq!(warning.worn_percent, Some(15));
+        assert_eq!(warning.power_on_hours, Some(42));
+        assert_eq!(health(Status::Unknown, 0, 0).verdict, Verdict::Good);
+        assert!(matches!(
+            health(Status::Unhealthy, 0, 1).verdict,
+            Verdict::Failing(_)
+        ));
+        assert!(matches!(
+            health(Status::Warning, 0b1000, 0).verdict,
+            Verdict::Failing(_)
+        ));
+    }
     use jiff::civil::date;
 
     #[test]
@@ -1002,48 +794,6 @@ mod tests {
             nvme_verdict(&[], Some(8), 3, ""),
             Verdict::Warning(_)
         ));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn what_windows_and_the_drive_say_are_put_together() {
-        use xx_winapi::drive_health::{Disk, NvmeLog, Verdict as Says};
-        let log = |critical| NvmeLog {
-            critical,
-            celsius: Some(38),
-            worn_percent: 8,
-            power_on_hours: 9000,
-            media_errors: 0,
-        };
-        let verdict = |verdict, nvme| {
-            windows_health(Disk {
-                number: 0,
-                name: "Disk".into(),
-                serial: String::new(),
-                rotational: None,
-                verdict,
-                celsius: None,
-                nvme,
-            })
-            .verdict
-        };
-        assert_eq!(verdict(Says::Healthy, None), Verdict::Good);
-        assert_eq!(verdict(Says::Unknown, None), Verdict::Unknown);
-        assert_eq!(verdict(Says::Unknown, Some(log(0))), Verdict::Good);
-        assert_eq!(
-            verdict(Says::Healthy, Some(log(0b1001))),
-            Verdict::Failing(
-                "The drive says its spare capacity is nearly used up and it has gone read-only"
-                    .into()
-            )
-        );
-        for nvme in [None, Some(log(0))] {
-            assert!(matches!(
-                verdict(Says::Unhealthy, nvme),
-                Verdict::Failing(_)
-            ));
-            assert!(matches!(verdict(Says::Warning, nvme), Verdict::Warning(_)));
-        }
     }
 
     #[test]
@@ -1253,3 +1003,6 @@ mod tests {
         assert!(!trim_applies(&[]));
     }
 }
+
+#[cfg(unix)]
+mod bus;

@@ -12,6 +12,8 @@ use super::{Card, CardOperation, Message, Work, running, view};
 
 pub(crate) struct RemoveRequest {
     pub paths: Vec<PathBuf>,
+    #[cfg(windows)]
+    pub checked: Vec<xx_ops::windows::delete::PreparedDiskUsageDelete>,
     /// Into the Trash, not for good.
     pub trash: bool,
     /// The user was asked about the locked items and agreed.
@@ -60,6 +62,8 @@ pub(super) fn run(
 ) -> anyhow::Result<Option<JobOutcome>> {
     let RemoveRequest {
         paths,
+        #[cfg(windows)]
+        checked,
         trash,
         unlock,
         entries,
@@ -73,6 +77,15 @@ pub(super) fn run(
         let (text, fraction) = status(trash, now, paths.len(), entries);
         let _ = tx.try_send(Message::Status(text, fraction));
     };
+    #[cfg(windows)]
+    let removed = if trash {
+        let history = xx_ops::UndoHistory::new(root);
+        let bin = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
+        xx_ops::trash_disk_usage(&history, &bin, &paths, checked, control, &mut report)
+    } else {
+        xx_ops::erase_disk_usage(checked, unlock, control, &mut report)
+    };
+    #[cfg(unix)]
     let removed = if trash {
         let history = xx_ops::UndoHistory::new(root);
         let mut bin = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
@@ -159,6 +172,17 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         std::fs::write(root.join("a"), b"1234").unwrap();
         let paths = vec![root.join("a"), root.join("missing")];
+        #[cfg(windows)]
+        let checked = {
+            std::fs::write(&paths[1], b"second file").unwrap();
+            let checked = paths
+                .iter()
+                .map(|path| xx_ops::windows::Dir::prepare_disk_usage_path(path).unwrap())
+                .collect();
+            std::fs::rename(&paths[1], root.join("original")).unwrap();
+            std::fs::write(&paths[1], b"replacement").unwrap();
+            checked
+        };
         let result = cx.update(|cx| {
             let config = xx_core::config::Config::default();
             crate::settings::install(config, cx);
@@ -166,6 +190,8 @@ mod tests {
             enqueue_remove(
                 RemoveRequest {
                     paths,
+                    #[cfg(windows)]
+                    checked,
                     trash: false,
                     unlock: false,
                     entries: 2,
@@ -176,6 +202,8 @@ mod tests {
         cx.run_until_parked();
         let removed = result.try_recv().unwrap();
         assert_eq!((removed.items, removed.errors.len()), (1, 1));
+        #[cfg(windows)]
+        assert_eq!(std::fs::read(root.join("missing")).unwrap(), b"replacement");
         let cards = cx.update(|cx| view(cx).unwrap().read(cx).cards());
         assert_eq!(cards.len(), 1);
         assert!(

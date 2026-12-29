@@ -15,9 +15,9 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    ASSOC_FILTER_RECOMMENDED, ASSOCF, ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME,
-    ASSOCSTR_SHELLEXTENSION, AssocQueryStringW, IAssocHandler, SHAssocEnumHandlers,
-    SHDefExtractIconW, SHLoadIndirectString,
+    ASSOC_FILTER_RECOMMENDED, ASSOCF, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR, ASSOCSTR_EXECUTABLE,
+    ASSOCSTR_FRIENDLYAPPNAME, ASSOCSTR_SHELLEXTENSION, AssocQueryStringW, IAssocHandler,
+    SHAssocEnumHandlers, SHDefExtractIconW, SHLoadIndirectString,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows::core::{PCWSTR, PWSTR};
@@ -163,6 +163,7 @@ pub fn for_file(file: &Path) -> Vec<App> {
 pub(crate) fn shell_extension(file: &Path, interface: &str) -> Option<OsString> {
     let extension = wide(&extension(file)?);
     ask(
+        ASSOCF(0),
         ASSOCSTR_SHELLEXTENSION,
         &extension,
         &wide(interface.as_ref()),
@@ -170,10 +171,10 @@ pub(crate) fn shell_extension(file: &Path, interface: &str) -> Option<OsString> 
 }
 
 fn registered(what: ASSOCSTR, extension: &[u16]) -> Option<OsString> {
-    ask(what, extension, &[0])
+    ask(ASSOCF_INIT_IGNOREUNKNOWN, what, extension, &[0])
 }
 
-fn ask(what: ASSOCSTR, extension: &[u16], extra: &[u16]) -> Option<OsString> {
+fn ask(flags: ASSOCF, what: ASSOCSTR, extension: &[u16], extra: &[u16]) -> Option<OsString> {
     let _apartment = own_apartment();
     let mut text = [0; 1024];
     let mut length = text.len() as u32;
@@ -184,7 +185,7 @@ fn ask(what: ASSOCSTR, extension: &[u16], extra: &[u16]) -> Option<OsString> {
     // SAFETY: the names are NUL-terminated, and `length` is the buffer's.
     unsafe {
         AssocQueryStringW(
-            ASSOCF(0),
+            flags,
             what,
             PCWSTR(extension.as_ptr()),
             extra,
@@ -196,6 +197,12 @@ fn ask(what: ASSOCSTR, extension: &[u16], extra: &[u16]) -> Option<OsString> {
     .ok()?;
     let end = text.iter().position(|&unit| unit == 0)?;
     Some(OsString::from_wide(&text[..end])).filter(|text| !text.is_empty())
+}
+
+/// The friendly name of the default app, even if it isn't in the recommended handlers.
+pub fn default_name(file: &Path) -> Option<String> {
+    let extension = wide(&extension(file)?);
+    registered(ASSOCSTR_FRIENDLYAPPNAME, &extension).map(|name| name.to_string_lossy().into_owned())
 }
 
 /// The one of `apps` that a double click opens `file` with.

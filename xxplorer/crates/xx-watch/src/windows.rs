@@ -10,14 +10,15 @@ use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc::Sender};
 
 use notify::event::Flag;
 use notify::{Event, EventKind, RecursiveMode};
 use xx_winapi::folder_watch::{FolderWatch, Heard};
 use xx_winapi::volumes::is_remote;
 
-use crate::keep::{Folder, Kept, Tell, Waits};
+use crate::keep::{Folder, InitialWatch, Kept, Tell, Waits};
 
 pub(crate) struct Native {
     events: Sender<notify::Result<Event>>,
@@ -71,12 +72,24 @@ impl Wanted {
         }
     }
 
-    fn follow(&self, ended: impl Fn() + Send + 'static) -> io::Result<FolderWatch> {
+    fn follow(
+        &self,
+        stopped: Option<Arc<AtomicBool>>,
+        ended: impl Fn() + Send + 'static,
+    ) -> io::Result<FolderWatch> {
         let wanted = self.clone();
-        FolderWatch::new(&self.folder, self.below, move |heard| match heard {
-            Heard::Changed(names) => wanted.changed(names),
-            Heard::Lost => wanted.lost(),
-            Heard::Ended => ended(),
+        FolderWatch::new(&self.folder, self.below, move |heard| {
+            if stopped
+                .as_ref()
+                .is_some_and(|stopped| stopped.load(Ordering::Acquire))
+            {
+                return;
+            }
+            match heard {
+                Heard::Changed(names) => wanted.changed(names),
+                Heard::Lost => wanted.lost(),
+                Heard::Ended => ended(),
+            }
         })
     }
 }
@@ -95,17 +108,44 @@ impl Native {
             only,
             events: self.events.clone(),
         };
+        self.attach(wanted, false)
+    }
+
+    pub(crate) fn watch_dir(&mut self, path: &Path) -> notify::Result<()> {
+        // The caller supplied a directory. Don't ask an unresponsive server to stat it here.
+        let wanted = Wanted {
+            whole: path.to_owned(),
+            folder: path.to_owned(),
+            only: None,
+            below: false,
+            events: self.events.clone(),
+        };
+        self.attach(wanted, true)
+    }
+
+    fn attach(&mut self, wanted: Wanted, defer_remote: bool) -> notify::Result<()> {
+        let path = wanted.whole.clone();
         // One that ended is replaced.
-        self.watches.remove(path);
-        let watch = if is_remote(path) {
-            Kept::start(wanted, Waits::default()).map(Watch::Remote)
+        self.watches.remove(&path);
+        let watch = if is_remote(&path) {
+            Kept::start(wanted, Waits::default(), defer_remote).map(Watch::Remote)
         } else {
             let lost = wanted.clone();
-            (wanted.follow(move || lost.lost())).map(Watch::Here)
+            (wanted.follow(None, move || lost.lost())).map(Watch::Here)
         }
-        .map_err(|error| notify::Error::io(error).add_path(path.to_owned()))?;
-        self.watches.insert(path.to_owned(), watch);
+        .map_err(|error| notify::Error::io(error).add_path(path.clone()))?;
+        self.watches.insert(path, watch);
         Ok(())
+    }
+
+    pub(crate) fn initial_watches(&self) -> Vec<Arc<InitialWatch>> {
+        self.watches
+            .values()
+            .filter_map(|watch| match watch {
+                Watch::Here(_) => None,
+                Watch::Remote(kept) => kept.initial(),
+            })
+            .collect()
     }
 
     pub(crate) fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
@@ -117,8 +157,8 @@ impl Native {
 impl Folder for Wanted {
     type Watch = FolderWatch;
 
-    fn watch(&self, ended: Sender<Tell>) -> io::Result<FolderWatch> {
-        self.follow(move || {
+    fn watch(&self, ended: Sender<Tell>, stopped: &Arc<AtomicBool>) -> io::Result<FolderWatch> {
+        self.follow(Some(stopped.clone()), move || {
             let _ = ended.send(Tell::Ended);
         })
     }

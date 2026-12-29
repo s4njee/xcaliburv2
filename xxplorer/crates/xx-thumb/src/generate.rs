@@ -60,7 +60,7 @@ pub struct Thumb {
     pub original: Option<(u32, u32)>,
 }
 
-fn limits() -> Limits {
+pub(crate) fn limits() -> Limits {
     let mut l = Limits::default();
     l.max_image_width = Some(30_000);
     l.max_image_height = Some(30_000);

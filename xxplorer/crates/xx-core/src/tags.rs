@@ -64,11 +64,20 @@ pub fn of(path: &Path) -> Vec<Tag> {
     #[cfg(target_os = "linux")]
     return read_xdg(path).iter().map(|name| Tag::new(name)).collect();
     #[cfg(windows)]
+    return for_edit(path).unwrap_or_default();
+}
+
+/// Read tags before changing them so an unreadable existing list cannot be replaced.
+pub fn for_edit(path: &Path) -> io::Result<Vec<Tag>> {
+    #[cfg(windows)]
     {
-        let text = xx_winapi::side_streams::read(path, STREAM);
-        let names = parse(&text.ok().flatten().unwrap_or_default());
-        names.iter().map(|name| Tag::new(name)).collect()
+        let text = xx_winapi::side_streams::read(path, STREAM)?.unwrap_or_default();
+        std::str::from_utf8(&text)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Ok(parse(&text).iter().map(|name| Tag::new(name)).collect())
     }
+    #[cfg(not(windows))]
+    Ok(of(path))
 }
 
 /// Replace a file's tags; no tags removes what kept them.
@@ -82,6 +91,7 @@ pub fn set(path: &Path, tags: &[Tag]) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
+        crate::shares::refuse_writes(path)?;
         let names: Vec<String> = tags.iter().map(|tag| tag.name.clone()).collect();
         xx_winapi::side_streams::write(path, STREAM, format(&names).as_bytes())
     }

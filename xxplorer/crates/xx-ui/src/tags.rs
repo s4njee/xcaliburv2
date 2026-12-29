@@ -221,7 +221,13 @@ pub fn apply(paths: &[PathBuf], tag: &str, on: bool, cx: &mut App) -> Vec<(PathB
     let mut failed = Vec::new();
     let mut done = Vec::new();
     for path in paths {
-        let mut tags = xx_core::tags::of(path);
+        let mut tags = match xx_core::tags::for_edit(path) {
+            Ok(tags) => tags,
+            Err(error) => {
+                failed.push((path.clone(), plain(&error)));
+                continue;
+            }
+        };
         let had = tags.iter().any(|have| have.is(&tag));
         if had == on {
             done.push(path.clone());
@@ -278,4 +284,49 @@ pub fn of(path: &Path) -> Vec<String> {
 /// Finder's favourites and the tags in use keep their order in groups.
 pub fn order(cx: &App) -> Vec<String> {
     list(cx).into_iter().map(|(name, _)| name).collect()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn windows_tags_update_an_isolated_reverse_index(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("item.txt");
+        let invalid = folder.path().join("invalid.txt");
+        std::fs::write(&file, b"contents").unwrap();
+        std::fs::write(&invalid, b"other").unwrap();
+        xx_winapi::side_streams::write(&invalid, "xdg.tags", &[0xff]).unwrap();
+        let index = folder.path().join("tags");
+        cx.update(|cx| {
+            cx.set_global(Known(TagStore::open_in(&index).unwrap()));
+            assert!(apply(std::slice::from_ref(&file), "Blue", true, cx).is_empty());
+            assert_eq!(known_paths("Blue", cx), std::slice::from_ref(&file));
+            assert_eq!(list(cx).len(), 1);
+            assert!(colour(list(cx)[0].1).is_some());
+            assert_eq!(
+                TagStore::open_in(&index)
+                    .unwrap()
+                    .find("Blue")
+                    .unwrap()
+                    .paths
+                    .len(),
+                1
+            );
+            assert_eq!(
+                apply(std::slice::from_ref(&invalid), "Blue", true, cx).len(),
+                1
+            );
+            assert_eq!(
+                xx_winapi::side_streams::read(&invalid, "xdg.tags").unwrap(),
+                Some(vec![0xff])
+            );
+            assert_eq!(known_paths("Blue", cx), std::slice::from_ref(&file));
+            assert!(apply(std::slice::from_ref(&file), "Blue", false, cx).is_empty());
+            assert!(known_paths("Blue", cx).is_empty());
+        });
+        assert!(xx_core::tags::read(&file).is_empty());
+        assert_eq!(std::fs::read(&file).unwrap(), b"contents");
+    }
 }

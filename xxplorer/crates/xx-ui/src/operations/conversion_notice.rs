@@ -1,8 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use gpui::{AppContext, ClipboardItem, Context};
+use gpui::Context;
+#[cfg(all(unix, not(target_os = "macos")))]
+use gpui::{AppContext, ClipboardItem};
 use xx_sys::jobview::Outcome;
-use xx_sys::notifications::{self, Answer, Notice};
+use xx_sys::notifications::Notice;
+#[cfg(all(unix, not(target_os = "macos")))]
+use xx_sys::notifications::{self, Answer};
 
 use super::Operations;
 
@@ -11,7 +15,7 @@ const COPY: &str = "copy-details";
 
 enum Action {
     Reveal(Vec<PathBuf>),
-    Copy(String),
+    Copy(#[cfg(all(unix, not(target_os = "macos")))] String),
 }
 
 pub(super) fn finish(
@@ -28,7 +32,10 @@ pub(super) fn finish(
             Notice::new("Conversion failed", diagnostic_tail(details))
                 .icon("dialog-warning")
                 .action(COPY, "Copy details"),
-            Some(Action::Copy(details.clone())),
+            Some(Action::Copy(
+                #[cfg(all(unix, not(target_os = "macos")))]
+                details.clone(),
+            )),
         ),
     };
     // A Mac and Windows have no D-Bus: the system's notices, only while xxplorer is behind
@@ -44,9 +51,8 @@ pub(super) fn finish(
             notice.actions.clear();
             crate::notices::post(notice, reveal, None, cx);
         }
-        return;
     }
-    #[allow(unreachable_code)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let sent = cx.background_spawn(async move {
         let bus = xx_sys::session_bus()?;
         match if action.is_some() {
@@ -66,6 +72,7 @@ pub(super) fn finish(
             }
         }
     });
+    #[cfg(all(unix, not(target_os = "macos")))]
     cx.spawn(async move |_, cx| match sent.await {
         Some(Action::Reveal(paths)) => {
             cx.update(|cx| {

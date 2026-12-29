@@ -198,6 +198,40 @@ fn a_crash_on_either_side_of_the_swap_can_be_undone() {
 }
 
 #[test]
+fn undo_recovers_an_original_parked_before_publication() {
+    let place = Place::new();
+    let path = place.file("song", b"old");
+    let mut batch = place.history.begin_edit().unwrap();
+    CRASH.set(Some(Point::BeforeSwap));
+    assert!(batch.edit(&path, false, write(b"new".to_vec())).is_err());
+    let mut edit = batch.batch.edits().next().unwrap().clone();
+    drop(batch);
+
+    let dir = edit.parent.open().unwrap();
+    let stage = dir.create_stage(".xxpart-edit-recovery").unwrap();
+    edit.parking = Some(Parking {
+        stage: stage.pin().unwrap(),
+        previous: edit.original,
+    });
+    stage
+        .0
+        .publish_from(
+            &dir.0,
+            path.file_name().unwrap(),
+            edit.original.stamp().stamp,
+            OsStr::new(EDIT_PREVIOUS_NAME),
+        )
+        .unwrap();
+    assert!(!path.exists());
+
+    let encoded = serde_json::to_string(&edit).unwrap();
+    let mut reopened: Edited = serde_json::from_str(&encoded).unwrap();
+    reopened.undo(&Past::default(), |_| Ok(())).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert!(reopened.restored.is_some());
+}
+
+#[test]
 fn undo_that_died_after_putting_a_file_back_can_go_on() {
     let place = Place::new();
     let [a, b] = ["a", "b"].map(|name| place.file(name, b"old"));
@@ -251,6 +285,24 @@ fn undo_leaves_a_file_that_changed_since() {
     let error = place.undo().unwrap_err();
     assert!(error.to_string().contains("changed since"), "{error:#}");
     assert_eq!(fs::read(&path).unwrap(), b"newer");
+}
+
+#[test]
+fn undo_leaves_a_replacement_with_the_same_contents() {
+    let place = Place::new();
+    let path = place.file("song", b"old");
+    let mut batch = place.history.begin_edit().unwrap();
+    assert!(batch.edit(&path, true, write(b"edited".to_vec())).unwrap());
+    drop(batch);
+    let edited = path.with_file_name("edited original");
+    fs::rename(&path, &edited).unwrap();
+    fs::write(&path, b"edited").unwrap();
+
+    let reopened = UndoHistory::new(place.jobs.clone());
+    let refused = reopened.undo(&Trash).unwrap_err();
+    assert!(refused.to_string().contains("changed since"), "{refused:#}");
+    assert_eq!(fs::read(&path).unwrap(), b"edited");
+    assert_eq!(fs::read(&edited).unwrap(), b"edited");
 }
 
 /// Each edit gives the file a new identity, and older steps still know it.

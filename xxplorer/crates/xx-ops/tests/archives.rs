@@ -33,7 +33,12 @@ fn all_writable_formats_roundtrip_and_preserve_internal_links() {
     fs::write(source.join("hello"), b"hello world").unwrap();
     #[cfg(unix)]
     fs::set_permissions(source.join("hello"), fs::Permissions::from_mode(0o751)).unwrap();
-    symlink("hello", source.join("link")).unwrap();
+    let has_link = match symlink("hello", source.join("link")) {
+        Ok(()) => true,
+        #[cfg(windows)]
+        Err(error) if error.raw_os_error() == Some(1314) => false,
+        Err(error) => panic!("could not create the fixture symlink: {error}"),
+    };
     let control = JobControl::default();
     for format in Format::WRITABLE {
         let file = f.path().join(format!("bundle.{}", format.extension()));
@@ -53,9 +58,14 @@ fn all_writable_formats_roundtrip_and_preserve_internal_links() {
                 .any(|entry| entry.path == Path::new("source/empty")
                     && entry.kind == EntryKind::Directory)
         );
-        assert!(entries.iter().any(
-            |entry| entry.path == Path::new("source/link") && entry.kind == EntryKind::Symlink
-        ));
+        assert_eq!(
+            entries
+                .iter()
+                .any(|entry| entry.path == Path::new("source/link")
+                    && entry.kind == EntryKind::Symlink),
+            has_link,
+            "{format:?} reports the source symlink when present"
+        );
         archive::extract(&file, &output, &control, quiet).unwrap();
         assert_eq!(
             fs::read(output.join("source/hello")).unwrap(),

@@ -773,7 +773,13 @@ pub fn current_volumes() -> Vec<Volume> {
     LOCKED.store(locked, std::sync::atomic::Ordering::Relaxed);
     (drives.into_iter())
         .filter_map(|drive| {
-            let network = drive.kind == DriveKind::Remote;
+            let remote = drive.kind == DriveKind::Remote;
+            let rclone = drive
+                .volume
+                .as_ref()
+                .is_some_and(|volume| volume.filesystem.eq_ignore_ascii_case("FUSE-rclone"));
+            let winfsp = drive.winfsp || rclone;
+            let network = remote || winfsp;
             // An empty card reader or disc drive has nothing to open.
             if !network && drive.volume.is_none() && drive.closed.is_none() {
                 return None;
@@ -782,13 +788,18 @@ pub fn current_volumes() -> Vec<Volume> {
             let info = drive.volume;
             let entry = MountEntry {
                 mount_point: root.clone().into(),
-                fs_type: (info.as_ref()).map_or_else(String::new, |v| v.filesystem.clone()),
+                fs_type: match &info {
+                    _ if rclone => "fuse.rclone".into(),
+                    Some(volume) => volume.filesystem.clone(),
+                    None if winfsp => "WinFsp".into(),
+                    None => String::new(),
+                },
                 source: root.clone(),
                 options: String::new(),
             };
             let is_system = system.starts_with(drive.letter);
             let kind = match drive.kind {
-                DriveKind::Remote => VolumeKind::Network,
+                _ if network => VolumeKind::Network,
                 _ if is_system => VolumeKind::Root,
                 _ => VolumeKind::Local,
             };
@@ -809,6 +820,7 @@ pub fn current_volumes() -> Vec<Volume> {
                 .map(|v| v.label.as_str())
                 .filter(|label| !label.is_empty())
                 .unwrap_or(match drive.kind {
+                    _ if winfsp => "WinFsp Drive",
                     DriveKind::Remote => "Network Drive",
                     DriveKind::Removable => "USB Drive",
                     DriveKind::Optical => "Disc",
@@ -819,7 +831,7 @@ pub fn current_volumes() -> Vec<Volume> {
                 media,
                 Media::Stick | Media::Card | Media::External | Media::Disc
             );
-            volume.can_unmount = network;
+            volume.can_unmount = remote && !winfsp;
             volume.image = bus == Some(Bus::Image);
             volume.can_eject = hardware.is_some() && (volume.removable || volume.image);
             // As Linux and the Mac list a drive that isn't mounted.
@@ -833,22 +845,27 @@ pub fn current_volumes() -> Vec<Volume> {
             }
             volume.media = media;
             volume.read_only = info.as_ref().is_some_and(|v| v.read_only);
-            volume.uuid = info.and_then(|v| v.name);
+            volume.uuid = info.and_then(|v| v.name).or_else(|| {
+                (drive.closed == Some(Closed::Unknown) && volume.can_eject)
+                    .then(|| xx_winapi::volumes::volume_name_for_letter(drive.letter).ok())
+                    .flatten()
+            });
             Some(volume)
         })
-        .chain((foreign_drives().into_iter().enumerate()).map(foreign_volume))
+        .chain(foreign_drives().into_iter().map(foreign_volume))
         .collect()
 }
 
-/// One without a letter is listed so that it can be explained and ejected (WIN-H08).
+/// A drive without a letter is listed so it can be explained and, on USB, ejected (WIN-H08).
 #[cfg(windows)]
-fn foreign_volume((i, drive): (usize, xx_winapi::eject::ForeignDrive)) -> Volume {
+fn foreign_volume(drive: xx_winapi::eject::ForeignDrive) -> Volume {
     use xx_winapi::eject::{Bus, Foreign};
+
     let (label, fs_type) = match drive.format {
-        Foreign::Zfs => ("ZFS drive", "zfs"),
+        Foreign::Zfs => ("ZFS partition", "zfs"),
         Foreign::Linux => ("Linux drive", "linux"),
         Foreign::Luks => ("Encrypted Linux drive", "crypto_LUKS"),
-        Foreign::Lvm => ("Linux drive", "LVM2_member"),
+        Foreign::Lvm => ("Linux volume group", "LVM2_member"),
         Foreign::Apfs => ("Mac drive", "apfs"),
         Foreign::Hfs => ("Mac drive", "hfs"),
     };
@@ -860,19 +877,21 @@ fn foreign_volume((i, drive): (usize, xx_winapi::eject::ForeignDrive)) -> Volume
     };
     let mut volume = Volume::mounted(VolumeKind::Local, label.into(), &entry);
     volume.mount_point = None;
-    volume.id = match &drive.usb {
-        Some(usb) => format!("{}{usb}", crate::drives::NO_LETTER),
-        None => format!("foreign {i}"),
-    };
-    volume.block = drive.usb.is_some().then(|| volume.id.clone());
+    volume.id = format!("foreign:{}", drive.id);
+    volume.block = drive
+        .usb
+        .as_ref()
+        .map(|id| format!("{}{id}", crate::drives::NO_LETTER));
     volume.can_eject = drive.usb.is_some();
     volume.drive = drive.usb;
     volume.image = drive.bus == Bus::Image;
     volume.removable = !volume.image;
+    volume.read_only = true;
     volume.media = match drive.bus {
         Bus::Card => Media::Card,
         Bus::Usb => Media::External,
-        _ => Media::Disk,
+        Bus::Image => Media::Image,
+        Bus::Other => Media::Disk,
     };
     volume
 }
@@ -900,7 +919,7 @@ fn letter_bit(letter: char) -> u32 {
     1 << (letter as u32 - 'A' as u32)
 }
 
-/// Wait until a drive letter or a disk comes or goes, a locked drive is unlocked, or `timeout` passes.
+/// Wait until a disk or drive letter comes or goes, a drive is unlocked, or `timeout` passes.
 /// Returns whether that happened.
 #[cfg(windows)]
 pub fn wait_for_change(timeout: std::time::Duration) -> bool {

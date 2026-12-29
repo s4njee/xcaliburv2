@@ -346,6 +346,8 @@ pub enum WindowsReason {
     LockedDrive,
     /// What has it doesn't answer.
     Offline,
+    /// The app that supplies the online-only item isn't running.
+    CloudProviderStopped,
     /// Windows Security found something in it.
     Infected,
     /// Refused although the permissions allow it, with Windows' own words.
@@ -1170,6 +1172,9 @@ fn windows_headline(name: &str, what: &str, why: &WindowsReason) -> String {
         }
         WindowsReason::LockedDrive => format!("BitLocker has locked the drive “{name}” is on."),
         WindowsReason::Offline => format!("What “{name}” is on doesn't answer."),
+        WindowsReason::CloudProviderStopped => {
+            format!("The cloud provider for “{name}” isn't running.")
+        }
         WindowsReason::Infected => {
             format!("Windows Security blocks “{name}”: it found a virus or an unwanted program.")
         }
@@ -1211,8 +1216,8 @@ fn windows_details(why: &WindowsReason) -> Vec<String> {
             out
         }
         WindowsReason::ControlledFolder => one(
-            "Its permissions allow it, but Controlled folder access is on. In Windows Security ▸ \
-             Virus & threat protection ▸ Ransomware protection you can allow xxplorer.",
+            "Windows Security recorded a Controlled Folder Access block for this item. \
+             See Protection history in Windows Security for details.",
         ),
         WindowsReason::Encrypted => one("Only that account, or one it was shared with, opens it."),
         WindowsReason::LockedDrive => {
@@ -1220,6 +1225,9 @@ fn windows_details(why: &WindowsReason) -> Vec<String> {
         }
         WindowsReason::Offline => {
             one("Check the network, the cable, or the app that keeps the folder in the cloud.")
+        }
+        WindowsReason::CloudProviderStopped => {
+            one("Open the app that syncs this folder, then try again.")
         }
         WindowsReason::Infected => one("Windows Security ▸ Protection history says what it was."),
         WindowsReason::Unexplained(words) => vec![
@@ -1263,6 +1271,25 @@ pub fn can_explain(error: &std::io::Error) -> bool {
     const LOCKED_DRIVE: i32 = 0x8031_0000_u32 as i32;
     is_permission_error(error)
         || cfg!(windows) && matches!(error.raw_os_error(), Some(SHARING_VIOLATION | LOCKED_DRIVE))
+}
+
+/// Explain an observed cloud refusal without repeating the operation that triggered it.
+#[cfg(windows)]
+pub fn diagnose_cloud_failure(
+    target: &Path,
+    need: Need,
+    error: &std::io::Error,
+) -> Option<Diagnosis> {
+    xx_winapi::refusal::is_cloud_provider_stopped(error).then(|| Diagnosis {
+        target: target.to_owned(),
+        need,
+        reason: Reason::Windows {
+            path: target.to_owned(),
+            why: WindowsReason::CloudProviderStopped,
+        },
+        fix: None,
+        steps: Vec::new(),
+    })
 }
 
 /// Whether an I/O error is about permissions (EACCES, EPERM, EROFS).

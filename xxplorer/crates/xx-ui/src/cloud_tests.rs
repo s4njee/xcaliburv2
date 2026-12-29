@@ -1,6 +1,6 @@
 //! Nothing xxplorer reads by itself may download an online-only file (MAC-C1). The same steps run
-//! on files that pretend to be online only, and on request on a real cloud folder, where macOS
-//! itself says afterwards whether anything was downloaded.
+//! on files that pretend to be online only, on a Windows Cloud Files fixture, and on request
+//! on a real macOS cloud folder, where macOS says afterwards whether anything was downloaded.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -41,6 +41,7 @@ fn look_around(root: &Path, files: &[PathBuf], folders: &[PathBuf]) {
     search(root, "content:xxplorer", true);
     xx_du::total_size(&[root.to_owned()], 0, &never, |_| {});
     xx_du::scan_path(root, &xx_du::ScanOptions::default(), &never, |_, _| {});
+    #[cfg(unix)]
     xx_core::info::dir_size(root, &never, |_| {});
     let zone = jiff::tz::TimeZone::UTC;
     xx_gallery::scan(
@@ -50,10 +51,22 @@ fn look_around(root: &Path, files: &[PathBuf], folders: &[PathBuf]) {
         &never,
         &|_| {},
     );
+    look_at_files(files);
+    assert!(!downloads_off(), "every guard is gone");
+}
+
+fn look_at_files(files: &[PathBuf]) {
+    let never = AtomicBool::new(false);
+    let zone = jiff::tz::TimeZone::UTC;
     let cache = tempfile::tempdir().unwrap();
     for file in files {
-        assert!(stat_entry(file).unwrap().online_only, "{file:?}");
-        let said = |result: Result<(), String>| assert_eq!(result.unwrap_err(), ONLINE_ONLY);
+        assert!(stat_entry(file).is_some_and(|entry| entry.online_only));
+        let said = |result: Result<(), String>| {
+            assert!(
+                matches!(result, Err(error) if error == ONLINE_ONLY),
+                "expected the online-only refusal"
+            );
+        };
         said(
             xx_core::info::checksums(file, &never, |_| {})
                 .map(|_| ())
@@ -85,7 +98,7 @@ fn look_around(root: &Path, files: &[PathBuf], folders: &[PathBuf]) {
         let source = xx_thumb::Source::of(file).unwrap();
         for mime in ["image/png", "video/mp4"] {
             let thumb = xx_thumb::helper::generate(cache.path(), FLAVOR, &[mime.into()], file);
-            assert_eq!(thumb.unwrap_err().to_string(), ONLINE_ONLY);
+            said(thumb.map(|_| ()).map_err(|error| error.to_string()));
         }
         assert_eq!(
             xx_thumb::cache::lookup(cache.path(), FLAVOR, &source),
@@ -93,7 +106,6 @@ fn look_around(root: &Path, files: &[PathBuf], folders: &[PathBuf]) {
             "a thumbnail is tried again once the file is here"
         );
     }
-    assert!(!downloads_off(), "every guard is gone");
 }
 
 fn items_below(root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -141,12 +153,17 @@ fn looking_around_reads_nothing_that_is_online_only() {
         [root.join("here.txt")]
     );
     assert_eq!(search(&root, "away", false), folders, "names still match");
-    let never = Arc::new(AtomicBool::new(false));
-    let total = xx_du::total_size(std::slice::from_ref(&root), 0, &never, |_| {});
-    assert_eq!((total.files, total.dirs, total.unreadable), (5, 1, 1));
-    let tree = xx_du::scan_path(&root, &Default::default(), &never, |_, _| {});
-    let errors: Vec<_> = tree.errors.iter().map(|e| e.message.as_str()).collect();
-    assert_eq!(errors, [ONLINE_ONLY]);
+    // Windows disk usage reads the file attributes from native directory batches.
+    // The Windows fixture below supplies those attributes through Cloud Files.
+    #[cfg(unix)]
+    {
+        let never = Arc::new(AtomicBool::new(false));
+        let total = xx_du::total_size(std::slice::from_ref(&root), 0, &never, |_| {});
+        assert_eq!((total.files, total.dirs, total.unreadable), (5, 1, 1));
+        let tree = xx_du::scan_path(&root, &Default::default(), &never, |_, _| {});
+        let errors: Vec<_> = tree.errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(errors, [ONLINE_ONLY]);
+    }
 
     // Downloaded: everything is read again, and nothing empty was remembered.
     drop(pretend);
@@ -225,12 +242,103 @@ fn looking_around_a_windows_cloud_folder_downloads_nothing() {
 
     // A folder whose list isn't here either.
     let unlisted = cloud.unlisted_folder("unlisted").unwrap();
-    println!("its metadata: {:?}", std::fs::symlink_metadata(&unlisted));
-    look_around(&root, &[], &[unlisted]);
+    look_around(&root, &[], std::slice::from_ref(&unlisted));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let tree = xx_du::scan_path(&root, &Default::default(), &cancel, |_, _| {});
+    let unlisted = tree
+        .find(&unlisted)
+        .expect("the unlisted folder is visible");
+    assert_eq!(tree.class(unlisted), xx_du::Class::OnlineOnly);
+    assert_eq!(tree.children(unlisted).count(), 0);
     assert_eq!((cloud.downloads(), cloud.listings()), (0, 0));
 
+    let residency = || {
+        xx_winapi::cloud::residency(&files[2])
+            .unwrap()
+            .unwrap()
+            .bytes
+    };
+    assert_eq!(residency(), 0);
     assert_eq!(std::fs::read(&files[2]).unwrap(), b"xxplorer");
     assert_eq!(cloud.downloads(), 1, "the count works");
+    assert!(
+        residency() > 0,
+        "Cloud Files recorded the deliberate download"
+    );
+}
+
+/// Read-only T-CLOUD-01 for an existing provider. Restrict content probes to the selected
+/// fully online placeholders and do not walk the sync root's subdirectories.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a listed Windows sync folder with online-only files in XXPLORER_CLOUD_FOLDER"]
+fn live_windows_placeholders_stay_online_only() {
+    use xx_search::query::Probe;
+    use xx_winapi::cloud::residency;
+
+    let root =
+        PathBuf::from(std::env::var_os("XXPLORER_CLOUD_FOLDER").expect("XXPLORER_CLOUD_FOLDER"));
+    assert!(
+        xx_winapi::cloud::provider(&root).is_some(),
+        "the folder needs a Cloud Files provider"
+    );
+    assert!(
+        !online_only(&root),
+        "the folder listing must already be local"
+    );
+    let files: Vec<_> = std::fs::read_dir(&root)
+        .expect("read the local listing")
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let meta = entry.metadata().ok()?;
+            let path = entry.path();
+            if !meta.is_file() || meta.len() == 0 || !cloud::is_online_only(&path, &meta) {
+                return None;
+            }
+            let before = residency(&path).ok()??;
+            (before.bytes == 0).then_some((path, before, meta.len()))
+        })
+        .collect();
+    assert!(
+        !files.is_empty(),
+        "the folder needs a fully online placeholder file"
+    );
+    let mut search = xx_search::FileProbe::new(u64::MAX);
+    let cancel = Arc::new(AtomicBool::new(false));
+    for (path, before, length) in &files {
+        assert_eq!(
+            residency(path).expect("measure the placeholder"),
+            Some(*before)
+        );
+        look_at_files(std::slice::from_ref(path));
+        assert!(!search.contains(path, "xxplorer residency probe"));
+        let total = xx_du::total_size(std::slice::from_ref(path), 0, &cancel, |_| {});
+        assert_eq!(
+            (total.files, total.bytes, total.unreadable),
+            (1, *length, 0)
+        );
+        assert_eq!(
+            total.allocated, 0,
+            "disk usage must not allocate placeholder contents"
+        );
+        let tree = xx_du::scan_path(path, &xx_du::ScanOptions::default(), &cancel, |_, _| {});
+        assert!(tree.info.complete, "could not scan the placeholder");
+        assert_eq!(tree.class(xx_du::ROOT), xx_du::Class::OnlineOnly);
+        assert_eq!(tree.size(xx_du::ROOT, xx_du::SizeMode::Apparent), *length);
+        assert_eq!(tree.size(xx_du::ROOT, xx_du::SizeMode::Allocated), 0);
+        assert!(xx_sys::cloud::status(path).is_some());
+    }
+    for (path, before, _) in &files {
+        assert_eq!(
+            residency(path).expect("recheck the placeholder"),
+            Some(*before)
+        );
+        assert!(online_only(path), "the file stopped being online only");
+    }
+    println!(
+        "{} live placeholder files stayed online only with zero resident bytes",
+        files.len()
+    );
 }
 
 /// Try it on the real thing:

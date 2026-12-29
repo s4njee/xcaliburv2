@@ -748,8 +748,11 @@ impl CleanCommand {
         let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
-        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-        if let Some(home) = std::env::var_os(home).map(PathBuf::from) {
+        #[cfg(windows)]
+        let home = xx_core::dirs::windows::profile().ok();
+        #[cfg(unix)]
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Some(home) = home {
             dirs.extend([
                 home.join(".cargo/bin"),
                 home.join(".local/bin"),

@@ -140,6 +140,43 @@ fn sparse_allocation_hidden_and_offline_are_read_from_metadata_only() -> io::Res
 }
 
 #[test]
+fn cloud_scan_reports_online_only_entries_without_asking_the_provider() -> io::Result<()> {
+    use xx_winapi::test_cloud::Cloud;
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let cloud = Cloud::new(&root)?;
+    let payload = b"only available from the provider";
+    let away = cloud.file("online.txt", payload)?;
+    let folder = cloud.unlisted_folder("unlisted")?;
+    let local = root.join("local.txt");
+    fs::write(&local, b"local data")?;
+
+    let tree = scanned(&root, false);
+    assert!(tree.info.complete, "{:?}", tree.errors);
+    let online = tree.find(&away).expect("the online file is listed");
+    let unlisted = tree.find(&folder).expect("the unlisted folder is visible");
+    assert_eq!(tree.class(online), Class::OnlineOnly);
+    assert_eq!(tree.class(unlisted), Class::OnlineOnly);
+    assert_eq!(
+        tree.own_size(online, SizeMode::Apparent),
+        payload.len() as u64
+    );
+    assert_eq!(tree.own_size(online, SizeMode::Allocated), 0);
+    assert_eq!(tree.children(unlisted).count(), 0);
+    assert_eq!(
+        tree.own_size(tree.find(&local).unwrap(), SizeMode::Apparent),
+        10
+    );
+    assert_eq!((cloud.downloads(), cloud.listings()), (0, 0));
+
+    // A deliberate read after scanning proves the fixture was still online only.
+    assert_eq!(fs::read(away)?, payload);
+    assert_eq!(cloud.downloads(), 1);
+    Ok(())
+}
+
+#[test]
 fn ntfs_compressed_file_reports_physical_space() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
     let plain = tmp.path().join("compressible.dat");

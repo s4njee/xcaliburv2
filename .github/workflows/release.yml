@@ -26,6 +26,8 @@ on:
       - 'xxplorer/scripts/package-windows.ps1'
       - 'xxplorer/scripts/third-party-notices.py'
       - 'xxplorer/scripts/try-installer.ps1'
+      - 'xxplorer/scripts/windows-msi-metadata.ps1'
+      - 'xxplorer/scripts/windows-authenticode.ps1'
   workflow_dispatch:
 
 permissions:
@@ -310,7 +312,7 @@ jobs:
         shell: pwsh
         run: |
           $name = 'xxplorer-windows-x86_64.msi'
-          xxplorer/scripts/try-installer.ps1 "$env:RUNNER_TEMP/old/$name" "$env:RUNNER_TEMP/out/$name"
+          xxplorer/scripts/try-installer.ps1 "$env:RUNNER_TEMP/old/$name" "$env:RUNNER_TEMP/out/$name" -Sbom "$env:RUNNER_TEMP/out/xxplorer-windows-x86_64.cdx.json"
       - uses: actions/upload-artifact@v7
         with:
           name: xxplorer-windows-x86_64
@@ -337,7 +339,7 @@ jobs:
         run: |
           cd files
           # It isn't signed yet.
-          rm -f xxplorer-windows-x86_64.msi
+          rm -f xxplorer-windows-x86_64.msi xxplorer-windows-x86_64.cdx.json
           # A release never goes out with a platform missing.
           for file in xs-linux-x86_64.tar.gz xs-linux-aarch64.tar.gz xs-macos-universal.tar.gz \
               xtop-linux-x86_64.tar.gz xtop-linux-aarch64.tar.gz xtop-macos-universal.tar.gz \

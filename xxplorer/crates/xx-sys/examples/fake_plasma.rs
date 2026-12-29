@@ -56,7 +56,7 @@ fn paste_text() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn main() {
     eprintln!("This example uses Plasma and Wayland.");
 }

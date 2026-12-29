@@ -12,12 +12,12 @@ pub fn resolve_open_argument(arg: &OsStr) -> io::Result<PathBuf> {
     // `"C:\"` on a command line, as Explorer writes a drive, arrives as `C:"`. No name has that
     // character.
     let drive;
-    let arg = match arg.to_str().and_then(|text| text.strip_suffix('"')) {
-        Some(text) => {
-            drive = format!("{text}\\");
+    let arg = match arg.as_encoded_bytes() {
+        [letter, b':', b'"'] if letter.is_ascii_alphabetic() => {
+            drive = format!("{}:\\", char::from(*letter));
             OsStr::new(&drive)
         }
-        None => arg,
+        _ => arg,
     };
     if !arg
         .as_encoded_bytes()

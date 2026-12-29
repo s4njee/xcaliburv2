@@ -7,11 +7,15 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetPixel, ReleaseDC, SRCCOPY,
-    SelectObject,
+    ScreenToClient, SelectObject,
+};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, GetClipboardSequenceNumber,
+    OpenClipboard,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -23,11 +27,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_SPACE, VK_TAB, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
-    SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SWP_NOACTIVATE, SendMessageTimeoutW,
-    SetCursorPos, SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WM_CLOSE,
-    WM_SETTINGCHANGE,
+    EnumWindows, GA_ROOTOWNER, GetAncestor, GetClassNameW, GetClientRect, GetForegroundWindow,
+    GetSystemMetrics, GetTitleBarInfo, GetWindowTextW, GetWindowThreadProcessId, HTCAPTION,
+    HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, IsZoomed, PostMessageW, SM_CXSCREEN,
+    SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SWP_NOACTIVATE,
+    SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos, SystemParametersInfoW,
+    TITLEBARINFO, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WindowFromPoint,
 };
 use windows_sys::core::BOOL;
 use xx_core::session::SessionStore;
@@ -35,6 +41,10 @@ use xx_sys::windows_app::{Instance, Service};
 use xx_winapi::known_folders::KnownFolder;
 use xx_winapi::{taskbar, virtual_files};
 
+#[path = "support/browser_drag.rs"]
+mod browser_drag;
+#[path = "support/display_dpi.rs"]
+mod display_dpi;
 #[path = "support/screen_reader.rs"]
 mod screen_reader;
 
@@ -61,20 +71,47 @@ fn until<T>(what: &str, limit: u64, mut look: impl FnMut() -> Option<T>) -> T {
 
 /// A picture of the screen, into the folder `XXPLORER_TEST_SHOTS` names.
 fn picture(name: &str) {
+    picture_bounds(name, None);
+}
+
+fn picture_bounds(name: &str, bounds: Option<RECT>) {
     let Some(folder) = std::env::var_os("XXPLORER_TEST_SHOTS") else {
         return;
     };
     fs::create_dir_all(&folder).unwrap();
     thread::sleep(Duration::from_secs(2));
     let script = "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-        $b = [Windows.Forms.SystemInformation]::VirtualScreen; \
+        $b = if ($env:SHOT_RECT) { \
+            $xywh = $env:SHOT_RECT.Split(',').ForEach({ [int]$_ }); \
+            [Drawing.Rectangle]::new($xywh[0],$xywh[1],$xywh[2],$xywh[3]) \
+        } else { [Windows.Forms.SystemInformation]::VirtualScreen }; \
         $i = New-Object Drawing.Bitmap $b.Width, $b.Height; \
         [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); \
         $i.Save($env:SHOT)";
-    let taken = Command::new("powershell")
+    let mut command = Command::new("powershell");
+    command
         .args(["-NoProfile", "-Command", script])
         .env("SHOT", Path::new(&folder).join(format!("{name}.png")))
-        .status();
+        .env_remove("SHOT_RECT");
+    if let Some(rect) = bounds {
+        command.env(
+            "SHOT_RECT",
+            format!(
+                "{},{},{},{}",
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top
+            ),
+        );
+    }
+    let taken = command.status();
+    if bounds.is_some() {
+        assert!(
+            taken.as_ref().is_ok_and(|status| status.success()),
+            "picture {name}: {taken:?}"
+        );
+    }
     println!("picture {name}: {taken:?}");
 }
 
@@ -202,12 +239,15 @@ const RIGHT: [u32; 2] = [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP];
 
 /// From a point in the window on the left to the free part of the one on the right.
 fn drag(from: (i32, i32), [down, up]: [u32; 2], what: &str) {
+    drag_to(from, (902, 454), [down, up], what);
+}
+
+fn drag_to(from: (i32, i32), to: (i32, i32), [down, up]: [u32; 2], what: &str) {
     let point = |x, y| {
         // SAFETY: it only moves the pointer.
         unsafe { SetCursorPos(x, y) };
         thread::sleep(Duration::from_millis(60));
     };
-    let to = (902, 454);
     point(from.0, from.1);
     button(down);
     for step in 0..=32 {
@@ -217,6 +257,169 @@ fn drag(from: (i32, i32), [down, up]: [u32; 2], what: &str) {
     picture(what);
     point(to.0, to.1);
     button(up);
+}
+
+/// WIN-D02 and WIN-D04, with a real browser and a loopback-only upload.
+#[test]
+#[ignore = "opens windows and moves the pointer"]
+fn files_are_dragged_to_a_browser_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("Browser drag files");
+    fs::create_dir(&folder).unwrap();
+    let (name, payload) = ("café upload.txt", b"XXplorer browser upload\r\n");
+    fs::write(folder.join(name), payload).unwrap();
+    let site = browser_drag::Site::start().unwrap();
+    let browser = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(|programs| Path::new(&programs).join("Google/Chrome/Application/chrome.exe"))
+        .find(|path| path.is_file())
+        .expect("Google Chrome is needed for the Windows browser drag test");
+    let mut profile = std::ffi::OsString::from("--user-data-dir=");
+    profile.push(root.join("browser profile"));
+    let web = App(Command::new(browser)
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--force-renderer-accessibility",
+        ])
+        .arg(profile)
+        .arg(format!("--app={}", site.url))
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap());
+    let web_window = until("The browser fixture window", 45, || {
+        windows_of(web.0.id())
+            .into_iter()
+            .find(|(_, title)| title.starts_with("XXplorer browser drag fixture"))
+            .map(|(window, _)| window)
+    });
+
+    let app = with_the_keyboard(&folder);
+    let mouse = Mouse::new(&app);
+    // SAFETY: this only queries the primary screen width.
+    let screen_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    assert!(
+        screen_width >= 1024,
+        "The browser drag test needs a 1024 px wide desktop"
+    );
+    let browser_left = (screen_width - 700).min(450);
+    // SAFETY: both handles are of windows started for this fixture.
+    assert_ne!(
+        unsafe {
+            SetWindowPos(
+                web_window,
+                HWND_TOPMOST,
+                browser_left,
+                42,
+                700,
+                610,
+                SWP_NOACTIVATE,
+            )
+        },
+        0
+    );
+    assert_ne!(
+        unsafe { SetWindowPos(mouse.window, HWND_TOPMOST, 0, 0, 710, 610, 0) },
+        0
+    );
+    let click_browser = || {
+        // Click the fixture title bar to activate Chrome without touching its contents.
+        click(browser_left + 470, 66);
+        until("Chrome has focus", 5, || {
+            // SAFETY: no arguments.
+            (unsafe { GetForegroundWindow() } == web_window).then_some(())
+        });
+    };
+    let browser_node = |label| {
+        until(label, 15, || {
+            mouse
+                .reader
+                .read(web_window)
+                .into_iter()
+                .find(|node| node.name == label && node.at.0 > 710)
+                .map(|node| node.at)
+        })
+    };
+    click_browser();
+    let target = browser_node("Upload target");
+    click(260, 430);
+    // SAFETY: no arguments.
+    assert_eq!(unsafe { GetForegroundWindow() }, mouse.window);
+    let source = until("The file name cell", 10, || {
+        mouse.reader.middle(mouse.window, "item", name)
+    });
+    let at_window = |point: (i32, i32)| {
+        // SAFETY: the point is passed by value and neither call keeps the handle.
+        unsafe {
+            GetAncestor(
+                WindowFromPoint(POINT {
+                    x: point.0,
+                    y: point.1,
+                }),
+                GA_ROOTOWNER,
+            )
+        }
+    };
+    assert_eq!(at_window(source), mouse.window, "source at {source:?}");
+    let assert_browser_at = |point| {
+        let mut owner = 0;
+        // SAFETY: the output is writable and the handle is only queried.
+        unsafe { GetWindowThreadProcessId(at_window(point), &mut owner) };
+        assert_eq!(owner, web.0.id(), "Chrome is covered at {point:?}");
+    };
+    assert_browser_at(target);
+    println!("Dragging the file from {source:?} to {target:?}");
+    drag_to(source, target, LEFT, "file dragged to browser");
+    let received = site
+        .uploads
+        .recv_timeout(Duration::from_secs(15))
+        .expect("No upload reached the loopback fixture");
+    assert_eq!(received.name, name);
+    assert_eq!(received.bytes, payload);
+    assert_eq!(received.effect, "copy");
+    assert_eq!(fs::read(folder.join(name)).unwrap(), payload);
+    println!(
+        "Chrome uploaded the original bytes with drop effect {}",
+        received.effect
+    );
+
+    // SAFETY: the test browser window is still live.
+    unsafe { SetWindowPos(web_window, HWND_TOPMOST, browser_left, 42, 700, 610, 0) };
+    click_browser();
+    let image = browser_node("Image to drag");
+    let destination = (284, 440);
+    assert_browser_at(image);
+    assert_eq!(at_window(destination), mouse.window, "image destination");
+    drag_to(
+        image,
+        destination,
+        LEFT,
+        "browser image dragged to xxplorer",
+    );
+    let dropped = until(
+        "The browser-generated image was written as a file",
+        20,
+        || {
+            fs::read_dir(&folder).unwrap().flatten().find_map(|entry| {
+                let path = entry.path();
+                if !path
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+                {
+                    return None;
+                }
+                let bytes = fs::read(&path).ok()?;
+                (bytes.len() >= 33).then_some(bytes)
+            })
+        },
+    );
+    assert_eq!(&dropped[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(&dropped[12..16], b"IHDR");
+    assert_eq!(&dropped[16..24], &[0, 0, 0, 24, 0, 0, 0, 18]);
 }
 
 /// Dragged out of one window, dropped on another: through Windows, as to any program.
@@ -536,6 +739,167 @@ fn press_with_ctrl(key: u16) {
     press_with(&[VK_CONTROL], key);
 }
 
+struct TestClipboard(u32);
+
+impl Drop for TestClipboard {
+    fn drop(&mut self) {
+        // SAFETY: the clipboard stays locked between comparing its sequence and clearing it.
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                if self.0 != 0 && GetClipboardSequenceNumber() == self.0 {
+                    EmptyClipboard();
+                }
+                CloseClipboard();
+            }
+        }
+    }
+}
+
+/// WIN-B07: an actual GPUI editor uses the desktop clipboard in both directions.
+#[test]
+#[ignore = "opens the app and uses the desktop keyboard and clipboard"]
+fn unicode_text_is_copied_and_pasted_in_rename() {
+    let fixture = tempfile::tempdir().unwrap();
+    let folder = xx_core::paths::canonicalize(fixture.path()).unwrap();
+    let marker = folder.file_name().unwrap().to_string_lossy();
+    let original = format!("日本語 Résumé 🧭 {marker}");
+    let renamed = folder.join(format!("{original}.txt"));
+    fs::write(folder.join(&original), b"clipboard fixture").unwrap();
+    let windows = Windows::new();
+    let app = with_the_keyboard_from(
+        windows.command(&[]).env("XXPLORER_MULTI_INSTANCE", "1"),
+        &folder,
+    );
+    let mouse = Mouse::new(&app);
+    let active = || {
+        // SAFETY: no arguments. Only send keystrokes when this test owns the keyboard.
+        assert_eq!(unsafe { GetForegroundWindow() }, mouse.window);
+    };
+    mouse.click(&original);
+    active();
+    press(VK_F2);
+    let editor = || {
+        mouse
+            .reader
+            .read(mouse.window)
+            .into_iter()
+            .find(|node| node.name == "New name" && node.kind == "edit")
+    };
+    until("the rename editor contains the original name", 10, || {
+        (editor()?.value == original).then_some(())
+    });
+    active();
+    // SAFETY: these queries do not open or change the clipboard.
+    let (sequence, formats) = unsafe { (GetClipboardSequenceNumber(), CountClipboardFormats()) };
+    assert!(
+        std::env::var_os("XXPLORER_TEST_ACCOUNT").is_some() || formats == 0,
+        "the desktop clipboard already contains data"
+    );
+    let mut clipboard = TestClipboard(0);
+    press_with_ctrl(b'A'.into());
+    press_with_ctrl(b'C'.into());
+    clipboard.0 = until("the Windows clipboard holds the selected name", 10, || {
+        // SAFETY: the sequence lets the guard identify only the test's clipboard update.
+        let copied = unsafe { GetClipboardSequenceNumber() };
+        (copied != sequence && xx_winapi::clipboard::text().ok()?? == original).then_some(copied)
+    });
+    active();
+    press(VK_DELETE);
+    until("the name field is empty", 10, || {
+        editor()?.value.is_empty().then_some(())
+    });
+    active();
+    press_with_ctrl(b'V'.into());
+    until("paste restored the original Unicode text", 10, || {
+        (editor()?.value == original).then_some(())
+    });
+    active();
+    press(VK_END);
+    write(".txt");
+    press(VK_RETURN);
+    until("the file was renamed using the pasted text", 10, || {
+        renamed.is_file().then_some(())
+    });
+    assert_eq!(fs::read(renamed).unwrap(), b"clipboard fixture");
+    assert!(!folder.join(original).exists());
+}
+
+/// WIN-B07 and WIN-X01: Windows owns the native drag area and Maximize/Snap button.
+#[test]
+#[ignore = "opens a Windows desktop window"]
+fn native_caption_exposes_drag_region_and_maximize_button() {
+    let _dpi = display_dpi::PhysicalPixels::enter();
+    let fixture = tempfile::tempdir().unwrap();
+    let folder = xx_core::paths::canonicalize(fixture.path()).unwrap();
+    let title = folder.file_name().unwrap().to_string_lossy();
+    let windows = Windows::new();
+    let app = App(windows
+        .command(&[&folder])
+        .env("XXPLORER_MULTI_INSTANCE", "1")
+        .spawn()
+        .unwrap());
+    let window = until("the native caption fixture window", 40, || {
+        windows_of(app.0.id())
+            .into_iter()
+            .find_map(|(window, name)| name.starts_with(title.as_ref()).then_some(window))
+    });
+    // SAFETY: only the window belonging to the fixture process is moved.
+    assert_ne!(
+        unsafe {
+            SetWindowPos(
+                window,
+                std::ptr::null_mut(),
+                50,
+                50,
+                900,
+                620,
+                SWP_NOACTIVATE,
+            )
+        },
+        0
+    );
+    let mut caption = TITLEBARINFO {
+        cbSize: size_of::<TITLEBARINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `caption` is a writable structure of the declared size.
+    assert_ne!(unsafe { GetTitleBarInfo(window, &mut caption) }, 0);
+    let RECT {
+        left,
+        top,
+        right,
+        bottom,
+    } = caption.rcTitleBar;
+    assert!(right > left && bottom > top);
+    let (x, y) = ((left + right) / 2, (top + bottom) / 2);
+    let packed = (x as LPARAM & 0xffff) | ((y as LPARAM & 0xffff) << 16);
+    let mut hit = 0;
+    // SAFETY: `WM_NCHITTEST` takes packed screen coordinates and `hit` receives the result.
+    assert_ne!(
+        unsafe {
+            SendMessageTimeoutW(
+                window,
+                WM_NCHITTEST,
+                0,
+                packed,
+                SMTO_ABORTIFHUNG,
+                2000,
+                &mut hit,
+            )
+        },
+        0
+    );
+    assert_eq!(hit as u32, HTCAPTION);
+    let reader = screen_reader::ScreenReader::new();
+    until("the native Maximize button can be invoked", 10, || {
+        reader.invoke(window, "button", "Maximize")
+    });
+    until("the window is maximized", 10, || {
+        // SAFETY: this only reads the fixture window's zoom state.
+        (unsafe { IsZoomed(window) } != 0).then_some(())
+    });
+}
+
 /// Types small letters, spaces, `-`, `.` and `:`.
 fn write(text: &str) {
     for letter in text.bytes() {
@@ -640,6 +1004,154 @@ impl Windows {
             thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+#[cfg(feature = "test-socket")]
+fn frame_samples(report: &Path) -> Vec<(u128, bool)> {
+    let report = fs::read_to_string(report).unwrap_or_default();
+    let (complete, _) = report.rsplit_once('\n').unwrap_or_default();
+    complete
+        .lines()
+        .map(|line| {
+            let (micros, active) = line.split_once('\t').unwrap();
+            (micros.parse().unwrap(), active == "1")
+        })
+        .collect()
+}
+
+#[cfg(feature = "test-socket")]
+fn frame_stats(samples: &[(u128, bool)], start: u128, end: u128, active: bool) -> (u128, u128) {
+    let phase: Vec<_> = samples
+        .iter()
+        .filter(|(time, _)| (start..=end).contains(time))
+        .collect();
+    assert!(
+        phase.len() >= 20,
+        "only {} frames in the interval",
+        phase.len()
+    );
+    assert!(
+        phase.iter().all(|sample| sample.1 == active),
+        "the window changed focus"
+    );
+
+    // Include time lost at the edges of the interval, even if there was no frame there.
+    let mut gaps: Vec<_> = phase.windows(2).map(|pair| pair[1].0 - pair[0].0).collect();
+    gaps.push(phase[0].0 - start);
+    gaps.push(end - phase.last().unwrap().0);
+    gaps.sort_unstable();
+    (gaps[(gaps.len() - 1) * 95 / 100], *gaps.last().unwrap())
+}
+
+/// T-SMB-01. The `folder;stop;start` fixture is shared with `xx-watch/tests/windows_share.rs`.
+#[cfg(feature = "test-socket")]
+#[test]
+#[ignore = "opens a real window and stops the disposable SMB server named by XXPLORER_TEST_DROP"]
+fn frames_continue_while_the_smb_server_is_down() {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+
+    fn now() -> u128 {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_micros()
+    }
+
+    fn server(line: &str) -> bool {
+        xx_core::paths::no_window(Command::new("cmd").args(["/c", line]))
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    struct Restart<'a>(Option<&'a str>);
+    impl Drop for Restart<'_> {
+        fn drop(&mut self) {
+            if let Some(command) = self.0 {
+                let _ = server(command);
+            }
+        }
+    }
+
+    let given = std::env::var("XXPLORER_TEST_DROP").expect("folder;stop;start");
+    let [share, stop, start] = given.splitn(3, ';').collect::<Vec<_>>()[..] else {
+        panic!("XXPLORER_TEST_DROP needs three parts");
+    };
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir_in(share).unwrap();
+    let folder = xx_core::paths::canonicalize(remote.path()).unwrap();
+    fs::write(folder.join("before.txt"), b"before").unwrap();
+    let report = local.path().join("frames.tsv");
+    let windows = Windows::new();
+    let app = App(windows
+        .command(&[&folder])
+        .env("XXPLORER_WINDOWS_TEST_FRAMES", &report)
+        .spawn()
+        .unwrap());
+    windows.expect("show the share", &[shown(&folder, 1, None)]);
+    until("first frame sample", 10, || {
+        frame_samples(&report).last().copied()
+    });
+
+    let baseline_start = now();
+    thread::sleep(Duration::from_secs(3));
+    let baseline_end = now();
+    let mut restart = Restart(Some(start));
+    let outage_start = now();
+    assert!(server(stop), "stop the fixture");
+    let (create, create_result) = mpsc::channel();
+    let during = folder.join("during.txt");
+    thread::spawn(move || {
+        let result = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&during);
+        if let Ok(file) = result {
+            drop(file);
+            let _ = fs::remove_file(during);
+            let _ = create.send(true);
+        } else {
+            let _ = create.send(false);
+        }
+    });
+    assert!(
+        matches!(
+            create_result.recv_timeout(Duration::from_secs(1)),
+            Ok(false) | Err(RecvTimeoutError::Timeout)
+        ),
+        "the fixture still accepts new files"
+    );
+    thread::sleep(Duration::from_secs(4));
+    let outage_end = now();
+    let samples = until("frames through outage", 5, || {
+        let samples = frame_samples(&report);
+        samples.last().filter(|sample| sample.0 > outage_end)?;
+        Some(samples)
+    });
+    assert!(server(start), "restart the fixture");
+    restart.0 = None;
+    let after = folder.join("after.txt");
+    until("the share accepts writes again", 30, || {
+        fs::write(&after, b"after").ok()
+    });
+    windows.expect("show the file after recovery", &[shown(&folder, 2, None)]);
+    drop(app);
+
+    let active = samples
+        .iter()
+        .find(|sample| sample.0 >= baseline_start)
+        .unwrap()
+        .1;
+    let (base_p95, base_max) = frame_stats(&samples, baseline_start, baseline_end, active);
+    let (loss_p95, loss_max) = frame_stats(&samples, outage_start, outage_end, active);
+    println!(
+        "frame gaps in microseconds (active={active}): baseline p95={base_p95}, max={base_max}; outage p95={loss_p95}, max={loss_max}"
+    );
+    assert!(base_max <= 250_000, "the baseline desktop is too busy");
+    assert!(loss_max <= 250_000, "the window stalled during the outage");
+    assert!(
+        loss_p95 <= (2 * base_p95).max(70_000),
+        "frame cadence regressed during the outage"
+    );
 }
 
 /// `m4-ops.sh` on Windows (WIN-CI03): copying to the other pane, a new folder, renaming, the
@@ -1133,7 +1645,8 @@ fn files_are_dragged_to_explorer_and_back() {
     let start = root.join("start");
     fs::create_dir(&start).unwrap();
     let app = with_the_keyboard_and_pipe(&start, windows.key);
-    let own = windows_of(app.0.id())[0].0;
+    let mouse = Mouse::new(&app);
+    let own = mouse.window;
     let names = |folder: &Path| -> Vec<String> {
         (fs::read_dir(folder).unwrap())
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -1157,10 +1670,10 @@ fn files_are_dragged_to_explorer_and_back() {
             fs::write(from.join("a file.txt"), "text").unwrap();
             windows.open(&[&ours]);
             let explorer = Explorer::open(&theirs);
-            let (source, target, point) = if to_explorer {
-                (own, explorer.0, (260, 133))
+            let (source, target) = if to_explorer {
+                (own, explorer.0)
             } else {
-                (explorer.0, own, (350, 180))
+                (explorer.0, own)
             };
             // SAFETY: plain calls with windows that are open.
             unsafe {
@@ -1168,7 +1681,15 @@ fn files_are_dragged_to_explorer_and_back() {
                 SetWindowPos(source, HWND_TOPMOST, 0, 0, 680, 600, 0);
             }
             thread::sleep(Duration::from_secs(2));
-            if !to_explorer {
+            let point = if to_explorer {
+                click(500, 430);
+                // SAFETY: no arguments.
+                assert_eq!(unsafe { GetForegroundWindow() }, own, "{what}");
+                until("The file name cell", 10, || {
+                    mouse.reader.middle(own, "item", "a file.txt")
+                })
+            } else {
+                let point = (350, 180);
                 // Its title bar, to have it in front; the window of the last round may still be
                 // closing. Then the row: Explorer drags one by any part of it once it is selected.
                 let click = |(x, y)| {
@@ -1183,7 +1704,8 @@ fn files_are_dragged_to_explorer_and_back() {
                 let in_front = (0..5).any(|_| click((400, 25)) == source);
                 assert!(in_front, "{what}");
                 assert_eq!(click(point), source, "{what}");
-            }
+                point
+            };
             let hold = |flags| {
                 if let Some(key) = held {
                     key_goes(key, flags);
@@ -1451,6 +1973,56 @@ fn cloud_files_say_how_they_stand() {
     assert_eq!((cloud.downloads(), cloud.listings()), (2, 0));
 }
 
+/// WIN-V06: a failed Download now explains that the provider must be restarted.
+#[test]
+#[ignore = "opens a window and takes the keyboard"]
+fn a_stopped_cloud_provider_is_explained_in_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("Cloud provider fixture");
+    fs::create_dir(&root).unwrap();
+    let mut cloud = xx_winapi::test_cloud::Cloud::new(&root).unwrap();
+    let file = cloud.file("online.txt", b"online").unwrap();
+    cloud.disconnect().unwrap();
+
+    let app = with_the_keyboard(&root);
+    let mouse = Mouse::new(&app);
+    let download = || {
+        mouse.click("online.txt");
+        press_with(&[VK_SHIFT], VK_F10);
+        let (x, y) = until("Download now is offered", 10, || {
+            mouse
+                .reader
+                .middle(mouse.window, "menu item", "Download now")
+        });
+        click(x, y);
+    };
+    download();
+    until("The job explains the stopped provider", 10, || {
+        mouse
+            .reader
+            .read(mouse.window)
+            .iter()
+            .any(|node| {
+                node.kind == "status"
+                    && node
+                        .name
+                        .contains("Open the app that syncs this folder, then try again.")
+            })
+            .then_some(())
+    });
+    assert_eq!((cloud.downloads(), cloud.listings()), (0, 0));
+
+    cloud.connect().unwrap();
+    download();
+    until("The restarted provider downloaded the file", 20, || {
+        (!xx_core::cloud::online_only(&file)).then_some(())
+    });
+    assert_eq!(fs::read(file).unwrap(), b"online");
+    assert_eq!(cloud.downloads(), 1);
+}
+
 /// WIN-P06: a provider's folder that is in Windows' list, as OneDrive's is, is in the sidebar, and
 /// what a search finds in it is marked there.
 #[test]
@@ -1538,7 +2110,65 @@ fn cloud_folders_are_in_the_sidebar_and_in_searches() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
-/// WIN-T04: "Rotate Right" in the menu changes the picture in place, and Ctrl+Z puts it back.
+/// A new tag from the menu goes to the file, shows in the sidebar and finds the file again.
+#[test]
+#[ignore = "opens a window and takes the keyboard and the mouse"]
+fn a_file_is_tagged_and_found_by_its_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let file = work.join("letter.txt");
+    fs::write(&file, "x").unwrap();
+    let before = fs::metadata(&file).unwrap().modified().unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &work.display().to_string(), 1);
+    let item = |name: &str| {
+        let at = until(name, 10, || {
+            // One with a tick is no "menu item" to Windows.
+            mouse.find(name, false)
+        });
+        click(at.0, at.1);
+        thread::sleep(Duration::from_millis(500));
+    };
+    mouse.menu_at(mouse.wait("letter.txt", false));
+    item("Tags");
+    picture("tags menu");
+    item("New tag…");
+    // Nobody else has this one.
+    let tag = format!("test{}", windows.key);
+    answer(&tag);
+    until("the tag", 15, || {
+        (xx_core::tags::read(&file) == [tag.as_str()]).then_some(())
+    });
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), before);
+    picture("tagged");
+    mouse.sidebar(&tag);
+    let found = until("the file by its tag", 60, || {
+        let lines = windows.pipe.locations().unwrap_or_default();
+        let line = lines.first()?.clone();
+        (line.starts_with("search:") && line.split('\t').nth(1) == Some("1")).then_some(line)
+    });
+    assert!(found.contains(&format!("?tag:{tag}")), "{found}");
+    mouse.wait("letter.txt", false);
+    picture("found by its tag");
+
+    windows.open(&[&work]);
+    windows.counts("back", &work.display().to_string(), 1);
+    mouse.menu_at(mouse.wait("letter.txt", false));
+    item("Tags");
+    picture("ticked tag");
+    item(&tag);
+    until("no tag", 15, || {
+        xx_core::tags::read(&file).is_empty().then_some(())
+    });
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
+/// WIN-T04: Rotate Right changes the picture in place, and Ctrl+Z after restarting puts it back.
 #[test]
 #[ignore = "opens a window, and takes the keyboard and the mouse"]
 fn a_picture_is_turned_and_turned_back() {
@@ -1552,7 +2182,7 @@ fn a_picture_is_turned_and_turned_back() {
     fs::copy(windows.join("Web/Wallpaper/Windows/img0.jpg"), &path).unwrap();
     let before = fs::read(&path).unwrap();
     let windows = Windows::new();
-    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let app = with_the_keyboard_and_pipe(&work, windows.key);
     let mouse = Mouse::new(&app);
     windows.counts("the folder", &work.display().to_string(), 1);
     mouse.menu_at(mouse.wait("photo.jpg", false));
@@ -1569,6 +2199,9 @@ fn a_picture_is_turned_and_turned_back() {
     assert!(turned.len() < before.len() + 1000);
     thread::sleep(Duration::from_secs(1));
     picture("turned");
+    drop(app);
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    windows.counts("the folder after restart", &work.display().to_string(), 1);
     press_with_ctrl(b'Z'.into());
     until("Undo", 15, || {
         fs::read(&path).is_ok_and(|now| now == before).then_some(())
@@ -1635,64 +2268,6 @@ fn a_shortcut_to_a_folder_opens_here_and_leads_elsewhere() {
     press(VK_END);
     press(VK_RETURN);
     windows.counts("through it again", &new_shown, 1);
-    assert!(app.0.try_wait().unwrap().is_none());
-}
-
-/// A new tag from the menu goes to the file, shows in the sidebar and finds the file again.
-#[test]
-#[ignore = "opens a window and takes the keyboard and the mouse"]
-fn a_file_is_tagged_and_found_by_its_tag() {
-    let dir = tempfile::tempdir().unwrap();
-    let work = xx_core::paths::canonicalize(dir.path())
-        .unwrap()
-        .join("work");
-    fs::create_dir(&work).unwrap();
-    let file = work.join("letter.txt");
-    fs::write(&file, "x").unwrap();
-    let before = fs::metadata(&file).unwrap().modified().unwrap();
-    let windows = Windows::new();
-    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
-    let mouse = Mouse::new(&app);
-    windows.counts("the folder", &work.display().to_string(), 1);
-    let item = |name: &str| {
-        let at = until(name, 10, || {
-            // One with a tick is no "menu item" to Windows.
-            mouse.find(name, false)
-        });
-        click(at.0, at.1);
-        thread::sleep(Duration::from_millis(500));
-    };
-    mouse.menu_at(mouse.wait("letter.txt", false));
-    item("Tags");
-    picture("tags menu");
-    item("New tag…");
-    // Nobody else has this one.
-    let tag = format!("test{}", windows.key);
-    answer(&tag);
-    until("the tag", 15, || {
-        (xx_core::tags::read(&file) == [tag.as_str()]).then_some(())
-    });
-    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), before);
-    picture("tagged");
-    mouse.sidebar(&tag);
-    let found = until("the file by its tag", 60, || {
-        let lines = windows.pipe.locations().unwrap_or_default();
-        let line = lines.first()?.clone();
-        (line.starts_with("search:") && line.split('\t').nth(1) == Some("1")).then_some(line)
-    });
-    assert!(found.contains(&format!("?tag:{tag}")), "{found}");
-    mouse.wait("letter.txt", false);
-    picture("found by its tag");
-
-    windows.open(&[&work]);
-    windows.counts("back", &work.display().to_string(), 1);
-    mouse.menu_at(mouse.wait("letter.txt", false));
-    item("Tags");
-    picture("ticked tag");
-    item(&tag);
-    until("no tag", 15, || {
-        xx_core::tags::read(&file).is_empty().then_some(())
-    });
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
@@ -1902,8 +2477,7 @@ fn an_archive_is_extracted_and_undone() {
     files_to_look_at(&made);
     fs::rename(made.join("hello.zip"), folder.join("hello.zip")).unwrap();
     let mut app = with_the_keyboard(&folder);
-    press(b'H'.into());
-    thread::sleep(Duration::from_millis(1300));
+    Mouse::new(&app).click("hello.zip");
     press_with_ctrl(b'K'.into());
     thread::sleep(Duration::from_millis(500));
     for letter in "EXTRACT HERE".bytes() {
@@ -1955,9 +2529,11 @@ fn archives_are_extracted_with_a_password_and_a_name() {
         names.sort();
         names
     };
-    let command = |archive: u8, words: &str| {
-        press(archive.into());
-        thread::sleep(Duration::from_millis(1300));
+    let both = ["hello.zip", "secret.zip"];
+    let mut app = with_the_keyboard(&folder);
+    let mouse = Mouse::new(&app);
+    let command = |archive: &str, words: &str| {
+        mouse.click(archive);
         press_with_ctrl(b'K'.into());
         thread::sleep(Duration::from_millis(500));
         write(words);
@@ -1965,19 +2541,29 @@ fn archives_are_extracted_with_a_password_and_a_name() {
         press(VK_RETURN);
         thread::sleep(Duration::from_secs(2));
     };
-    let both = ["hello.zip", "secret.zip"];
-    let mut app = with_the_keyboard(&folder);
-
-    command(b'S', "EXTRACT HERE");
+    command("secret.zip", "EXTRACT HERE");
+    let password = |value, prompt: &str| {
+        until("The password prompt is ready", 10, || {
+            mouse
+                .reader
+                .read(mouse.window)
+                .iter()
+                .any(|node| node.name.contains(prompt))
+                .then_some(())
+        });
+        let (x, y) = until("The password field", 10, || {
+            mouse.reader.middle(mouse.window, "edit", "Password")
+        });
+        click(x, y);
+        write(value);
+        mouse.click("Extract");
+    };
     picture("extract password");
     assert_eq!(names(), both, "nothing without the password");
-    write("NOPE");
-    press(VK_RETURN);
-    thread::sleep(Duration::from_secs(2));
+    password("NOPE", "This archive needs a password");
     picture("extract wrong password");
     assert_eq!(names(), both, "nothing with a wrong password");
-    write("HORSE");
-    press(VK_RETURN);
+    password("HORSE", "The password is wrong");
     let file = folder.join(r"secret\a.txt");
     until("The locked files", 20, || file.exists().then_some(()));
     assert_eq!(fs::read(&file).unwrap(), b"kept to yourself");
@@ -1986,7 +2572,7 @@ fn archives_are_extracted_with_a_password_and_a_name() {
     press(VK_ESCAPE);
     thread::sleep(Duration::from_secs(1));
 
-    command(b'H', "EXTRACT TO");
+    command("hello.zip", "EXTRACT TO");
     picture("extract to");
     // Browse, the box for a folder of its own, its name.
     for _ in 0..3 {
@@ -2012,6 +2598,117 @@ fn archives_are_extracted_with_a_password_and_a_name() {
     assert!(app.0.try_wait().unwrap().is_none());
     // The password isn't kept anywhere.
     holds_no(b"horse", &xx_core::paths::state_home().join("xxplorer"));
+}
+
+/// WIN-A05: test and extract a split archive starting at its last volume.
+#[test]
+#[ignore = "opens a window and takes the keyboard"]
+fn a_split_archive_is_tested_and_retried_after_a_missing_volume() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let (made, folder) = (root.join("made"), root.join("split archives"));
+    fs::create_dir(&made).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let members = [
+        ("one.txt", b"the first member"),
+        ("two.txt", b"the other member"),
+    ];
+    for (name, bytes) in members {
+        fs::write(made.join(name), bytes).unwrap();
+    }
+    assert!(
+        Command::new("tar")
+            .args(["-a", "-cf", "split.zip", "one.txt", "two.txt"])
+            .current_dir(&made)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let archive = fs::read(made.join("split.zip")).unwrap();
+    let parts: Vec<_> = archive.chunks(archive.len().div_ceil(3)).collect();
+    let names = ["split.zip.001", "split.zip.002", "split.zip.003"];
+    assert_eq!(parts.len(), names.len());
+    for (name, part) in names.into_iter().zip(&parts) {
+        fs::write(folder.join(name), part).unwrap();
+    }
+
+    let app = with_the_keyboard(&folder);
+    let mouse = Mouse::new(&app);
+    let command = |words| {
+        mouse.click(names[2]);
+        until("The last volume is selected", 10, || {
+            mouse
+                .reader
+                .read(mouse.window)
+                .iter()
+                .any(|node| node.name == names[2] && node.selected)
+                .then_some(())
+        });
+        press_with_ctrl(b'K'.into());
+        thread::sleep(Duration::from_millis(500));
+        write(words);
+        thread::sleep(Duration::from_millis(500));
+        press(VK_RETURN);
+    };
+    let console = |what, words: &[&str]| {
+        until(what, 20, || {
+            let nodes = mouse.reader.read(mouse.window);
+            words
+                .iter()
+                .all(|word| nodes.iter().any(|node| node.name.contains(word)))
+                .then_some(())
+        });
+    };
+
+    command("TEST ARCHIVE");
+    console(
+        "The integrity check passed",
+        &["Extraction log", "one.txt", "two.txt", "no errors found"],
+    );
+    assert_eq!(
+        fs::read_dir(&folder).unwrap().count(),
+        3,
+        "Test writes no files here"
+    );
+    press(VK_ESCAPE);
+    until("The test console closed", 10, || {
+        (!mouse
+            .reader
+            .read(mouse.window)
+            .iter()
+            .any(|node| node.name == "Extraction log"))
+        .then_some(())
+    });
+
+    fs::remove_file(folder.join(names[1])).unwrap();
+    until("The file list noticed the missing volume", 20, || {
+        let nodes = mouse.reader.read(mouse.window);
+        let has = |name| nodes.iter().any(|node| node.name == name);
+        (has(names[2]) && !has(names[1])).then_some(())
+    });
+    command("EXTRACT HERE");
+    console(
+        "The console identifies the missing volume",
+        &["split.zip.002", "nothing was published"],
+    );
+    assert_eq!(
+        fs::read_dir(&folder).unwrap().count(),
+        2,
+        "No output from an incomplete set"
+    );
+
+    fs::write(folder.join(names[1]), parts[1]).unwrap();
+    mouse.click("Retry");
+    let out = folder.join("split");
+    until("The split archive was extracted", 20, || {
+        out.join("two.txt").is_file().then_some(())
+    });
+    for (name, bytes) in members {
+        assert_eq!(fs::read(out.join(name)).unwrap(), bytes);
+    }
+    for (name, part) in names.into_iter().zip(parts) {
+        assert_eq!(fs::read(folder.join(name)).unwrap(), part);
+    }
 }
 
 fn click(x: i32, y: i32) {
@@ -2114,8 +2811,16 @@ const SIDEBAR: i32 = 230;
 
 impl Mouse {
     fn new(app: &App) -> Self {
+        // The keyboard launcher may also restore other windows from the session.
+        // SAFETY: no arguments. Only use the handle after checking that the test app owns it.
+        let window = unsafe { GetForegroundWindow() };
+        assert!(
+            windows_of(app.0.id())
+                .iter()
+                .any(|(hwnd, _)| *hwnd == window)
+        );
         Self {
-            window: windows_of(app.0.id())[0].0,
+            window,
             reader: screen_reader::ScreenReader::new(),
         }
     }
@@ -2322,45 +3027,6 @@ fn my_computer_shows_folders_drives_and_pinned_files() {
     until("Documents", 15, || {
         let lines = windows.pipe.locations().ok()?;
         lines[0].starts_with(&there).then_some(())
-    });
-    assert!(app.0.try_wait().unwrap().is_none());
-}
-
-/// A drive's health is a page of its Properties (WIN-H07).
-#[test]
-#[ignore = "opens a window, and takes the keyboard and the mouse"]
-fn a_drive_says_how_it_is() {
-    let drive = Path::new(r"C:\");
-    let Some(tools) = xx_sys::drive_tools::windows_drive_tools(drive) else {
-        println!("the drive of this computer says nothing about its health");
-        return;
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
-    let windows = Windows::new();
-    let mut app = with_the_keyboard_and_pipe(&root, windows.key);
-    let mouse = Mouse::new(&app);
-    windows.counts("the folder", &root.display().to_string(), 0);
-    // Its name is the volume's own, or "Local Disk".
-    let at = until("the drive", 15, || {
-        let nodes = mouse.reader.read(mouse.window);
-        let mut nodes = nodes.into_iter().filter(|node| node.at.0 < SIDEBAR);
-        nodes
-            .find(|node| node.name.contains("C:"))
-            .map(|node| node.at)
-    });
-    mouse.menu_at(at);
-    mouse.click("Properties");
-    mouse.click("Drive");
-    thread::sleep(Duration::from_secs(1));
-    picture("drive health");
-    // The temperature may change meanwhile.
-    let disk = &tools.drives[0];
-    let said = format!("{}: {}", disk.name, disk.verdict.label());
-    until("the health", 10, || {
-        let nodes = mouse.reader.read(mouse.window);
-        let mut nodes = nodes.into_iter();
-        nodes.find(|node| node.name.starts_with(&said)).map(|_| ())
     });
     assert!(app.0.try_wait().unwrap().is_none());
 }
@@ -2699,6 +3365,16 @@ fn the_programs_have_their_icon_and_details() {
             "DiskUsage",
             "xxplorer Disk Usage",
         ),
+        (
+            env!("CARGO_BIN_EXE_xximg"),
+            "DiskImager",
+            "xxplorer Disk Imager",
+        ),
+        (
+            env!("CARGO_BIN_EXE_xxplorer-thumbnailer"),
+            "Xxplorer",
+            "xxplorer Thumbnailer",
+        ),
     ] {
         let bytes = fs::read(program).unwrap();
         for size in [16, 256] {
@@ -2724,6 +3400,51 @@ fn the_programs_have_their_icon_and_details() {
             String::from_utf8_lossy(&out.stdout).trim(),
             format!("{title}|xxplorer|{}", env!("CARGO_PKG_VERSION"))
         );
+        let manifest = embedded_manifest(program);
+        for (setting, expected) in [
+            ("long paths", ">true</longPathAware>"),
+            ("DPI awareness", ">PerMonitorV2</dpiAwareness>"),
+            ("execution level", "level=\"asInvoker\""),
+            ("supported OS", "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"),
+        ] {
+            assert!(
+                manifest.contains(expected),
+                "{program} manifest lacks {setting}"
+            );
+        }
+    }
+}
+
+fn embedded_manifest(program: &str) -> String {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{
+        FindResourceW, LOAD_LIBRARY_AS_DATAFILE, LoadLibraryExW, LoadResource, LockResource,
+        SizeofResource,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::RT_MANIFEST;
+
+    let wide: Vec<_> = program.encode_utf16().chain([0]).collect();
+    // Win32 interprets this argument as resource ID 1, the process manifest.
+    let application_manifest = std::ptr::without_provenance::<u16>(1);
+    // SAFETY: the path is NUL-terminated. The executable is mapped as data without running
+    // its code. Each handle is checked, and the resource is copied before the module is freed.
+    unsafe {
+        let module = LoadLibraryExW(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_AS_DATAFILE,
+        );
+        assert!(!module.is_null(), "could not open resources in {program}");
+        let resource = FindResourceW(module, application_manifest, RT_MANIFEST);
+        assert!(!resource.is_null(), "{program} has no application manifest");
+        let size = SizeofResource(module, resource) as usize;
+        let data = LoadResource(module, resource);
+        assert!(!data.is_null(), "could not load the manifest in {program}");
+        let data = LockResource(data).cast::<u8>();
+        assert!(!data.is_null(), "could not read the manifest in {program}");
+        let manifest = std::slice::from_raw_parts(data, size).to_vec();
+        assert_ne!(FreeLibrary(module), 0);
+        String::from_utf8(manifest).expect("the application manifest is UTF-8")
     }
 }
 
@@ -2944,6 +3665,403 @@ fn the_window_follows_windows_settings() {
     fs::remove_file(config).unwrap();
 }
 
+/// Windows equivalent of properties-tabs.sh (WIN-V05).
+#[test]
+#[ignore = "opens Windows desktop windows and uses the mouse and keyboard"]
+fn properties_show_folder_totals_file_checksums_and_security() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let folder = root.join("Photos");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("first.txt"), [b'a'; 8192]).unwrap();
+    fs::write(folder.join("second.txt"), [b'b'; 8192]).unwrap();
+    let stem = format!("properties-{}", root.file_name().unwrap().to_string_lossy());
+    let name = format!("{stem}.txt");
+    fs::write(root.join(&name), b"abc").unwrap();
+
+    let app = with_the_keyboard(&root);
+    let window = windows_of(app.0.id())[0].0;
+    let reader = screen_reader::ScreenReader::new();
+    let activate = |kind, name| {
+        let (x, y) = until(name, 10, || reader.middle(window, kind, name));
+        click(x, y);
+    };
+    let expect = |what: &str, predicate: &dyn Fn(&screen_reader::Node) -> bool| {
+        until(what, 10, || {
+            reader.read(window).iter().any(predicate).then_some(())
+        });
+    };
+    activate("option", "Photos");
+    press_with(&[VK_MENU], VK_RETURN);
+    expect("Folder total", &|n| n.name.contains("2 files"));
+    expect("Folder allocation", &|n| n.name.ends_with(" on disk"));
+    press(VK_ESCAPE);
+
+    press_with_ctrl(0x41); // A
+    press_with(&[VK_MENU], VK_RETURN);
+    expect("Selected file and folder", &|n| {
+        n.name == "Selected: 1 folder, 1 file"
+    });
+    expect("Combined total", &|n| {
+        n.name.starts_with("Size: ") && n.name.contains("3 files")
+    });
+    press(VK_ESCAPE);
+
+    activate("option", &name);
+    press_with(&[VK_MENU], VK_RETURN);
+    expect("File owner", &|n| n.name.starts_with("Owner: "));
+    expect("Effective access", &|n| {
+        n.name == "Permissions: You can read, change and delete it"
+    });
+    activate("tab item", "Checksums");
+    activate("button", "Calculate checksums");
+    expect("SHA-256 of abc", &|n| {
+        n.name == "SHA-256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    });
+
+    activate("tab item", "General");
+    activate("button", "Windows Properties…");
+    let dialog = until("Windows Properties for the fixture", 10, || {
+        [&name, &stem].into_iter().find_map(|name| {
+            let title: Vec<_> = format!("{name} Properties")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            // SAFETY: the class and the fixture's exact title are NUL-terminated.
+            let window = unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(
+                    windows_sys::w!("#32770"),
+                    title.as_ptr(),
+                )
+            };
+            (!window.is_null()).then_some(window)
+        })
+    });
+    let _close = Explorer(dialog);
+    until("Select Security in the native dialog", 10, || {
+        reader.select_tab(dialog, "Security")
+    });
+    until("Advanced security in the native dialog", 10, || {
+        reader.middle(dialog, "button", "Advanced")
+    });
+}
+
+/// Windows Drive Properties shows health and opens the native Tools page (WIN-H07).
+#[test]
+#[ignore = "opens a Windows desktop window"]
+fn drive_properties_show_the_storage_providers_health() {
+    let mount = std::env::var_os("XXPLORER_TEST_HEALTH_ROOT").map_or_else(
+        || xx_core::paths::root_of(&KnownFolder::Windows.path().unwrap()).to_owned(),
+        PathBuf::from,
+    );
+    let mounted = xx_sys::mounts::current_volumes()
+        .into_iter()
+        .find(|volume| volume.mount_point.as_ref() == Some(&mount))
+        .expect("the local drive is listed");
+    let label = mounted.label;
+    let tools = xx_sys::drive_tools::windows_drive_tools(&mount).expect("a local Windows mount");
+    let health: Vec<_> = if tools.drives.is_empty() {
+        vec!["Status: Not reported".to_owned()]
+    } else {
+        tools
+            .drives
+            .iter()
+            .map(|drive| format!("{}: {}", drive.name, drive.verdict.label()))
+            .collect()
+    };
+    let telemetry = match tools.drives.as_slice() {
+        [drive] if drive.worn_percent.is_some() => Some(drive),
+        _ => None,
+    };
+    if std::env::var_os("XXPLORER_TEST_REQUIRE_NVME").is_some() {
+        assert!(
+            telemetry.is_some(),
+            "expected a native NVMe log for this drive"
+        );
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(fixture.path()).unwrap();
+    fs::create_dir(root.join("ordinary folder")).unwrap();
+    let windows = Windows::new();
+    let app = App(windows
+        .command(&[&root])
+        .env("XXPLORER_MULTI_INSTANCE", "1")
+        .spawn()
+        .unwrap());
+    let title = root.file_name().unwrap().to_string_lossy();
+    let window = until("the test window", 40, || {
+        windows_of(app.0.id())
+            .into_iter()
+            .find(|(_, name)| name.starts_with(title.as_ref()))
+            .map(|(window, _)| window)
+    });
+    // SAFETY: this positions only the window created by the test.
+    assert_ne!(
+        unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 1000, 820, 0) },
+        0
+    );
+    // SAFETY: this activates only the window created by the test.
+    unsafe { SetForegroundWindow(window) };
+    let client_point = |(x, y)| {
+        let mut point = POINT { x, y };
+        let mut client = RECT::default();
+        // SAFETY: convert UI Automation's screen coordinates for the owned fixture window.
+        unsafe {
+            assert_ne!(ScreenToClient(window, &mut point), 0);
+            assert_ne!(GetClientRect(window, &mut client), 0);
+        }
+        ((0..client.right).contains(&point.x) && (0..client.bottom).contains(&point.y))
+            .then_some(point)
+    };
+    let click_control = |point: POINT, messages: [u32; 2]| {
+        let x = i16::try_from(point.x).unwrap();
+        let y = i16::try_from(point.y).unwrap();
+        let position = LPARAM::from(x) | (LPARAM::from(y) << 16);
+        for message in messages {
+            // SAFETY: each mouse message and its coordinates go to the fixture window.
+            assert_ne!(unsafe { PostMessageW(window, message, 0, position) }, 0);
+        }
+    };
+    let left = [WM_LBUTTONDOWN, WM_LBUTTONUP];
+    let right = [WM_RBUTTONDOWN, WM_RBUTTONUP];
+    let reader = screen_reader::ScreenReader::new();
+    let control = |name: &str| {
+        until(name, 15, || {
+            reader
+                .read(window)
+                .into_iter()
+                .filter(|node| node.name == name)
+                .find_map(|node| client_point(node.at))
+        })
+    };
+    click_control(control("ordinary folder"), right);
+    click_control(control("Properties"), left);
+    until("ordinary folder Properties", 10, || {
+        let nodes = reader.read(window);
+        nodes
+            .iter()
+            .any(|node| node.kind == "tab item" && node.name == "General")
+            .then(|| {
+                assert!(
+                    !nodes
+                        .iter()
+                        .any(|node| (node.kind == "tab item" && node.name == "Drive")
+                            || node.name == "Check or Optimize…")
+                );
+            })
+    });
+    click_control(control("Close"), left);
+    until("ordinary folder Properties closed", 10, || {
+        (!reader
+            .read(window)
+            .iter()
+            .any(|node| node.kind == "tab item" && node.name == "General"))
+        .then_some(())
+    });
+
+    let usage_label = format!("{label}, ");
+    let volume = until("the local volume sidebar row", 15, || {
+        reader
+            .read(window)
+            .into_iter()
+            .filter(|node| {
+                node.kind == "button" && (node.name == label || node.name.starts_with(&usage_label))
+            })
+            .find_map(|node| client_point(node.at))
+    });
+    click_control(volume, right);
+    let properties = control("Properties");
+    if mounted.kind == xx_sys::mounts::VolumeKind::Root {
+        assert!(
+            !reader
+                .read(window)
+                .iter()
+                .any(|node| node.name == "Format…")
+        );
+    }
+    click_control(properties, left);
+    until("the Drive tab reports the backing disk health", 20, || {
+        let nodes = reader.read(window);
+        (nodes
+            .iter()
+            .any(|node| node.kind == "tab item" && node.name == "Drive")
+            && health.iter().all(|expected| {
+                nodes
+                    .iter()
+                    .flat_map(|node| [&node.name, &node.value])
+                    .any(|text| text.starts_with(expected))
+            }))
+        .then_some(())
+    });
+    if let Some(drive) = telemetry {
+        let wear = format!(
+            "Wear: {}% of its rated endurance",
+            drive.worn_percent.unwrap()
+        );
+        let nodes = reader.read(window);
+        let speech = || nodes.iter().flat_map(|node| [&node.name, &node.value]);
+        assert!(speech().any(|text| *text == wear));
+        assert!(speech().any(|text| text.starts_with("Powered on: ")));
+        if let Some(why) = drive.verdict.detail() {
+            assert!(speech().any(|text| text.contains(why)));
+        }
+        if drive.temperature_c.is_some() {
+            assert!(speech().any(|text| text.starts_with(&drive.name) && text.contains(" °C")));
+        }
+    }
+
+    click_control(control("Check or Optimize…"), left);
+    let tools = until("native drive Properties opens on Tools", 20, || {
+        windows_of(app.0.id())
+            .into_iter()
+            .filter(|(candidate, _)| *candidate != window)
+            .find_map(|(candidate, _)| {
+                reader
+                    .read(candidate)
+                    .iter()
+                    .any(|node| node.kind == "tab item" && node.name == "Tools" && node.selected)
+                    .then_some(candidate)
+            })
+    });
+    let _close = Explorer(tools);
+    let nodes = reader.read(tools);
+    for label in ["Check", "Optimize"] {
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.kind == "button" && node.name == label)
+        );
+    }
+}
+
+/// WIN-CI05: measure when external changes reach the folder shown by the app.
+#[test]
+#[ignore = "opens a Windows desktop window"]
+fn external_changes_reach_the_open_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let old = root.join("watch-old.txt");
+    let new = root.join("watch-new.txt");
+    fs::write(root.join("unchanged.txt"), "watch fixture").unwrap();
+    fs::write(&old, "watch fixture").unwrap();
+
+    let key = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    let app = App(Command::new(env!("CARGO_BIN_EXE_xxplorer"))
+        .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+        .stdout(Stdio::null())
+        .arg(&root)
+        .spawn()
+        .unwrap());
+    let name = root.file_name().unwrap().to_string_lossy();
+    let window = until("The watched folder's window", 40, || {
+        windows_of(app.0.id())
+            .into_iter()
+            .find_map(|(window, title)| title.starts_with(name.as_ref()).then_some(window))
+    });
+    let reader = screen_reader::ScreenReader::new();
+    let shown = |old: bool, new: bool| {
+        let nodes = reader.read(window);
+        let has = |name| {
+            nodes
+                .iter()
+                .any(|node| node.kind == "option" && node.name == name)
+        };
+        (has("unchanged.txt") && has("watch-old.txt") == old && has("watch-new.txt") == new)
+            .then_some(())
+    };
+    until("Initial folder contents", 10, || shown(true, false));
+    fs::remove_file(&old).unwrap();
+    until("Watcher ready", 10, || shown(false, false));
+
+    for _ in 0..5 {
+        fs::write(&old, "watch fixture").unwrap();
+        until("Created file visible", 10, || shown(true, false));
+
+        fs::rename(&old, &new).unwrap();
+        until("Rename visible", 10, || shown(false, true));
+
+        fs::remove_file(&new).unwrap();
+        until("Removed file gone", 10, || shown(false, false));
+    }
+}
+
+/// WIN-N07: drive letters owned by existing WinFsp providers open from Network.
+#[test]
+#[ignore = "opens a window and needs three explicit WinFsp test mounts"]
+fn winfsp_drives_open_from_network_places() {
+    let Ok(roots) = std::env::var("XXPLORER_TEST_WINFSP_MOUNTS") else {
+        println!("skipped: XXPLORER_TEST_WINFSP_MOUNTS is not set");
+        return;
+    };
+    let roots: Vec<_> = roots.split(';').map(PathBuf::from).collect();
+    let fixtures = [
+        ("win-n07-memfs.txt", "NTFS"),
+        ("win-n07-rclone-fixed.txt", "fuse.rclone"),
+        ("win-n07-rclone-network.txt", "WinFsp"),
+    ];
+    assert_eq!(roots.len(), fixtures.len());
+    let native = xx_winapi::volumes::drive_letters();
+    let volumes = xx_sys::mounts::current_volumes();
+    let fixture = tempfile::tempdir().unwrap();
+    let folder = xx_core::paths::canonicalize(fixture.path()).unwrap();
+    let title = folder.file_name().unwrap().to_string_lossy();
+    let windows = Windows::new();
+    let app = App(windows
+        .command(&[&folder])
+        .env("XXPLORER_MULTI_INSTANCE", "1")
+        .spawn()
+        .unwrap());
+    let window = until("the Network fixture window", 40, || {
+        windows_of(app.0.id())
+            .into_iter()
+            .find_map(|(window, name)| name.starts_with(title.as_ref()).then_some(window))
+    });
+    let reader = screen_reader::ScreenReader::new();
+    for (root, (file, filesystem)) in roots.iter().zip(fixtures) {
+        assert!(root.is_absolute() && root.parent().is_none());
+        let drive = native
+            .iter()
+            .find(|drive| root == Path::new(&format!("{}:\\", drive.letter)));
+        assert!(
+            drive.is_some_and(|drive| drive.winfsp),
+            "{root:?} is not a WinFsp fixture"
+        );
+        let volume = volumes
+            .iter()
+            .find(|volume| volume.mount_point.as_ref() == Some(root))
+            .expect("the fixture is listed");
+        assert_eq!(volume.kind, xx_sys::mounts::VolumeKind::Network);
+        assert_eq!(volume.fs_type, filesystem);
+        assert!(!volume.can_unmount && !volume.can_eject);
+        let label = &volume.label;
+        until("the mounted drive is in the Network section", 15, || {
+            let nodes = reader.read(window);
+            let index = nodes
+                .iter()
+                .position(|node| node.kind == "button" && &node.name == label)?;
+            let section = nodes[..index].iter().rfind(|node| node.kind == "heading")?;
+            assert_eq!(section.name, "Network", "sidebar location of {label}");
+            Some(())
+        });
+        until(
+            "the mounted drive's sidebar action is available",
+            10,
+            || reader.invoke(window, "button", label),
+        );
+        until("the existing mount opens from Network", 15, || {
+            reader
+                .read(window)
+                .iter()
+                .any(|node| node.kind == "option" && node.name == file)
+                .then_some(())
+        });
+    }
+}
+
 /// WIN-X06: what Narrator learns of the window, its dialogs and menus.
 #[test]
 #[ignore = "opens windows and types"]
@@ -3018,16 +4136,35 @@ fn a_screen_reader_reads_the_window() {
     }
     assert_eq!(chosen(&folder), [""; 0]);
 
+    // Give the file list the keyboard even when saved jobs cover the bottom of the window.
+    let (x, y) = until("the first file-list row", 10, || {
+        reader.middle(window, "option", "Inner")
+    });
+    click(x, y);
     press(VK_HOME);
     press(VK_DOWN);
     assert_eq!(chosen(&look("the second item")), ["apple.txt"]);
+    // SAFETY: no arguments. Distinguish keyboard takeover from a UI Automation focus failure.
+    assert_eq!(unsafe { GetForegroundWindow() }, window);
     assert_eq!(at(), "apple.txt");
 
     press_with(&[VK_SHIFT], VK_F10);
     has(&look("its menu"), "menu item", "Move to Recycle Bin");
-    press(VK_ESCAPE);
-
-    press(VK_F2);
+    if std::env::var_os("XXPLORER_TEST_MENU_A11Y").is_some() {
+        // Run against the mkit context-menu candidate until its pin advances.
+        let before = at();
+        press(VK_DOWN);
+        until("UI Automation follows the menu arrow", 10, || {
+            let row = reader.focused()?;
+            (row.kind == "menu item" && row.name != before).then_some(())
+        });
+        until("UI Automation invokes the Rename menu item", 10, || {
+            reader.invoke(window, "menu item", "Rename…")
+        });
+    } else {
+        press(VK_ESCAPE);
+        press(VK_F2);
+    }
     let name = look("renaming");
     assert!(
         name.iter()
@@ -3040,13 +4177,41 @@ fn a_screen_reader_reads_the_window() {
     has(&dialog, "text", "Permanently delete 1 selected item?");
     has(&dialog, "button", "Delete");
     press(VK_ESCAPE);
+    until("the delete dialog has closed", 10, || {
+        (!reader
+            .read(window)
+            .iter()
+            .any(|node| node.kind == "dialog" && node.name == "Delete permanently"))
+        .then_some(())
+    });
+    until("keyboard focus is back in the file list", 10, || {
+        reader
+            .read(window)
+            .iter()
+            .any(|node| node.name == "apple.txt" && node.focused)
+            .then_some(())
+    });
 
     press_with_ctrl(b'K'.into());
-    write("settings");
-    let palette = look("the palette");
-    let found = chosen(&palette);
-    assert_eq!(found.len(), 2, "the file, and the command: {found:?}");
-    answer("");
+    until("the palette input has keyboard focus", 20, || {
+        reader
+            .read(window)
+            .iter()
+            .any(|node| node.name == "Type a command or folder" && node.focused)
+            .then_some(())
+    });
+    write("appearance");
+    until("the palette selected Settings: Appearance", 10, || {
+        let nodes = reader.read(window);
+        let typed = nodes
+            .iter()
+            .any(|node| node.name == "Type a command or folder" && node.value == "appearance");
+        let result = nodes
+            .iter()
+            .any(|node| node.name == "Settings: Appearance" && node.selected);
+        (typed && result).then_some(())
+    });
+    press(VK_RETURN);
     let settings = look("settings");
     assert!(chosen(&settings).contains(&"Appearance".to_owned()));
 }

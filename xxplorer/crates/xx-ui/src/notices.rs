@@ -113,3 +113,88 @@ pub(crate) fn post(mut notice: Notice, reveal: Vec<PathBuf>, undo: Option<Undo>,
     cx.spawn(async move |_| xx_sys::user_notifications::post(&id, &notice))
         .detach();
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use xx_ops::{Job, Transfer, Trash};
+
+    #[gpui::test]
+    fn a_copy_notice_only_undoes_its_own_latest_job_after_the_card_is_gone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = xx_core::paths::canonicalize(root.path()).unwrap();
+        let jobs = root_path.join("jobs");
+        let source = root_path.join("copy-notice.txt");
+        std::fs::write(&source, b"keep the original").unwrap();
+        let copy = |folder: &str| {
+            let destination = root_path.join(folder);
+            std::fs::create_dir(&destination).unwrap();
+            let mut job = Job::create(
+                &jobs,
+                std::slice::from_ref(&source),
+                &destination,
+                Transfer::Copy,
+                |_| Ok(()),
+            )
+            .unwrap();
+            let outcome = job.run(|_| Ok(())).unwrap();
+            assert_eq!(outcome.completed, 1);
+            assert!(outcome.errors.is_empty());
+            let output = destination.join(source.file_name().unwrap());
+            let pending = Pending {
+                reveal: vec![output.clone()],
+                undo: Some(Undo {
+                    job: usize::MAX,
+                    journal: job.path().to_owned(),
+                    operation: CardOperation::Transfer(Transfer::Copy),
+                    destination,
+                }),
+            };
+            (output, pending)
+        };
+        let (older, older_notice) = copy("older");
+        let (newer, newer_notice) = copy("newer");
+        cx.update(|app| {
+            crate::operations::init_in(jobs, app);
+            app.set_global(Notices {
+                next: 2,
+                pending: HashMap::from([
+                    ("job-1".into(), older_notice),
+                    ("job-2".into(), newer_notice),
+                ]),
+            });
+        });
+        let undo = |cx: &mut gpui::TestAppContext, id: &str| {
+            cx.update(|app| {
+                answer(
+                    xx_sys::user_notifications::Reply {
+                        id: id.into(),
+                        action: Some(UNDO.into()),
+                    },
+                    app,
+                );
+            });
+            cx.run_until_parked();
+        };
+        undo(cx, "job-1");
+        assert!(older.is_file() && newer.is_file());
+        undo(cx, "job-2");
+        assert!(older.is_file());
+        assert!(!newer.exists());
+        assert_eq!(std::fs::read(&source).unwrap(), b"keep the original");
+        undo(cx, "job-2");
+        assert!(older.is_file());
+
+        // Leave only the test's own files behind for the temporary directory to remove.
+        let trash = Trash::system(&root_path);
+        let recycled = trash
+            .entries()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.original.as_ref() == Some(&newer))
+            .unwrap();
+        assert_eq!(trash.restore(&recycled).unwrap(), newer);
+    }
+}

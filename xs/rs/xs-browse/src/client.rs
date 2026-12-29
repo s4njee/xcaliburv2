@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -646,7 +647,8 @@ fn explain(error: io::Error, status: Option<std::process::ExitStatus>, stderr: &
     }
 }
 
-/// A path's bytes, for the requests above.
+/// The bytes of a Unix path, for the requests above.
+#[cfg(unix)]
 pub fn bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()
 }

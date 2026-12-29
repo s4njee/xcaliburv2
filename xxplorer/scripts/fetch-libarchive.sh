@@ -12,7 +12,16 @@ VERSION="${LIBARCHIVE_VERSION:-3.8.10}"
 SHA256="${LIBARCHIVE_SHA256:-56cad765459d5ee25a3b761f90c47d99379d28297fbfb72d908880d6b875fb96}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$ROOT/third_party/libarchive-$VERSION"
+
+patch_rar_time() {
+    [[ "$VERSION" == "3.8.10" ]] || return 0
+    if ! grep -Fq 'nsec = (long)rem * 100;' "$1/libarchive/archive_read_support_format_rar.c"; then
+        patch -f -d "$1" -p1 < "$ROOT/patches/libarchive-3.8.10-rar4-time.patch"
+    fi
+}
+
 if [[ -f "$DEST/CMakeLists.txt" ]]; then
+    patch_rar_time "$DEST"
     echo "libarchive $VERSION in $DEST"
     exit 0
 fi
@@ -31,5 +40,6 @@ if [[ "${OSTYPE:-}" == msys* ]]; then
     tar="$(cygpath "$SYSTEMROOT")/System32/tar.exe"
 fi
 "$tar" -xJf "$tmp/src.tar.xz" -C "$tmp"
+patch_rar_time "$tmp/libarchive-$VERSION"
 mv "$tmp/libarchive-$VERSION" "$DEST"
 echo "libarchive $VERSION in $DEST"

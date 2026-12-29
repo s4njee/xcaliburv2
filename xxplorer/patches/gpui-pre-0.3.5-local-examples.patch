@@ -1,0 +1,24 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -112,10 +112,6 @@ path = "examples/drag_drop.rs"
+ name = "focus_visible"
+ path = "examples/focus_visible.rs"
+
+-[[example]]
+-name = "gif_viewer"
+-path = "examples/gif_viewer.rs"
+-
+ [[example]]
+ name = "gradient"
+ path = "examples/gradient.rs"
+@@ -164,10 +160,6 @@ path = "examples/move_entity_between_windows.rs"
+ name = "on_window_close_quit"
+ path = "examples/on_window_close_quit.rs"
+
+-[[example]]
+-name = "opacity"
+-path = "examples/opacity.rs"
+-
+ [[example]]
+ name = "ownership_post"
+ path = "examples/ownership_post.rs"

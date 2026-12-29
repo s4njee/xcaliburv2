@@ -13,7 +13,7 @@ const ENABLE_PER_THREAD_LOCALE: libc::c_int = 1;
 
 /// Switches the calling thread to a UTF-8 `LC_CTYPE` until dropped. The process locale (and
 /// every other thread) is untouched.
-pub(super) struct Utf8Locale {
+pub struct Utf8Locale {
     before: CString,
     per_thread: libc::c_int,
     /// It belongs to its thread.
@@ -21,7 +21,7 @@ pub(super) struct Utf8Locale {
 }
 
 impl Utf8Locale {
-    pub(super) fn enter() -> Option<Self> {
+    pub fn enter() -> Option<Self> {
         // SAFETY: a call without memory of ours; -1 is a failure.
         let per_thread = unsafe { _configthreadlocale(ENABLE_PER_THREAD_LOCALE) };
         if per_thread == -1 {

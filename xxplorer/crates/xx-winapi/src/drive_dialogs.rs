@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, Prefix};
 use std::{io, ptr};
 
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::{ERROR_UNRECOGNIZED_VOLUME, HWND, POINT};
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
@@ -18,6 +18,10 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetCursorPos, WS_EX_TOOLWINDOW, WS_POPUP,
 };
+
+use crate::drive_health::{disk_numbers, mount_volume, open_volume};
+use crate::known_folders::KnownFolder;
+use crate::volumes::{root_of, volume_info, volume_name};
 
 /// What became of [`format()`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,7 +34,7 @@ pub enum Formatted {
 }
 
 /// The number of a drive's letter, for the drive itself and no folder on it.
-pub(crate) fn letter(drive: &Path) -> io::Result<u32> {
+fn letter(drive: &Path) -> io::Result<u32> {
     let mut parts = drive.components();
     let letter = match parts.next() {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
@@ -57,12 +61,69 @@ pub fn has_tools(drive: &Path) -> bool {
     let Ok(letter) = letter(drive) else {
         return false;
     };
-    let root = [b'A' as u16 + letter as u16, b':' as u16, b'\\' as u16, 0];
+    let root = letter_root(letter);
     // SAFETY: a string that ends with NUL.
     matches!(
         unsafe { GetDriveTypeW(root.as_ptr()) },
         DRIVE_REMOVABLE | DRIVE_FIXED
     )
+}
+
+fn letter_root(letter: u32) -> [u16; 4] {
+    [b'A' as u16 + letter as u16, b':' as u16, b'\\' as u16, 0]
+}
+
+fn require_volume(root: &[u16; 4], selected_name: &str) -> io::Result<String> {
+    let live = volume_name(root)?;
+    if !live.eq_ignore_ascii_case(selected_name) {
+        return Err(io::Error::other(
+            "The drive letter now refers to a different volume",
+        ));
+    }
+    Ok(live)
+}
+
+fn check_format_target(drive: &Path, letter: u32, selected_name: &str) -> io::Result<()> {
+    if !has_tools(drive) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Format requires a local disk",
+        ));
+    }
+    let root = letter_root(letter);
+    let live = require_volume(&root, selected_name)?;
+    let system = root_of(&KnownFolder::Windows.path()?)?;
+    let system = mount_volume(&system)
+        .ok_or_else(|| io::Error::other("Couldn't identify the disk that runs Windows"))?;
+    let target = live
+        .strip_suffix('\\')
+        .ok_or_else(|| io::Error::other("Windows didn't return a volume device path"))?;
+    let system_disks = disk_numbers(&open_volume(&system)?)?;
+    let target_disks = disk_numbers(&open_volume(target.as_ref())?)?;
+    if system_disks.is_empty() || target_disks.is_empty() {
+        return Err(io::Error::other(
+            "Couldn't identify the disks backing both volumes",
+        ));
+    }
+    if target_disks.iter().any(|disk| system_disks.contains(disk)) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "This disk runs Windows",
+        ));
+    }
+    match volume_info(&root) {
+        Ok(info) if info.read_only => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The volume is read-only",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.raw_os_error() == Some(ERROR_UNRECOGNIZED_VOLUME as i32) => {}
+        Err(error) => return Err(error),
+    }
+    require_volume(&root, selected_name)?;
+    Ok(())
 }
 
 /// Windows wants an owner for the dialog, and puts it beside that. One of another thread would
@@ -124,11 +185,14 @@ fn on_its_own<T: Send + 'static>(
     .map_err(|_| io::Error::other("The Windows dialog failed"))?
 }
 
-/// Show Windows' Format dialog for `drive` (such as `E:\`), and wait until it is closed.
-pub fn format(drive: &Path) -> io::Result<Formatted> {
+/// Show Windows' Format dialog for the selected volume, and wait until it is closed.
+pub fn format(drive: &Path, selected_name: &str) -> io::Result<Formatted> {
     let letter = letter(drive)?;
+    let drive = drive.to_owned();
+    let selected_name = selected_name.to_owned();
     on_its_own(move || {
         let owner = Owner::new()?;
+        check_format_target(&drive, letter, &selected_name)?;
         // SAFETY: a live window of this thread.
         let result = unsafe { SHFormatDrive(owner.0, letter, SHFMT_ID_DEFAULT, 0) };
         match result {
@@ -143,6 +207,12 @@ pub fn format(drive: &Path) -> io::Result<Formatted> {
 /// where that page has another name, they open at the first page.
 pub fn tools(drive: &Path) -> io::Result<()> {
     letter(drive)?;
+    if !has_tools(drive) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows drive tools require a local disk",
+        ));
+    }
     let drive: Vec<u16> = drive.as_os_str().encode_wide().chain([0]).collect();
     on_its_own(move || {
         let page: Vec<u16> = "Tools\0".encode_utf16().collect();
@@ -181,5 +251,17 @@ mod tests {
         ] {
             assert!(letter(Path::new(other)).is_err(), "{other}");
         }
+    }
+
+    #[test]
+    fn format_refuses_a_stale_selection_and_the_windows_disk() {
+        let root = root_of(&KnownFolder::Windows.path().unwrap()).unwrap();
+        let number = letter(&root).unwrap();
+        let name = volume_name(&letter_root(number)).unwrap();
+        let stale = check_format_target(&root, number, "different volume").unwrap_err();
+        assert!(stale.to_string().contains("different volume"));
+        let system = check_format_target(&root, number, &name).unwrap_err();
+        assert_eq!(system.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(system.to_string(), "This disk runs Windows");
     }
 }

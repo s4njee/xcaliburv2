@@ -332,6 +332,7 @@ mod tests {
         let trash = xx_ops::Trash::new(&file("trash"));
         #[cfg(windows)]
         let trash = xx_ops::Trash;
+        let history = xx_ops::UndoHistory::new(file("jobs"));
         history.undo(&trash).unwrap();
         assert_eq!(read(&a), once);
         history.undo(&trash).unwrap();

@@ -122,7 +122,9 @@ fn renames(f: &Fixture) -> Result {
     Ok(())
 }
 
-fn tags(f: &Fixture) -> Result {
+#[test]
+fn tagging_online_only_files_does_not_download_them() -> Result {
+    let f = &fixture()?;
     let want = ["Rechnung".to_owned(), "für Tee".to_owned()];
     for name in ["away.txt", "here.txt", "Album"] {
         let path = f.root.join(name);
@@ -213,13 +215,12 @@ fn deletes(f: &Fixture) -> Result {
 #[test]
 fn cloud_files_are_handled_like_others() {
     type Step = fn(&Fixture) -> Result;
-    let steps: [(&str, Step); 9] = [
+    let steps: [(&str, Step); 8] = [
         ("copies", copies),
         ("copies into", copies_into),
         ("moves inside", moves_inside),
         ("moves out", moves_out),
         ("renames", renames),
-        ("tags", tags),
         ("makes folders", makes_folders),
         ("recycles", recycles),
         ("deletes", deletes),

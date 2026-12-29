@@ -179,13 +179,18 @@ impl ArchiveJob {
                 source,
                 placement,
                 only,
-            } => Recipe::Extract {
-                source: Source::resolve(source)?,
-                // Content decides how it's read (libarchive); kept for older journals.
-                format: Format::from_path(source),
-                placement: *placement,
-                only: only.iter().map(|p| Bytes(p.clone())).collect(),
-            },
+            } => {
+                let resolved = Source::resolve(source)?;
+                // A missing volume can't have staged anything. Leave no job to recover.
+                resolved.volumes()?;
+                Recipe::Extract {
+                    source: resolved,
+                    // Content decides how it's read (libarchive); kept for older journals.
+                    format: Format::from_path(source),
+                    placement: *placement,
+                    only: only.iter().map(|p| Bytes(p.clone())).collect(),
+                }
+            }
         };
         let plan = Plan {
             version: VERSION,

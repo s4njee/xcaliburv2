@@ -40,7 +40,7 @@ use windows_sys::Win32::System::Ioctl::{
     DRIVE_LAYOUT_INFORMATION_EX, FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, GUID_DEVINTERFACE_DISK,
     IOCTL_DISK_GET_DRIVE_LAYOUT_EX, IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_GET_DEVICE_NUMBER,
     IOCTL_STORAGE_QUERY_PROPERTY, PARTITION_INFORMATION_EX, PARTITION_STYLE_GPT,
-    STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
+    PARTITION_STYLE_MBR, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
 };
 
 use windows_sys::core::GUID;
@@ -88,20 +88,25 @@ impl From<io::Error> for Refused {
 }
 
 fn volume(letter: char, access: u32) -> io::Result<File> {
-    open_device(&format!("{letter}:"), access)
-}
-
-/// Without any `access`, a device can be asked about itself by everyone.
-pub(crate) fn open_device(name: &str, access: u32) -> io::Result<File> {
     OpenOptions::new()
         .access_mode(access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .open(format!(r"\\.\{name}"))
+        .open(format!(r"\\.\{letter}:"))
 }
 
 /// Ask a device something. `T` is plain data for which any bytes are valid.
-pub(crate) fn ask<I, T: Default>(device: &File, code: u32, input: Option<&I>) -> io::Result<T> {
+fn ask<I, T: Default>(device: &File, code: u32, input: Option<&I>) -> io::Result<T> {
     let mut answer = T::default();
+    ask_into(device, code, input, &mut answer)?;
+    Ok(answer)
+}
+
+fn ask_into<I, T>(
+    device: &File,
+    code: u32,
+    input: Option<&I>,
+    answer: &mut T,
+) -> io::Result<usize> {
     let mut written = 0;
     // SAFETY: a live handle. Both buffers are as long as they say and outlive the call, which
     // isn't overlapped.
@@ -114,7 +119,7 @@ pub(crate) fn ask<I, T: Default>(device: &File, code: u32, input: Option<&I>) ->
             if size_of::<T>() == 0 {
                 null_mut()
             } else {
-                (&raw mut answer).cast::<c_void>()
+                std::ptr::from_mut(answer).cast::<c_void>()
             },
             size_of::<T>() as u32,
             &mut written,
@@ -124,13 +129,16 @@ pub(crate) fn ask<I, T: Default>(device: &File, code: u32, input: Option<&I>) ->
     if done == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(answer)
+    Ok(written as usize)
 }
 
 fn disk_of(device: &File) -> io::Result<(u32, u32)> {
-    let number: STORAGE_DEVICE_NUMBER =
-        ask::<(), _>(device, IOCTL_STORAGE_GET_DEVICE_NUMBER, None)?;
+    let number = storage_number(device)?;
     Ok((number.DeviceType, number.DeviceNumber))
+}
+
+fn storage_number(device: &File) -> io::Result<STORAGE_DEVICE_NUMBER> {
+    ask::<(), _>(device, IOCTL_STORAGE_GET_DEVICE_NUMBER, None)
 }
 
 /// What drive `letter` is on. The drive isn't read, so one that sleeps stays asleep.
@@ -181,6 +189,7 @@ impl Foreign {
         let [a, b, c]: [u128; 3] = [kind.data1.into(), kind.data2.into(), kind.data3.into()];
         let number: u128 = a << 96 | b << 80 | c << 64 | u128::from(u64::from_be_bytes(kind.data4));
         Some(match number {
+            // Also used by Solaris for /usr; this is a type hint rather than a pool label.
             0x6a898cc3_1dd2_11b2_99a6_080020736631 => Self::Zfs,
             // FreeBSD's own kind for it.
             0x516e7cba_6ecf_11d6_8ff8_00022d09712b => Self::Zfs,
@@ -204,36 +213,41 @@ impl Foreign {
     }
 }
 
-/// A drive that Windows gives no letter, since it knows none of its partitions (WIN-H08).
+/// A disk with a recognizable foreign partition that has no drive letter (WIN-H08).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForeignDrive {
     pub bus: Bus,
     pub format: Foreign,
+    /// The device interface path, stable while the disk is connected.
+    pub id: String,
     /// The USB device, to eject it by. None on a card or an image.
     pub usb: Option<String>,
 }
 
-/// The sticks, cards and disk images that were made for Linux or a Mac and have no letter. Nothing
-/// on them is read but the list of partitions, which Windows already has.
+/// Foreign partitions without a letter on sticks, cards and disk images. Windows supplies the
+/// partition layout, so the app does not read any filesystem data.
 pub fn foreign_drives() -> Vec<ForeignDrive> {
     let letters = crate::volumes::letters();
     let lettered: Vec<_> = (0..26u8)
         .filter(|bit| letters & (1 << bit) != 0)
-        .filter_map(|bit| disk_of(&volume(char::from(b'A' + bit), 0).ok()?).ok())
+        .filter_map(|bit| storage_number(&volume(char::from(b'A' + bit), 0).ok()?).ok())
         .collect();
     let of = |path: String| {
         let device = (OpenOptions::new().access_mode(0))
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .open(path)
+            .open(&path)
             .ok()?;
         let bus = bus_of(&device).ok().filter(|bus| *bus != Bus::Other)?;
         let disk = disk_of(&device).ok()?;
-        if lettered.contains(&disk) {
-            return None;
-        }
         Some(ForeignDrive {
             bus,
-            format: foreign(&device)?,
+            format: foreign(&device, |partition| {
+                !lettered.iter().any(|letter| {
+                    (letter.DeviceType, letter.DeviceNumber) == disk
+                        && letter.PartitionNumber == partition
+                })
+            })?,
+            id: path,
             usb: (bus == Bus::Usb)
                 .then(|| usb_device(disk))
                 .flatten()
@@ -246,7 +260,7 @@ pub fn foreign_drives() -> Vec<ForeignDrive> {
         .collect()
 }
 
-fn foreign(disk: &File) -> Option<Foreign> {
+fn foreign(disk: &File, unlettered: impl Fn(u32) -> bool) -> Option<Foreign> {
     /// Windows writes as many partitions as there are, and fails if there is no room.
     #[repr(C)]
     struct Layout {
@@ -259,26 +273,52 @@ fn foreign(disk: &File) -> Option<Foreign> {
             unsafe { std::mem::zeroed() }
         }
     }
-    let layout: Box<Layout> =
-        Box::new(ask::<(), _>(disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, None).ok()?);
-    let gpt = layout.first.PartitionStyle == PARTITION_STYLE_GPT as u32;
-    (layout.first.PartitionEntry.iter().chain(&layout.more))
-        .take(layout.first.PartitionCount as usize)
-        .find_map(|partition| {
-            // SAFETY: the style says which of the two it is.
+    let mut layout = Box::new(Layout::default());
+    let written =
+        ask_into::<(), _>(disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, None, &mut *layout).ok()?;
+    let header = std::mem::offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry);
+    let count = layout.first.PartitionCount as usize;
+    if count > 1 + layout.more.len()
+        || written < header + count * size_of::<PARTITION_INFORMATION_EX>()
+    {
+        return None;
+    }
+    classify_layout(
+        layout.first.PartitionStyle as i32,
+        layout
+            .first
+            .PartitionEntry
+            .iter()
+            .chain(&layout.more)
+            .take(count)
+            .filter(|partition| unlettered(partition.PartitionNumber)),
+    )
+}
+
+fn classify_layout<'a>(
+    style: i32,
+    partitions: impl Iterator<Item = &'a PARTITION_INFORMATION_EX>,
+) -> Option<Foreign> {
+    partitions
+        .filter(|partition| partition.PartitionStyle == style)
+        .filter_map(|partition| {
+            // SAFETY: use only the variant named by the partition's reported style.
             unsafe {
-                if gpt {
-                    Foreign::of_gpt(partition.Anonymous.Gpt.PartitionType)
-                } else {
-                    Foreign::of_mbr(partition.Anonymous.Mbr.PartitionType)
+                match style {
+                    PARTITION_STYLE_GPT => Foreign::of_gpt(partition.Anonymous.Gpt.PartitionType),
+                    PARTITION_STYLE_MBR => Foreign::of_mbr(partition.Anonymous.Mbr.PartitionType),
+                    _ => None,
                 }
             }
         })
+        .min_by_key(|kind| *kind != Foreign::Zfs)
 }
 
 /// Changes when a disk comes or goes, with or without a letter.
 pub fn disks() -> Vec<String> {
-    disk_nodes().into_iter().map(|(path, _)| path).collect()
+    let mut paths: Vec<_> = disk_nodes().into_iter().map(|(path, _)| path).collect();
+    paths.sort_unstable();
+    paths
 }
 
 fn text(wide: &[u16]) -> String {
@@ -400,11 +440,18 @@ pub fn eject(letter: char) -> Result<(), Refused> {
 
 /// Let go of the USB device that [`ForeignDrive::usb`] names.
 pub fn eject_usb(id: &str) -> Result<(), Refused> {
+    if id.contains('\0')
+        || !foreign_drives()
+            .iter()
+            .any(|drive| drive.usb.as_deref() == Some(id))
+    {
+        return Err(Refused::Failed(io::ErrorKind::NotFound.into()));
+    }
     let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
     let mut node = 0;
     // SAFETY: `wide` ends in NUL, and the result outlives the call.
     let found = unsafe { CM_Locate_DevNodeW(&mut node, wide.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
-    if found != CR_SUCCESS || !id.starts_with("USB") {
+    if found != CR_SUCCESS || !removable(node) {
         return Err(Refused::Failed(io::ErrorKind::NotFound.into()));
     }
     remove_device(node)
@@ -632,6 +679,54 @@ fn users_of(path: &Path) -> io::Result<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_layout_uses_partition_types_and_prioritizes_zfs() {
+        use windows_sys::Win32::System::Ioctl::{
+            PARTITION_INFORMATION_EX_0, PARTITION_INFORMATION_GPT, PARTITION_INFORMATION_MBR,
+            PARTITION_STYLE_RAW,
+        };
+
+        let gpt = |kind| PARTITION_INFORMATION_EX {
+            PartitionStyle: PARTITION_STYLE_GPT,
+            Anonymous: PARTITION_INFORMATION_EX_0 {
+                Gpt: PARTITION_INFORMATION_GPT {
+                    PartitionType: GUID::from_u128(kind),
+                    ..Default::default()
+                },
+            },
+            ..Default::default()
+        };
+        let linux = gpt(0x0fc63daf_8483_4772_8e79_3d69d8477de4);
+        let zfs = gpt(0x6a898cc3_1dd2_11b2_99a6_080020736631);
+        let windows = gpt(0xebd0a0a2_b9e5_4433_87c0_68b6b72699c7);
+        let linux_mbr = PARTITION_INFORMATION_EX {
+            PartitionStyle: PARTITION_STYLE_MBR,
+            Anonymous: PARTITION_INFORMATION_EX_0 {
+                Mbr: PARTITION_INFORMATION_MBR {
+                    PartitionType: 0x83,
+                    ..Default::default()
+                },
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_layout(PARTITION_STYLE_GPT, [&linux, &zfs].into_iter()),
+            Some(Foreign::Zfs)
+        );
+        assert_eq!(
+            classify_layout(PARTITION_STYLE_GPT, [&windows, &linux_mbr].into_iter()),
+            None
+        );
+        assert_eq!(
+            classify_layout(PARTITION_STYLE_MBR, [&linux_mbr].into_iter()),
+            Some(Foreign::Linux)
+        );
+        assert_eq!(
+            classify_layout(PARTITION_STYLE_RAW, [&linux_mbr].into_iter()),
+            None
+        );
+    }
 
     #[test]
     fn the_system_drive_is_a_disk_that_stays() {

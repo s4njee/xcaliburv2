@@ -1,6 +1,6 @@
-//! Icons and version details for the Windows programs (WIN-B08). The manifest (high DPI, no
-//! administrator rights) comes with GPUI. Other systems get their icons from `assets/` when
-//! xxplorer is installed.
+//! Icons and version details for the Windows programs (WIN-B08). The vendored GPUI manifest
+//! supplies DPI awareness, long-path support, and as-invoker execution. Other systems get their
+//! icons from `assets/` when xxplorer is installed.
 
 #[cfg(windows)]
 fn main() {
@@ -12,6 +12,10 @@ fn main() {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // The thumbnailer does not link GPUI, so it embeds the same manifest directly.
+    let manifest = "../../vendor/gpui-pre-0.3.5/resources/windows/gpui.manifest.xml";
+    println!("cargo:rerun-if-changed={manifest}");
+    fs::copy(manifest, out.join("xxplorer.manifest")).unwrap();
     let version = env::var("CARGO_PKG_VERSION").unwrap();
     let number = |name| env::var(name).unwrap().parse::<u16>().unwrap();
     let numbers = format!(
@@ -24,6 +28,7 @@ fn main() {
         ("xxplorer", "Xxplorer", "xxplorer"),
         ("xxdu", "DiskUsage", "xxplorer Disk Usage"),
         ("xximg", "DiskImager", "xxplorer Disk Imager"),
+        ("xxplorer-thumbnailer", "Xxplorer", "xxplorer Thumbnailer"),
     ] {
         let pictures: Vec<(u32, Vec<u8>)> = [16, 24, 32, 48, 64, 128, 256]
             .into_iter()
@@ -39,6 +44,11 @@ fn main() {
             .collect();
         fs::write(out.join(format!("{program}.ico")), icon(&pictures)).unwrap();
         // GPUI gives its windows the icon with number 1.
+        let manifest = if program == "xxplorer-thumbnailer" {
+            r#"1 24 "xxplorer.manifest""#
+        } else {
+            ""
+        };
         let script = format!(
             r#"1 ICON "{program}.ico"
 1 VERSIONINFO
@@ -64,6 +74,7 @@ BEGIN
     VALUE "Translation", 0x409, 1200
   END
 END
+{manifest}
 "#
         );
         let file = out.join(format!("{program}.rc"));

@@ -61,10 +61,14 @@ impl Leases {
 
     pub fn open(path: &Path) -> anyhow::Result<Leases> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
                 .create(dir)
                 .with_context(|| format!("make {}", dir.display()))?;
         }
@@ -183,6 +187,7 @@ fn parse<T: std::str::FromStr>(text: &str) -> Vec<T> {
     text.split(',').filter_map(|n| n.parse().ok()).collect()
 }
 
+#[cfg(unix)]
 fn runs(pid: u32) -> bool {
     let Ok(pid) = i32::try_from(pid) else {
         return false;
@@ -190,6 +195,9 @@ fn runs(pid: u32) -> bool {
     // One of another user cannot be signalled, and runs.
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) != Err(nix::errno::Errno::ESRCH)
 }
+
+#[cfg(windows)]
+use crate::windows::process_runs as runs;
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -218,9 +226,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("xcalibur/leases.db");
         let mut mine = Leases::open(&path).unwrap();
-        // Another process, which this test plays: pid 1 always runs.
+        // Another SQLite connection, with the pid of a live fixture process.
+        #[cfg(unix)]
+        let mut live = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        #[cfg(windows)]
+        let mut live = std::process::Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         let mut other = Leases::open(&path).unwrap();
-        other.pid = 1;
+        other.pid = live.id();
         other.hold(&[lease(4), lease(1)]).unwrap();
         mine.hold(&[lease(2)]).unwrap();
         assert_eq!(mine.others().unwrap(), [lease(4), lease(1)]);
@@ -228,20 +247,21 @@ mod tests {
         other.hold(&[lease(3)]).unwrap();
         assert_eq!(mine.others().unwrap(), [lease(3)]);
 
-        let set = |sql: &str| mine.conn.execute(sql, []).unwrap();
-        set("UPDATE leases SET expires_ms = 1 WHERE pid = 1");
+        let set = |sql: &str, pid: u32| mine.conn.execute(sql, [pid]).unwrap();
+        set("UPDATE leases SET expires_ms = 1 WHERE pid = ?1", other.pid);
         assert_eq!(mine.others().unwrap(), []);
-        assert_eq!(set("DELETE FROM leases WHERE pid = 1"), 0, "cleared away");
+        assert_eq!(
+            set("DELETE FROM leases WHERE pid = ?1", other.pid),
+            0,
+            "cleared away"
+        );
 
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let gone = child.id();
-        child.wait().unwrap();
-        other.pid = gone;
+        live.kill().unwrap();
+        live.wait().unwrap();
         other.renewed = None;
         other.hold(&[lease(3)]).unwrap();
         assert_eq!(mine.others().unwrap(), []);
 
-        other.pid = 1;
         drop(mine);
         assert_eq!(other.others().unwrap(), [], "a holder that ends gives back");
     }

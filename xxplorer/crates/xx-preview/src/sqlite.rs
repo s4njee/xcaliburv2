@@ -78,6 +78,21 @@ fn connect(path: &Path) -> Result<Connection, String> {
     if &head != b"SQLite format 3\0" {
         return Err("Not an SQLite database".into());
     }
+    #[cfg(windows)]
+    for suffix in ["-wal", "-shm", "-journal"] {
+        // Read-only SQLite can still open these itself. Windows has no thread-level
+        // no-download policy to pass on to those opens.
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        let sidecar = Path::new(&sidecar);
+        if cloud::online_only(sidecar) {
+            let name = sidecar.file_name().unwrap_or(sidecar.as_os_str());
+            return Err(format!(
+                "{} is online only. Download it before previewing this database.",
+                name.to_string_lossy()
+            ));
+        }
+    }
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -264,6 +279,48 @@ mod tests {
         assert_eq!(open(&path).unwrap_err(), "Not an SQLite database");
         std::fs::write(&path, b"short").unwrap();
         assert!(open(&path).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preview_leaves_an_online_only_wal_undownloaded() {
+        let source = tempfile::tempdir().unwrap();
+        let original = source.path().join("ledger.sqlite");
+        let writer = Connection::open(&original).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA page_size=512;
+                 PRAGMA journal_mode=WAL;
+                 PRAGMA wal_autocheckpoint=0;
+                 CREATE TABLE ledger (name TEXT);
+                 PRAGMA wal_checkpoint(TRUNCATE);
+                 INSERT INTO ledger VALUES ('from WAL');",
+            )
+            .unwrap();
+        let wal = std::fs::read(source.path().join("ledger.sqlite-wal")).unwrap();
+        assert!(!wal.is_empty());
+        assert_eq!(rows(&original, "ledger", 1).unwrap().rows, [["from WAL"]]);
+
+        let root = tempfile::tempdir().unwrap();
+        let cloud = xx_winapi::test_cloud::Cloud::new(root.path()).unwrap();
+        let local = root.path().join("café ledger.sqlite");
+        std::fs::copy(original, &local).unwrap();
+        let online = cloud.file("café ledger.sqlite-wal", &wal).unwrap();
+        assert!(cloud::online_only(&online));
+
+        let summary = open(&local);
+        assert_eq!(cloud.downloads(), 0, "the summary read the write-ahead log");
+        let message =
+            "café ledger.sqlite-wal is online only. Download it before previewing this database.";
+        assert_eq!(summary.unwrap_err(), message);
+        assert_eq!(rows(&local, "ledger", 1).unwrap_err(), message);
+        assert_eq!((cloud.downloads(), cloud.listings()), (0, 0));
+        assert!(!root.path().join("café ledger.sqlite-shm").exists());
+
+        assert_eq!(std::fs::read(&online).unwrap(), wal);
+        assert_eq!(cloud.downloads(), 1);
+        assert_eq!(open(&local).unwrap().tables[0].rows, Some(1));
+        assert_eq!(rows(&local, "ledger", 1).unwrap().rows, [["from WAL"]]);
     }
 
     /// A view that would run forever is stopped by the deadline.

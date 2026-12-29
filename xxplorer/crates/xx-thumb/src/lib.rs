@@ -2,6 +2,8 @@
 //! external `.thumbnailer` registry (empty on Windows). Headless; the decoders run in the helper process.
 
 pub mod cache;
+#[cfg(windows)]
+mod documents;
 pub mod generate;
 pub mod helper;
 pub mod media;

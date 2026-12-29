@@ -2,7 +2,7 @@
 //! downloads nothing, and what it answers is looked into: the item's own rules, who has it open,
 //! the drive it is on.
 
-use std::ffi::OsStr;
+mod controlled_folder;
 use std::fs::OpenOptions;
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -24,10 +24,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_ENCRYPTED,
     FILE_ATTRIBUTE_READONLY, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_DATA, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
 };
-use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::owner::Sid;
@@ -72,7 +71,7 @@ pub enum Refusal {
         /// The owner can change the rules.
         yours: bool,
     },
-    /// The rules allow it, and Windows Security's Controlled folder access is on.
+    /// Windows Security recorded a Controlled Folder Access block for this app and path.
     ControlledFolder,
     /// Encrypted by Windows (EFS) for another account.
     Encrypted,
@@ -80,6 +79,8 @@ pub enum Refusal {
     LockedDrive,
     /// The computer, drive or cloud provider that has it doesn't answer.
     Offline,
+    /// The app that supplies this cloud placeholder isn't running.
+    CloudProviderStopped,
     /// Windows Security keeps it from being opened.
     Infected,
     /// Something else, or access denied although the rules allow it.
@@ -88,9 +89,36 @@ pub enum Refusal {
 
 const LOCKED_DRIVE: u32 = 0x8031_0000;
 
+/// Whether Windows refused the operation because the cloud provider isn't running.
+pub fn is_cloud_provider_stopped(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(f::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32)
+}
+
 /// Why this account can't do `want` with the item at `path` now, if it can't. Of a link, it's
 /// about the link itself.
 pub fn of(path: &Path, want: Want) -> Option<Refusal> {
+    if matches!(want, Want::Read | Want::List)
+        && std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| crate::cloud::attributes_are_online_only(meta.file_attributes()))
+        && let Ok(file) = open(path, FILE_READ_ATTRIBUTES)
+    {
+        let metadata = crate::file_identity::MetadataHandle(file);
+        if metadata.is_cloud_item().unwrap_or(false) {
+            // Data access can recall a placeholder even when the probe won't read any bytes.
+            let (rules, owner) = match rules(path) {
+                Ok(known) => known,
+                Err(error) => return Some(Refusal::Other(error)),
+            };
+            return match allowed(&rules, want.right()) {
+                Ok(false) => Some(Refusal::Rules {
+                    yours: is_one_of_us(&owner),
+                    owner: Some(owner),
+                }),
+                Ok(true) => None,
+                Err(error) => Some(Refusal::Other(error)),
+            };
+        }
+    }
     let error = open(path, want.right()).err()?;
     let code = error.raw_os_error().unwrap_or_default() as u32;
     Some(match code {
@@ -100,6 +128,7 @@ pub fn of(path: &Path, want: Want) -> Option<Refusal> {
         }
         f::ERROR_WRITE_PROTECT => Refusal::WriteProtected,
         f::ERROR_ACCESS_DENIED => denied(path, want, error),
+        f::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING => Refusal::CloudProviderStopped,
         f::ERROR_VIRUS_INFECTED | f::ERROR_VIRUS_DELETED => Refusal::Infected,
         LOCKED_DRIVE => Refusal::LockedDrive,
         f::ERROR_NOT_READY
@@ -109,7 +138,6 @@ pub fn of(path: &Path, want: Want) -> Option<Refusal> {
         | f::ERROR_SEM_TIMEOUT
         | f::ERROR_NETWORK_UNREACHABLE
         | f::ERROR_HOST_UNREACHABLE
-        | f::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING
         | f::ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE => Refusal::Offline,
         _ => Refusal::Other(error),
     })
@@ -149,7 +177,7 @@ fn denied(path: &Path, want: Want, error: io::Error) -> Refusal {
     if matches!(want, Want::Read | Want::Write) && attributes & FILE_ATTRIBUTE_ENCRYPTED != 0 {
         return Refusal::Encrypted;
     }
-    if !matches!(want, Want::List | Want::Read) && controlled_folders() {
+    if !matches!(want, Want::List | Want::Read) && controlled_folder::blocked(path) {
         return Refusal::ControlledFolder;
     }
     Refusal::Other(error)
@@ -328,32 +356,6 @@ pub fn without_backup_rights() -> io::Result<()> {
     Ok(())
 }
 
-/// Whether Windows Security keeps unknown programs out of Documents, Pictures and the like.
-fn controlled_folders() -> bool {
-    let folder = r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access";
-    // The organisation's choice comes before the user's.
-    let policy = r"SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access";
-    let on = |key: &str| {
-        let key = crate::openers::wide(OsStr::new(key));
-        let name = crate::openers::wide(OsStr::new("EnableControlledFolderAccess"));
-        let (mut value, mut size) = (0u32, 4u32);
-        // SAFETY: both names end in NUL, and the output is as long as it says.
-        let result = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                key.as_ptr(),
-                name.as_ptr(),
-                RRF_RT_REG_DWORD,
-                null_mut(),
-                (&raw mut value).cast(),
-                &mut size,
-            )
-        };
-        (result == 0).then_some(value)
-    };
-    on(policy).or_else(|| on(folder)) == Some(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,8 +388,6 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"x");
         assert!(user().unwrap().text().starts_with("S-1-5-"));
         assert!(is_one_of_us(&user().unwrap()));
-        // Reading the setting mustn't fail in some odd way.
-        controlled_folders();
     }
 
     #[test]

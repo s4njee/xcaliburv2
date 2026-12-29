@@ -55,7 +55,8 @@ fn plan(jobs: &Dir, parent: &Dir, flags: &[(EditableAttribute, bool)]) -> io::Re
 fn security_descriptor(path: &Path) -> io::Result<Vec<u8>> {
     let result = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command",
-            "$ErrorActionPreference = 'Stop'; (Get-Acl -LiteralPath $env:XXPLORER_ATTR_ACL_ITEM).Sddl"])
+            "$ErrorActionPreference = 'Stop'; Import-Module Microsoft.PowerShell.Security; (Get-Acl -LiteralPath $env:XXPLORER_ATTR_ACL_ITEM).Sddl"])
+        .env_remove("PSModulePath")
         .env("XXPLORER_ATTR_ACL_ITEM", path)
         .output()?;
     assert!(

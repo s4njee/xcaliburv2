@@ -10,6 +10,7 @@ use std::{
 use xx_core::windows_path::resolve_folder_argument;
 use xx_du::{Kind, ROOT, ScanOptions, Tree, flags, scan_path, verify};
 use xx_ops::windows::{Dir, delete::ReadOnlyPolicy};
+use xx_ops::{JobControl, Trash, UndoHistory, trash_disk_usage};
 use xx_winapi::{
     directory::disk_usage::{self, Shape},
     file_identity::MetadataHandle,
@@ -106,6 +107,50 @@ fn checked_disk_usage_actions_remove_only_the_confirmed_live_fixture() -> io::Re
     assert_eq!(progress.removed, 1);
     assert!(!file.exists());
     assert_eq!(fs::read(root.join("saved"))?, b"old contents");
+    Ok(())
+}
+
+#[test]
+fn recycle_job_rejects_a_disk_usage_selection_replaced_after_confirmation() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let selection = root.join("selected.txt");
+    fs::write(&selection, b"confirmed file")?;
+    let tree = scan(&root, ScanOptions::default());
+    let id = tree.find(&selection).unwrap();
+    let prepared = verify::prepare_delete(&tree, id)?;
+    let original = root.join("original.txt");
+    fs::rename(&selection, &original)?;
+    fs::write(&selection, b"later occupant")?;
+
+    let history = UndoHistory::new(root.join("jobs"));
+    let result = trash_disk_usage(
+        &history,
+        &Trash,
+        std::slice::from_ref(&selection),
+        vec![prepared],
+        &JobControl::default(),
+        &mut |_| {},
+    );
+    assert_eq!(result.items, 0);
+    assert_eq!(result.errors.len(), 1);
+    assert_eq!(fs::read(&selection)?, b"later occupant");
+    assert_eq!(fs::read(original)?, b"confirmed file");
+
+    let tree = scan(&root, ScanOptions::default());
+    let checked = verify::prepare_delete(&tree, tree.find(&selection).unwrap())?;
+    let result = trash_disk_usage(
+        &history,
+        &Trash,
+        std::slice::from_ref(&selection),
+        vec![checked],
+        &JobControl::default(),
+        &mut |_| {},
+    );
+    assert_eq!(result.items, 1, "{:?}", result.errors);
+    assert!(!selection.try_exists()?);
+    assert_eq!(history.undo(&Trash).map_err(io::Error::other)?, Some(1));
+    assert_eq!(fs::read(selection)?, b"later occupant");
     Ok(())
 }
 

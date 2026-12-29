@@ -1161,6 +1161,8 @@ dependencies do.
 
 | Date | Decision |
 |---|---|
+| 2026-12-29 | The `xs-browse` client uses the same byte paths and refusal codes on Unix and Windows. A Linux or macOS server can serve either client. The local server uses Unix filesystem operations, and its Windows port is tracked with XS FEAT-F13. |
+| 2026-12-29 | On Windows, `x-hosts` uses a separate OpenSSH connection for each invocation and stores generated host options in an owner-only directory under `%LOCALAPPDATA%`. Strict host-key checking and noninteractive mode still apply. Unix keeps its shared control connections. |
 | 2026-12-09 | One monorepo, `xcalibur`, published as `s4njee/xcaliburv2`. |
 | 2026-12-09 | Projects imported as snapshots of their working trees, uncommitted work included, without history. Originals kept in `~/Projects/.pre-xcalibur/`. |
 | 2026-12-09 | `~/Projects/<name>` become symlinks into `xcalibur/`. |

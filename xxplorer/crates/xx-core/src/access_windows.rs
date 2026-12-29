@@ -64,6 +64,7 @@ pub(super) fn diagnose(target: &Path, need: Need) -> Diagnosis {
         Refusal::Encrypted => WindowsReason::Encrypted,
         Refusal::LockedDrive => WindowsReason::LockedDrive,
         Refusal::Offline => WindowsReason::Offline,
+        Refusal::CloudProviderStopped => WindowsReason::CloudProviderStopped,
         Refusal::Infected => WindowsReason::Infected,
         Refusal::Other(error) => WindowsReason::Unexplained(error.to_string()),
     };
@@ -138,6 +139,48 @@ mod tests {
         super::super::apply(&found.fix.unwrap()).unwrap();
         assert_eq!(diagnose(&file, Need::Write).reason, Reason::Allowed);
         std::fs::write(&file, "y").unwrap();
+    }
+
+    #[test]
+    fn a_stopped_cloud_provider_is_explained_without_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cloud = xx_winapi::test_cloud::Cloud::new(dir.path()).unwrap();
+        let online = cloud.file("online.txt", b"online").unwrap();
+        let cached = cloud.file("cached.txt", b"cached").unwrap();
+        let folder = cloud.unlisted_folder("Online album").unwrap();
+        assert_eq!(std::fs::read(&cached).unwrap(), b"cached");
+        assert_eq!(cloud.downloads(), 1);
+
+        assert_eq!(diagnose(&online, Need::Read).reason, Reason::Allowed);
+        assert_eq!(diagnose(&folder, Need::List).reason, Reason::Allowed);
+        assert_eq!(
+            cloud.downloads(),
+            1,
+            "diagnosing an online file does not recall it"
+        );
+        cloud.disconnect().unwrap();
+
+        let error = std::fs::read(&online).unwrap_err();
+        let found = super::super::diagnose_cloud_failure(&online, Need::Read, &error)
+            .unwrap_or_else(|| panic!("unexpected read failure: {error}"));
+        assert_eq!(
+            found.reason,
+            Reason::Windows {
+                path: online.clone(),
+                why: WindowsReason::CloudProviderStopped,
+            }
+        );
+        assert_eq!(
+            found.headline(),
+            "The cloud provider for “online.txt” isn't running."
+        );
+        assert_eq!(
+            found.details(),
+            ["Open the app that syncs this folder, then try again."]
+        );
+        assert!(found.fix.is_none());
+        assert_eq!(diagnose(&cached, Need::Read).reason, Reason::Allowed);
+        assert_eq!((cloud.downloads(), cloud.listings()), (1, 0));
     }
 
     #[test]

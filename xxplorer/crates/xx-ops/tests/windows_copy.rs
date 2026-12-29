@@ -190,6 +190,8 @@ fn sparse_copy_preserves_holes_and_logical_contents() -> Result<(), Box<dyn std:
 fn acl_contains(path: &Path, sid: &str, inherited: bool) -> io::Result<bool> {
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; if ((Get-Acl -LiteralPath $env:XX_COPY_PATH).GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -eq $env:XX_COPY_SID -and $_.IsInherited -eq ($env:XX_COPY_INHERITED -eq 'true') }) { 'present' } else { 'absent' }"])
+        // Windows PowerShell loads its own Security module, even when cargo was run under pwsh.
+        .env_remove("PSModulePath")
         .env("XX_COPY_PATH", path)
         .env("XX_COPY_SID", sid)
         .env("XX_COPY_INHERITED", if inherited { "true" } else { "false" })
@@ -355,6 +357,39 @@ fn stream_incapable_destination_reports_what_it_leaves_out()
         fs::read(path_and_stream(&input, OsStr::new("Zone.Identifier")))?,
         ZONE
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the Windows job's disposable EFS fixture from a separate account"]
+fn efs_copy_refuses_before_creating_unencrypted_data() -> Result<(), Box<dyn std::error::Error>> {
+    const ENCRYPTED: u32 = 0x4000;
+    let encrypted = PathBuf::from(
+        std::env::var_os("XXPLORER_TEST_EFS_COPY").expect("disposable encrypted file"),
+    );
+    let source = Dir::open_absolute(encrypted.parent().expect("encrypted file's parent"))?;
+    let name = encrypted.file_name().expect("encrypted file's name");
+    let expected = source.open_entry(name)?.stamp()?;
+    assert_ne!(expected.attributes & ENCRYPTED, 0);
+
+    let destination = tempfile::tempdir()?;
+    let target = Dir::open_absolute(destination.path())?;
+    let stage = target.create_stage(".xxpart-efs")?;
+    let error = stage
+        .copy_regular_from(&source, name, expected, name, |_| {
+            panic!("no EFS data should reach the copy loop")
+        })
+        .unwrap_err();
+    assert!(
+        matches!(error, CopyError::NeedsEncryptionSupport),
+        "{error}"
+    );
+    assert!(
+        fs::read_dir(destination.path().join(".xxpart-efs"))?
+            .next()
+            .is_none()
+    );
+    assert_eq!(source.open_entry(name)?.stamp()?, expected);
     Ok(())
 }
 

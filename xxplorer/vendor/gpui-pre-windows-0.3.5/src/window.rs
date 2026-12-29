@@ -88,6 +88,7 @@ pub struct WindowsWindowState {
     fullscreen: Cell<Option<StyleAndBounds>>,
     initial_placement: Cell<Option<WindowOpenStatus>>,
     hwnd: HWND,
+    pub(crate) last_activation: Cell<Option<bool>>,
     pub(crate) a11y: RefCell<Option<A11yState>>,
 }
 
@@ -187,6 +188,7 @@ impl WindowsWindowState {
             invalidate_devices,
             draw_coordinator,
             direct_manipulation,
+            last_activation: Cell::new(None),
             a11y: RefCell::new(None),
         })
     }
@@ -1057,7 +1059,12 @@ impl PlatformWindow for WindowsWindow {
 
     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
         let action_handler = A11yActionHandler(callbacks.action);
-        let is_focused = unsafe { GetForegroundWindow() } == self.0.hwnd;
+        // WM_ACTIVATE can arrive before the adapter exists and before the foreground HWND updates.
+        let is_focused = self
+            .state
+            .last_activation
+            .get()
+            .unwrap_or_else(|| unsafe { GetForegroundWindow() } == self.0.hwnd);
 
         let adapter = accesskit_windows::Adapter::new(
             accesskit_windows::HWND(self.0.hwnd.0),

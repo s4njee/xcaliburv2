@@ -3117,6 +3117,7 @@ pub fn main() {
         std::process::exit(1)
     });
     // A browse session (xxplorer's remote view) has its own protocol and nothing else to parse.
+    #[cfg(unix)]
     if args.len() == 1 && args[0] == xs_browse::OPTION {
         std::process::exit(xs_browse::server::serve_stdio());
     }

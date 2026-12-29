@@ -4,6 +4,9 @@
 
 pub mod external;
 mod ffi;
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod locale_windows;
 pub mod reader;
 pub mod volumes;
 

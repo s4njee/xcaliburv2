@@ -828,7 +828,7 @@ fn produce(
     {
         let mime = req.mimes.as_deref().and_then(|all| all.split(';').next());
         let ours = mime.is_some_and(xx_thumb::generate::builtin_supports);
-        if !ours && !xx_thumb::helper::installed_draws(path) {
+        if !ours && !xx_thumb::helper::windows_supports(path) {
             return None;
         }
     }
@@ -1104,7 +1104,14 @@ mod tests {
     #[test]
     fn a_cancelled_helper_is_killed() {
         let cancel = Arc::new(AtomicBool::new(false));
+        #[cfg(unix)]
         let child = Command::new("sleep").arg("30").spawn().unwrap();
+        #[cfg(windows)]
+        let child = Command::new("ping.exe")
+            .args(["-n", "31", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         let pid = child.id();
         let stop = cancel.clone();
         let started = std::time::Instant::now();
@@ -1118,7 +1125,13 @@ mod tests {
             !Path::new(&format!("/proc/{pid}")).exists() || cfg!(not(target_os = "linux")),
             "the helper is gone"
         );
+        #[cfg(unix)]
         let done = Command::new("true").spawn().unwrap();
+        #[cfg(windows)]
+        let done = Command::new("cmd.exe")
+            .args(["/D", "/C", "exit 0"])
+            .spawn()
+            .unwrap();
         assert!(
             wait_unless_cancelled(done, &AtomicBool::new(false))
                 .unwrap()

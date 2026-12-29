@@ -5,6 +5,9 @@ use std::path::PathBuf;
 
 use crate::{ErasePlan, JobControl, Trash, UndoHistory};
 
+#[cfg(windows)]
+use crate::windows::delete::{PreparedDiskUsageDelete, ReadOnlyPolicy};
+
 /// Where a removal is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RemoveProgress {
@@ -86,6 +89,87 @@ pub fn erase_items(
     }
     progress(RemoveProgress {
         items: paths.len(),
+        entries: removed.entries,
+    });
+    removed
+}
+
+/// Recycle the checked Disk Usage selection as one undo step.
+#[cfg(windows)]
+pub fn trash_disk_usage(
+    history: &UndoHistory,
+    trash: &Trash,
+    paths: &[PathBuf],
+    prepared: Vec<PreparedDiskUsageDelete>,
+    control: &JobControl,
+    progress: &mut dyn FnMut(RemoveProgress),
+) -> Removed {
+    let (items, errors) = history.trash_checking_until(
+        trash,
+        paths,
+        &mut |items| {
+            progress(RemoveProgress { items, entries: 0 });
+            control.check().is_ok()
+        },
+        |index, _| {
+            Ok(prepared
+                .get(index)
+                .ok_or_else(|| anyhow::anyhow!("Missing checked Disk Usage selection"))?
+                .prepare_recycle()?)
+        },
+    );
+    Removed {
+        items,
+        entries: 0,
+        errors,
+        cancelled: control.is_cancelled() && items < paths.len(),
+    }
+}
+
+/// Permanently delete checked Disk Usage items through the protected Windows route.
+#[cfg(windows)]
+pub fn erase_disk_usage(
+    prepared: Vec<PreparedDiskUsageDelete>,
+    unlock: bool,
+    control: &JobControl,
+    progress: &mut dyn FnMut(RemoveProgress),
+) -> Removed {
+    let policy = if unlock {
+        ReadOnlyPolicy::DeleteConfirmed
+    } else {
+        ReadOnlyPolicy::Keep
+    };
+    let total = prepared.len();
+    let mut removed = Removed::default();
+    for (items, item) in prepared.into_iter().enumerate() {
+        if control.is_cancelled() {
+            removed.cancelled = true;
+            return removed;
+        }
+        let prior = removed.entries;
+        match item.confirm(policy, |_, step| {
+            progress(RemoveProgress {
+                items,
+                entries: prior + step.removed,
+            });
+            control.check()
+        }) {
+            Ok(done) => {
+                removed.entries += done.removed;
+                removed.items += 1;
+            }
+            Err(error) => {
+                removed.entries += error.progress.removed;
+                if control.is_cancelled() {
+                    removed.cancelled = true;
+                    return removed;
+                }
+                removed.errors.push(error.into());
+            }
+        }
+    }
+    progress(RemoveProgress {
+        items: total,
         entries: removed.entries,
     });
     removed

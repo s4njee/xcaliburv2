@@ -3,9 +3,10 @@
 //! (WIN-P06).
 
 use std::ffi::c_void;
-use std::io;
+use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -42,6 +43,11 @@ pub struct Cloud {
     freeing: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     /// Windows can mix up two that come and go at once under one provider's name.
     _alone: MutexGuard<'static, ()>,
+}
+
+pub enum ProviderReport {
+    ConnectivityLost,
+    Error,
 }
 
 static ALONE: Mutex<()> = Mutex::new(());
@@ -83,6 +89,16 @@ impl Cloud {
             freeing: None,
             _alone: alone,
         };
+        cloud.connect()?;
+        Ok(cloud)
+    }
+
+    /// Start serving requests for this fixture's registered root.
+    pub fn connect(&mut self) -> io::Result<()> {
+        if self.key != 0 {
+            return Ok(());
+        }
+        let path = wide(&self.root);
         let callbacks = [
             CF_CALLBACK_REGISTRATION {
                 Type: CF_CALLBACK_TYPE_FETCH_DATA,
@@ -98,23 +114,45 @@ impl Cloud {
             },
         ];
         // SAFETY: the table ends as required, and the counters outlive the connection: dropping
-        // `cloud` disconnects before it frees them.
+        // this fixture disconnects before it frees them.
         check(unsafe {
             CfConnectSyncRoot(
                 path.as_ptr(),
                 callbacks.as_ptr(),
-                ptr::from_ref(&*cloud.asked).cast(),
+                ptr::from_ref(&*self.asked).cast(),
                 CF_CONNECT_FLAG_NONE,
-                &mut cloud.key,
+                &mut self.key,
             )
-        })?;
-        Ok(cloud)
+        })
     }
 
     /// A file that is online only, and holds `contents` (1 to 4096 bytes) once downloaded.
     pub fn file(&self, name: &str, contents: &[u8]) -> io::Result<PathBuf> {
         assert!((1..=4096).contains(&contents.len()));
         self.placeholder(name, contents, false, CF_PLACEHOLDER_CREATE_FLAG_NONE)
+    }
+
+    /// A hydrated placeholder that starts out of sync, without having fetched anything.
+    pub fn local_placeholder(&self, name: &str, contents: &[u8]) -> io::Result<PathBuf> {
+        assert!((1..=4096).contains(&contents.len()));
+        let path = self.root.join(name);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.write_all(contents)?;
+        // SAFETY: a live handle to the fixture file with write access and a live identity buffer.
+        check(unsafe {
+            CfConvertToPlaceholder(
+                file.as_raw_handle(),
+                contents.as_ptr().cast(),
+                contents.len() as u32,
+                CF_CONVERT_FLAG_NONE,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        })?;
+        Ok(path)
     }
 
     /// A folder whose list is here.
@@ -149,6 +187,26 @@ impl Cloud {
     /// How often Windows asked for a folder's list.
     pub fn listings(&self) -> usize {
         self.asked.listings.load(Ordering::SeqCst)
+    }
+
+    /// Publish a root-wide status through the real Windows Cloud Files connection.
+    pub fn report_status(&self, status: ProviderReport) -> io::Result<()> {
+        let status = match status {
+            ProviderReport::ConnectivityLost => CF_PROVIDER_STATUS_CONNECTIVITY_LOST,
+            ProviderReport::Error => CF_PROVIDER_STATUS_ERROR,
+        };
+        // SAFETY: Windows validates the connection key, which belongs to this fixture.
+        check(unsafe { CfUpdateSyncProviderStatus(self.key, status) })
+    }
+
+    /// Stop serving requests while keeping the root registered and its placeholders intact.
+    pub fn disconnect(&mut self) -> io::Result<()> {
+        if self.key != 0 {
+            // SAFETY: the key is for this provider and the callback data is still live.
+            check(unsafe { CfDisconnectSyncRoot(self.key) })?;
+            self.key = 0;
+        }
+        Ok(())
     }
 
     /// The contents travel as the identity, which Windows gives back when it asks for them.
@@ -207,12 +265,10 @@ impl Drop for Cloud {
             let _ = thread.join();
         }
         let path = wide(&self.root);
-        // SAFETY: the key is this connection's, or 0, which Windows refuses. Disconnecting waits
-        // for the callbacks, so nothing reads the counters afterwards.
-        unsafe {
-            CfDisconnectSyncRoot(self.key);
-            CfUnregisterSyncRoot(path.as_ptr());
-        }
+        // Disconnecting waits for callbacks before their counters are freed.
+        let _ = self.disconnect();
+        // SAFETY: this is the NUL-terminated path of this fixture's registered root.
+        unsafe { CfUnregisterSyncRoot(path.as_ptr()) };
     }
 }
 

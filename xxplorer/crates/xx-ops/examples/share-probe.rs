@@ -4,14 +4,26 @@
 //!     cargo run -p xx-ops --example share-probe -- MOUNTED_DIR SCRATCH_DIR [BIG_MIB] [SMALL_FILES]
 //!
 //! MOUNTED_DIR must be an empty folder on the share the probe may write into. SCRATCH_DIR is a
-//! local folder for the job journal and the copy's source. Nothing outside the two is touched.
+//! local folder for the job journal and the copy's source. On Windows the probe claims a new
+//! fixture directory in each folder and leaves both for inspection. Nothing outside the two
+//! fixture directories is written on Windows.
 //!
 //! `XX_PROBE_NO_INPLACE=1` skips the checks that open an existing file for writing without
 //! truncating it (GVfs NFS hangs the whole mount on that open).
+//! `XX_PROBE_REQUIRE_REMOTE=1` rejects a local Windows destination before creating fixtures.
 
 #[cfg(target_os = "macos")]
 fn main() {
     eprintln!("This probe uses Linux filesystems and system calls.");
+}
+
+#[cfg(windows)]
+#[path = "share_probe/windows.rs"]
+mod windows;
+
+#[cfg(windows)]
+fn main() -> anyhow::Result<()> {
+    windows::run()
 }
 
 #[cfg(target_os = "linux")]

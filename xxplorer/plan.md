@@ -714,6 +714,34 @@ the Mac busy (load average about 50 on 10 cores), so there is room on a quiet on
 | Idle, window showing | < 2 % of a core, < 130 wakeups/s | 0.9 %, 122/s |
 | Idle, window hidden | < 0.3 % of a core, < 5 wakeups/s | 0.01 %, 1/s |
 
+Benchmarks live in `xtask bench` (directory fixtures generated on tmpfs) and run on every PR;
+regressions >10% fail CI.
+
+For Windows (WIN-CI05), `windows_budgets` measures launch, listing, memory and idle CPU.
+`windows_speed` measures journaled copies and Recycle Bin round trips. Run both on the
+same Windows desktop and disk for the baseline and candidate. Keep each successful run's
+logs on `bench-data`. Using the same benchmark harness in both builds keeps the fixtures
+and measurement boundaries the same.
+
+```powershell
+cargo test --locked --release -p xxplorer --features test-socket --test windows_budgets -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object windows-desktop.log
+cargo test --locked --release -p xx-ops --test windows_speed -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object windows-transfer.log
+```
+
+The desktop benchmark uses an isolated instance pipe and skips saving the workspace.
+Set `XXPLORER_TEST_BUDGETS` to also check the desktop's absolute budgets. With successful
+logs from both builds, the relative gate compares the median for each metric across runs
+and fails when a candidate is more than 10% above its baseline:
+
+```powershell
+./xxplorer/scripts/test-windows-benchmark-regression.ps1 `
+  -BaselineLog baseline-desktop.log,baseline-transfer.log `
+  -CandidateLog windows-desktop.log,windows-transfer.log
+```
+
+The relative gate requires both suites and the same number of runs for each build. The
+reference-runner baseline and required CI check are tracked in WIN-CI05.
+
 On Windows (WIN-CI05), `windows_budgets.rs` measures the window and `windows_speed.rs` the copies,
 both in a release build. Measured on GitHub's `windows-2025` machine on 2026-12-29, the best of four
 or five. Opening is measured from the start of a second `xxplorer.exe` that hands the folder over,
@@ -738,9 +766,6 @@ robocopy is done once Windows has the files in memory. xxplorer waits until they
 (WIN-O04), and one small write takes that machine's disk about 4 ms. An SSD in a PC is much quicker
 at that, but nobody has measured one yet.
 
-Benchmarks live in `xtask bench` (directory fixtures generated on tmpfs) and run on every PR;
-regressions >10% fail CI.
-
 ### 8.2 Testing
 
 - `xx-core`, `xx-vfs`, `xx-ops`, `xx-desktop`, `xx-thumb`: unit + integration tests against
@@ -752,6 +777,20 @@ regressions >10% fail CI.
 - End-to-end smoke: launch the binary in a headless KWin (`kwin_wayland --virtual`) session in CI,
   drive it via the single-instance D-Bus interface (open path, select, query state).
 - Manual daily-driver checklist (`docs/dogfood.md`, created in M7) run before each release.
+
+Windows T-CLOUD-01 uses the listing of an existing Cloud Files sync folder. Set
+`XXPLORER_CLOUD_FOLDER` to a folder with a local directory listing and nonempty
+online-only files, then run:
+
+```powershell
+cargo test --locked -p xx-ui --lib cloud_tests::live_windows_placeholders_stay_online_only -- --ignored --exact --nocapture
+```
+
+The probe checks immediate file placeholders with zero resident bytes. It compares
+their Cloud Files identities and resident byte counts before and after content search,
+thumbnails, previews, checksums, metadata and Disk Usage checks. The disposable
+Cloud Files test also counts provider requests and verifies that a deliberate read
+increments the download counter and makes bytes resident.
 
 ### 8.3 Robustness and security
 
@@ -1146,6 +1185,63 @@ MAC-DEC11 there).
 
 ## 11. Decision log
 
+### Windows decision register
+
+The [Windows release gates](../docs/legacy/xxplorer/backlog-windows.md#7-release-gates)
+refer to the decisions below. The implementation column records what is in the
+tree today. The gate owner still needs to confirm each choice.
+
+| ID | Gate | Owner role | Implementation or question to settle |
+|---|---|---|---|
+| WIN-DEC1 | Alpha | Owner | CI targets Windows Server 2025 x64. Confirm the supported Windows client versions and the ARM64 schedule. |
+| WIN-DEC2 | Alpha | Owner and design | The app uses the native title bar and its Snap controls. Decide whether to integrate those controls into the app header. |
+| WIN-DEC3 | Beta | Owner and engineering lead | Use the [Windows SFTP spike](spikes/sftp-windows/RESULTS.md) to compare WinFsp, Cloud Files, and an in-app file provider before choosing how to publish writes. |
+| WIN-DEC4 | Beta | Owner | Windows uses named streams for XXplorer tags, comments and ratings, with a separate tag index and colours. The choice of whether to read Windows `System.Keywords` as hints remains open. See WIN-Q03. |
+| WIN-DEC5 | Alpha | Engineering lead | The app builds pinned libarchive and its codecs into the Windows binary. See WIN-B05. |
+| WIN-DEC6 | Beta | Owner | The per-user MSI installs a shortcut with the app identity. See WIN-K01. |
+| WIN-DEC7 | Beta | Engineering lead | The app uses its own thumbnail cache. A separate helper calls Windows providers. See WIN-V01 and WIN-V02. |
+| WIN-DEC8 | GA | Owner | Use the [shell extension spike](spikes/shell-verbs/RESULTS.md) to decide which static verbs to show and whether to run COM handlers out of process. |
+| WIN-DEC9 | GA | Owner | Decided 2026-12-29. Use native Windows dialogs for Format, Check and Optimize. Windows handles elevation and confirmation. See [upstream implementation](https://github.com/s4njee/xcaliburv2/commit/0971eab9a50ad858297aa3bc8611a09a55fed2b9). |
+| WIN-DEC10 | Beta | Owner | Properties shows permissions and opens Windows' native Security page. See WIN-V05. |
+| WIN-DEC11 | Alpha | Owner | Explorer is the default keymap. The current listing hides dotfiles, as well as items marked Hidden or System. The legacy recommendation was to show dotfiles by default. |
+| WIN-DEC12 | Alpha | Owner | xxplorer asks before permanent deletion when the Recycle Bin can't take an item. See WIN-T03. |
+| WIN-DEC13 | Alpha | Engineering lead | Windows file operations pin folders and use handle-relative operations. See WIN-O01. |
+| WIN-DEC14 | Alpha | Engineering lead | Settings and places roam with the account. State, journals and the cache stay local. See WIN-C02. |
+| WIN-DEC15 | Beta | Owner | The sidebar imports pinned Quick Access folders on request. See WIN-Q04. |
+| WIN-DEC16 | GA | Owner | Decide which imager entry points Windows needs once the writer feasibility work is done. See WIN-I00 and WIN-I02. |
+| WIN-DEC17 | GA | Owner | The optional Windows NFS client is used read-only. xxplorer explains how to proceed when it is absent. See WIN-N05. |
+| WIN-DEC18 | Beta | Owner | Confirm the default for creating a link when symbolic links are unavailable. See WIN-O09. |
+| WIN-DEC19 | GA | Owner | The folder-open verb is per-user and opt-in. Disabling it restores the previous registration. See WIN-S09. |
+| WIN-DEC20 | Beta | Engineering lead | File kinds use the built-in MIME table, Windows associations, then content sniffing. See WIN-S04. |
+
+### Implementation decisions
+
+On Windows, the thumbnail helper tries the registered Shell provider first (WIN-V02). For local
+PDFs it can render page one with Windows' PDF API. For Office Open XML packages it can use the
+package's embedded preview. The fallbacks read a checked local file handle and the Office fallback
+does not resolve external relationships.
+
+Windows opens each SMB directory watch on its own worker (WIN-L03),
+so an unresponsive share cannot block the shared directory watch queue during setup.
+When a deferred watch is ready, it requests a rescan to pick up changes since the first listing.
+
+The Windows folder-total benchmark compares one native scanner worker with the default worker pool
+(WIN-U01). Both runs use the same Windows allocation and file identity rules. Unix keeps its
+independent reference walk.
+
+The Windows MSI stage merges the long-path setting into the existing
+manifest before packaging the GUI executables (WIN-B08). This keeps
+the DPI, compatibility and privilege settings from GPUI.
+
+On Windows, Open with uses the association reported by the Shell (WIN-S03).
+It marks the matching recommended handler as the default and puts it first.
+If the Shell only supplies a name, the menu shows it without offering it as
+a separate handler. Windows' own chooser controls changes to associations.
+
+The Windows launcher resolves drive-relative arguments before handing them to
+the running instance (WIN-S02). It repairs Explorer's trailing quote only for
+a drive root. Diagnostics for refused arguments omit the original input.
+
 The standalone xview handoff uses the registered desktop entry and preserves the
 user's file associations. Its implementation and verification are tracked under
 [M2 in the xview plan](../apps/xview/plan.md#m2-verification).
@@ -1153,6 +1249,13 @@ user's file associations. Its implementation and verification are tracked under
 
 | Date | Decision |
 |---|---|
+| 2026-12-29 | WIN-N07. On Windows, match existing drive letters to WinFsp's driver volume list. WinFsp drives appear under Network even when Windows reports a fixed disk. Leave unmounting to the provider that owns the mount. Windows SMB and WebDAV mappings keep their normal disconnect action. |
+| 2026-12-29 | WIN-S11. Watch Windows IPv4 and IPv6 interface changes alongside address changes and power resume. Ask Windows for the current link state and recheck open shares when an interface connects, including when it keeps its address. Wait for a new IPv6 address to be usable. The share watcher coalesces notifications before probing open shares. [Windows interface notifications](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-notifyipinterfacechange) |
+| 2026-12-29 | WIN-CI05 and WIN-T04. Append one completion record per item restored from the Recycle Bin, following PR #221. On restart, discard a torn record and recognize an unrecorded restore by the original file identity and the absence of the item in the bin and its recorded stage. Retain full journal checkpoints for changes to recovery information and sync completion records for undoing new items. |
+| 2026-12-29 | WIN-H07. Integrate the native NVMe log from PR #221 with the volume GUID and backing-disk checks. Query Windows' storage status by the disk number from the selected volume's extents. Decode the controller health log only after verifying the response type, size and offset. Show the more severe of the Windows and native reports and expose the temperature and reason through UI Automation. Keep the native maintenance action available when health data is unavailable. [Windows NVMe storage queries](https://learn.microsoft.com/en-us/windows/win32/fileio/working-with-nvme-devices) |
+| 2026-12-29 | WIN-V06. Attribute a local write denial to Controlled Folder Access when Defender's operational log has a recent block for the selected path and this executable. Keep the ordinary access-denied explanation when the log is unavailable or no event matches. Read the log without changing Windows Security settings. [Defender Controlled Folder Access events](https://learn.microsoft.com/en-us/defender-endpoint/controlled-folder-access-monitor) |
+| 2026-12-29 | WIN-X06. The Windows GPUI backend records window activation before AccessKit is installed. Windows can send `WM_ACTIVATE` while the foreground-window query still returns the previous window. AccessKit initializes from the last activation message so UI Automation can report the focused file or editor on the first launch. The patch is kept with GPUI's other local Windows patches. |
+| 2026-12-29 | WIN-O04. A Windows transfer journals an unconfirmed destination namespace flush with its publication record. This covers same-volume moves, which have no staging-file report, and preserves the warning when reopening a job. The portable-filesystem power-cut fixture checks the original and the warning without assuming the copied name reached the device. |
 | 2026-12-17 | "When Plugged In" (MAC-E8, V23) remembers devices by their filesystem's UUID (Disk Arbitration on the Mac, udisks2's `IdUUID` on Linux, now `Volume::uuid`), not by name or disk id: names repeat and `disk4s1` is reused by the next drive. Choices live in `$XDG_CONFIG_HOME/xxplorer/devices.toml`, not config.toml, because they are a list of devices rather than settings; Settings ▸ Behaviour lists them. Nothing happens by default, and nothing is asked when a device arrives: the choice is made in the drive's sidebar menu. A device counts as plugged in only if it appears while xxplorer runs and is mounted within 30 s; disk images (opened as they attach), internal disks and locked drives never count. An encrypted drive is chosen for once unlocked, by its volume's UUID, which is what arrives. |
 | 2026-12-16 | Git badges (polish backlog B24) ask the `git` command, not a library: `git status --porcelain=v1 -z --no-renames -- .` in the folder shown, with `--no-optional-locks` so a `git commit` in a terminal never meets our index lock. It adds no dependency and reads every repository Git itself can (worktrees, submodules, sparse checkouts). It runs only in folders below a `.git` and off the UI thread, never on network mounts, in Trash or in search results, and again when the folder's watcher sees a change, when the index or HEAD changes, or every 10 s for changes further down (17 ms for this whole repository). Unchanged and ignored items get no badge, unlike Dolphin's green tick, so a clean tree looks clean. On a Mac only a real `git` counts (Homebrew's, or the developer tools' found with `xcode-select -p`): `/usr/bin/git` alone offers to install the tools. `[files] git_status` turns it off. |
 | 2026-12-16 | A host typed alone in Connect to Server (`mbp.local`, `nas`, `alice@mbp`: no scheme, port, share or path; `xx_sys::network::host_only`) is no longer taken as SMB straight away, as Finder does. If its SSH port answers within 2 s (`sftp::answers`, after the user's SSH config, so aliases work; a ProxyJump or ProxyCommand host counts as answering), xs is tried, then SFTP; otherwise SMB, as before, so a NAS with only SMB still lists its shares. xs signs in through `ssh` without asking, so any failure there (no xs on the host, a password, an unknown key) falls to SFTP, which asks. The Connect via SFTP dialogs (right pane, Paste from Another Computer) try xs, then SFTP. The task answers which address it used, so Recent and the sign-in sheets name the one that worked. mDNS names already resolved through systemd-resolved; the reported trouble was the bare name going to SMB. |
@@ -1528,6 +1631,7 @@ user's file associations. Its implementation and verification are tracked under
 | 2026-12-25 | **On Windows items go to the Recycle Bin straight from their folder** (WIN-T05), as Explorer's do, so Explorer's Restore puts them back there. They went through a hidden folder beside them before, which proved which item Windows got, and which Explorer then restored them into. Now the item is checked right before Windows gets it and compared in the bin afterwards. If another took its place in between, that one is in the bin, and the error says to look there. |
 | 2026-12-25 | **A path too long for the Recycle Bin is offered for deleting for good**, item by item, as Explorer does (WIN-P01). The limit is 208 letters, 51 fewer than Explorer's, since Undo brings an item back through a hidden folder beside its place. |
 | 2026-12-25 | **On Windows “Why?” asks for the access itself** (WIN-V06) and explains the answer, instead of working it out from the access list: privileges, sharing and security programs decide too. It offers a command only for the user's own account, and none for Windows' own files. |
+| 2026-12-28 | **Diagnosing an online-only Windows placeholder uses metadata and its access rules** (WIN-V06). A native data-access probe can recall the contents. Download errors use the refusal from Windows to explain a stopped provider without trying the operation again. |
 | 2026-12-25 | **Opening folders from other apps is a per-user default command on Windows** (WIN-S09), off until the user asks. It is set for folders and drives only, never for `Folder`, which also covers places that xxplorer can't show. |
 | 2026-12-25 | **On Windows, drops go through a target of xxplorer's own first** (WIN-D02). GPUI takes only files on disk, so it is shown a stand-in path, and the files are received only where that is dropped on a folder. GPUI's own target is found through `OleDropTargetInterface`, a window property that Windows doesn't document: if it goes, only files on disk can be dropped, as before. |
 | 2026-12-26 | Right-to-left names on Windows (WIN-X07). GPUI's DirectWrite code ignored a run's direction, so Arabic and Hebrew letters went from left to right. The change is in a patched copy of `gpui-pre-windows` (`patches/gpui-pre-windows-0.3.5-right-to-left.patch`), kept as the Linux one is: xxplorer can't correct it from outside, since the letters' places come from there. A name as a whole still starts at the left, as in Explorer. |
@@ -1538,13 +1642,17 @@ user's file associations. Its implementation and verification are tracked under
 | 2026-12-28 | **NFS shares on Windows are only read** (WIN-N05), as those through GVfs are (N6). Windows' own Client for NFS opens them under the same names as Windows shares, so xxplorer asks what file system a share has (`NFS`) once, when a folder on it is listed or about to be written to. That client also lists no file IDs, which our jobs need to recognise an item after a crash. xxplorer never turns the client on: it is a Windows feature, needs an administrator, and Windows Home has none. File jobs on Windows now refuse to write to every share that is only read, also those chosen in Connect to Server (N17); before, only the window's buttons did. |
 | 2026-12-28 | **On a WebDAV drive on Windows, an item is known by its path** (WIN-N07). Windows' WebDAV client says every item there has ID 0, and lists none. It also shows the dates and attributes an item was given, whether the server kept them or not, until the item has another path or a minute has passed. So a file is uploaded under a name of its own and then renamed: only then do we see, and say, what the server kept. A stamp there holds the path, the kind, the size, read-only and a file's modification date. A folder put where another was less than a minute ago can look changed; a move then keeps both. That is weaker than on other shares: a file replaced by another of the same size and date isn't noticed. We accept that instead of refusing to write there, because names are still never replaced, a move removes the original only once the copy is in place, and what a server doesn't keep of a file is reported. Windows itself limits downloads there to 50 MB unless its setting (`FileSizeLimitInBytes`) is raised; we leave that alone. |
 | 2026-12-28 | **On Windows, cloud folders come from the list that Explorer uses** (WIN-P06): `SyncRootManager` in the registry, where Microsoft tells providers to register. It gives the name and the place, wherever the folder is. An entry counts only while Windows says that a provider has the folder, so what an uninstalled provider left behind doesn't show. A provider that registers only with the Cloud Files interface isn't in the list, so it isn't in the sidebar; its files are still marked in its own folder, but not in a search from above it. |
+| 2026-12-28 | **The Windows build omits the Unix desktop adapters** (WIN-B01). The request and notice types stay shared. D-Bus implementations and Unix dependencies compile only for their supported targets. The Linux-only spikes keep their Cargo commands and report their platform requirement if launched on Windows. |
+| 2026-12-28 | **Windows Disk Usage passes its checked selection to the removal job** (WIN-U02). The menu disables removal for protected rows. Confirmation retains the observed item and parent identities. Both permanent deletion and recycling recheck those identities in the worker and apply the Disk Usage volume and system-directory rules. |
+| 2026-12-28 | **Cargo embeds the long-path manifest on Windows** (WIN-B08). The single patch to the pinned GPUI core adds `longPathAware` to the manifest already used by the GUI binaries. The thumbnailer embeds that manifest as a resource and stays headless. The installer stages the executables as built, before signing. |
 | 2026-12-28 | **Converting on Windows uses the tools the user has installed** (WIN-T04, WIN-B01), as elsewhere: FFmpeg and libvips, found on the PATH, never in a relative folder of it. Each runs in a job object, so that pausing, cancelling and the time limits reach the programs it starts, and none outlives xxplorer. Results are made in a hidden folder beside their place and renamed into it without replacing anything; "Overwrite" sends the old file to the Recycle Bin first, and one Undo brings it back. libvips gets a copy of the picture where it gets a link elsewhere: links need a privilege on Windows, and a second name for the file would change the date by which we know that the original is untouched. A file with several names can't be replaced, as the Recycle Bin can't give it back. |
-| 2026-12-28 | **On Windows, a file that is changed in place is replaced by its new version in one step** (WIN-T04). Rotate and new song tags write the whole new file into a hidden folder beside it, give it the old one's access rules, attributes, streams and creation date, and then rename it over the old one, while no other program can write to that. NTFS and ReFS do this atomically; FAT, exFAT and some shares only know the plain replacing rename. Undo keeps just the bytes that changed. The file has a new ID afterwards, so the edit records both, and older steps of Undo still find their file. A file with several names is refused, because the others would keep the old version, and so is WebDAV, where we can't tell whether a file changed. A file that NTFS had compressed is no longer compressed. The emptied hidden folder is known by its ID and creation date, not by its other dates, because a Samba server shows those late. |
-| 2026-12-29 | **On shares and sticks on Windows, a folder is known by its ID, creation date and attributes, not by its other dates** (WIN-N04). Windows answers questions about a folder on a share from memory for a while, so a job could find another date than when it was planned, and stop with "Source changed since planning", again on every retry. What matters is what is in the folder. A move compares that item by item before it removes the original, and an archive reads the list of names twice. Files are still compared by all their dates. Undo stays strict: a folder whose date changed after a copy isn't removed. |
-| 2026-12-29 | **On Windows, shortcuts take the place of the Mac's aliases** (V4, WIN-O09). A file called `.lnk` is one; a listing doesn't look inside, because that would take too long in a folder full of them. xxplorer opens a shortcut to a folder itself. All others go to Windows, which knows their arguments and working folder and looks for a target that was moved. "Change target…" changes the shortcut file in place and keeps its other settings. A symbolic link or a junction is replaced by a new one. The Recycle Bin takes no links, so the Undo journal keeps where the old one led, on disk before it goes. A junction stays a junction, which needs no administrator, and can only lead to a folder on a drive. |
-| 2026-12-29 | **On Windows, the files of a copied folder are made sure of together** (WIN-CI05, WIN-O04). Flushing each file on its own wrote its data and NTFS's notes about it each time, and flushing several at once was no quicker. Now each file's data goes to the drive, and one full flush of a small extra file at the end takes the notes about all of them along. git does the same on Windows (`core.fsyncMethod=batch`). Nothing gets its name, and no original is removed, before that flush. The power cut tests cover it with 400 small files, for copies and moves. ReFS, sticks and shares keep a flush for each file. A job also no longer waits for two of its notes per item, which a retry can work out again if they are lost. |
-| 2026-12-29 | **On Windows, tags, comments and ratings are kept in named streams of the file or folder** (WIN-DEC4, WIN-Q03). The streams are `xdg.tags`, `xdg.comment` and `baloo.rating`, with the same text as the attributes on Linux; Linux shows them under their usual names when it reads the disk with NTFS-3G. They go along with the item, as the mark of a downloaded file does, and writing them leaves its date alone. The settings folder has only the list of tagged files and the colours, as on Linux. Explorer doesn't show these tags. Its own keywords are written inside the file, which only works for some types and changes the contents. |
-| 2026-12-29 | **On Windows, drives are formatted, checked and optimized in Windows' own dialogs** (WIN-DEC9, WIN-H06, WIN-H07). They ask for an administrator where one is needed, know every filesystem that Windows can write, and refuse the system's drive, so xxplorer needs no helper with those rights. Its own dialog on Linux and the Mac asks for the name of the drive before it erases; Windows asks its own question instead. Disk images aren't offered. xxplorer closes its folders and terminals on the drive first, since Windows can't format a drive that is in use without cutting it off. |
-| 2026-12-29 | **On Windows, a stick made for Linux or a Mac is known by its list of partitions** (WIN-H08). Windows gives such a stick no letter, so nothing of it showed. The kinds of its partitions, which Windows already has in memory, tell ZFS, Linux, LUKS, LVM and a Mac apart; nothing on the stick is read. A Linux partition whose kind is wrong gets a letter and is listed as a drive that Windows can't read. Disks inside the computer aren't listed, as a second system there would always be in the way. |
-| 2026-12-29 | **On Windows, Undo adds a line to its journal for each item it brings back from the Recycle Bin** (WIN-CI05, WIN-T04). It used to write the whole journal again after every item, which took longer than bringing the files back: 17 of 36 seconds for 1,000 files on GitHub's machine. Now that takes 15 seconds in all. The lines for the Recycle Bin aren't flushed one by one. If a power cut loses some, the next Undo sees that the very same item is already in its place, and goes on. A changed file or link is still written down whole. Keeping one thread for the Shell across the items was tried too, and gained too little for what it adds. |
-| 2026-12-29 | **A drive's health on Windows comes from Windows' storage management and the NVMe log** (WIN-H07), both of which answer without an administrator. The drive's own warnings come before Windows' opinion. Sticks, cards and virtual disks that Windows calls healthy count as “not reported”, since nothing asked them, and a drive that says nothing has no page Drive. |
+| 2026-12-28 | **Properties exposes its displayed values to assistive technology** (WIN-V05, WIN-X06). Each read-only value includes its visible heading in a single text element. The folder total includes the size on disk, and each checksum is read as a single value even when it wraps on screen. Analyze disk usage and Copy checksum remain separate controls. |
+| 2026-12-28 | The bundled libarchive 3.8.10 keeps 100 ns timestamp fractions from classic RAR headers. The fetch script applies the version-specific patch after checking the release tarball. `xx-archive` rebuilds when the RAR4 reader changes. |
+| 2026-12-29 | **Windows Drive Properties reads health without elevation and opens native tools** (WIN-H07, WIN-DEC9). The worker identifies a local mount point, opens its volume without data access, and uses disk extents to select the storage provider's disk records. An unavailable report appears as Not reported. Check or Optimize opens the native Properties dialog for local drives with a letter, with the Tools page requested by name. Windows may open the first page if the localized page has another name. The C: and E: desktop runs at 150% scaling verified health and both native controls through UI Automation. The tests close the native dialog before running maintenance. [Windows storage provider](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/msft-disk) · [Native Properties API](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shobjectproperties) |
+| 2026-12-29 | **Windows pending uploads show provider-wide sync problems** (WIN-P06). A metadata query reads the provider's status for the sync root. It adds the provider's connectivity or sync error to the status of unsynced local files. Files already in sync and online-only placeholders keep their own state. [Cloud Files provider status](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/ne-cfapi-cf_sync_provider_status) |
+| 2026-12-29 | **Signing precedes the Windows SBOM hashes** (WIN-K02). The package script can sign the staged executables through a certificate selected in the release account's personal store. It verifies the signatures and timestamps before hashing those same bytes. After WiX builds the MSI, the script signs and verifies the MSI before writing the package outputs. |
+| 2026-12-29 | **Windows Format opens for an identified removable volume** (WIN-H06, WIN-DEC9). XXplorer moves its tabs and terminals off the volume. It checks for active jobs before and after that wait. On the native dialog thread it uses the Mount Manager's GUID to check that the letter still names the selected volume, refuses the disk containing Windows even when the target is a different volume on that disk, and checks the GUID again before handing the letter to Windows. Windows handles confirmation and the erase. The guarded CI test uses a disposable VHDX, which is excluded from the sidebar action. [Windows Format API](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shformatdrive) |
+| 2026-12-29 | **Windows explains letterless foreign partitions** (WIN-H08). XXplorer asks Windows for the partition layout of removable-class disks and disk images, compares partition numbers against those with drive letters, and shows the foreign partition type in the sidebar. It recognizes ZFS, Linux, LUKS, LVM, APFS and HFS hints. A ZFS type cannot prove a pool exists. The discovery path opens disk handles without data access. Selecting the row explains it without mounting the disk. USB eject rechecks the live removable device. [OpenZFS driver review](spikes/openzfs-windows/RESULTS.md) |
+| 2026-12-29 | **Windows tags and notes travel with the item** (WIN-Q03, WIN-DEC4). XXplorer stores `xdg.tags`, `xdg.comment` and `baloo.rating` in named streams and keeps tag paths and colours in its own reverse index. Copying preserves file and directory streams when the target supports them. Dropped tags, comments and ratings have a distinct report on other filesystems. Stream edits validate names and check the file and volume identities before writing or clearing a stream. Tests cover the original contents and modification time, updating the reverse index, `tag:` search, moving between two NTFS volumes, and editing an online-only placeholder without downloading its file data. |
+| 2026-12-29 | **Windows in-place edits retain recoverable identities** (WIN-T04). The edit batch records the staged file's identity before publication and records the rebuilt file's identity before Undo publishes it. Undo checks those identities alongside the contents, and can resume after a stop on either side of publication. Filesystems that cannot replace an open file use a private parking name for the checked original, then publish without overwrite. If another file takes the destination, it stays and the error gives the original's recovery path. Undo can recover a parked original when the destination is vacant. Existing edit journals without the new identity fields retain their hash-based checks. |
+| 2026-12-29 | **Windows opens folder shortcuts and can change link targets** (WIN-O09). Folder shortcuts open in the current window. Windows handles shortcuts to other objects, including their arguments and working folder. Change target edits a shortcut with the file edit journal. For symlinks and junctions the journal records the old and staged links' identities. The original is parked by handle before publishing its replacement without overwrite. Undo can recover a parked link and checks the current link's identity as well as its target. A replacement pointing to the same folder is preserved. |

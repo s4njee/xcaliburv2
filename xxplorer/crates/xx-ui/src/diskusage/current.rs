@@ -203,6 +203,38 @@ mod tests {
         (view, cx)
     }
 
+    #[cfg(windows)]
+    #[gpui::test]
+    fn windows_installation_row_disables_both_removal_actions(cx: &mut TestAppContext) {
+        let windows = xx_core::windows_path::resolve_folder_argument(
+            &xx_winapi::known_folders::KnownFolder::Windows
+                .path()
+                .unwrap(),
+        )
+        .unwrap();
+        let drive = windows.ancestors().last().unwrap().to_owned();
+        let tree = xx_du::scan_path(
+            &drive,
+            &xx_du::ScanOptions {
+                exclude: vec!["*".into()],
+                ..Default::default()
+            },
+            &AtomicBool::new(false).into(),
+            |_, _| {},
+        );
+        assert!(tree.find(&windows).is_some());
+        set_up(cx);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            DiskUsageView::with(drive, Default::default(), Some(tree), cx)
+        });
+        view.read_with(cx, |view, _| {
+            let [trash, delete] = view.removal_items(std::slice::from_ref(&windows));
+            assert_eq!(trash.id, "trash");
+            assert_eq!(delete.id, "delete");
+            assert!(trash.disabled && delete.disabled);
+        });
+    }
+
     #[gpui::test]
     fn a_change_in_the_folder_on_show_is_noticed(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -348,7 +380,10 @@ mod tests {
             })
         };
         let delete = |path: PathBuf, cx: &mut gpui::VisualTestContext| {
-            view.update(cx, |v, cx| v.delete(vec![path], false, cx));
+            view.update(cx, |v, cx| {
+                let selection = v.checked(std::slice::from_ref(&path), cx).unwrap();
+                v.delete(vec![path], selection, false, cx);
+            });
             cx.run_until_parked();
             view.read_with(cx, |v, _| v.notice.clone().unwrap())
         };

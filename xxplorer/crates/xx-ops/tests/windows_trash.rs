@@ -3,6 +3,7 @@
 
 use std::{ffi::OsStr, fs, io, path::Path, process::Command};
 use xx_ops::{Trash, UndoHistory, windows::Dir};
+use xx_winapi::directory::Directory;
 
 fn item(dir: &Path, name: &str) -> io::Result<()> {
     fs::write(dir.join(name), b"original payload")
@@ -288,6 +289,7 @@ fn explorer_puts_an_item_back_where_it_was() -> io::Result<()> {
     fs::create_dir(&folder)?;
     item(&folder, "from xxplorer 7f3a.txt")?;
     let dir = Dir::open_absolute(&folder)?;
+    let origin = Directory::open_verbatim(&folder)?.recycle_display_folder()?;
     Trash
         .recycle(dir.prepare_trash("from xxplorer 7f3a.txt".as_ref())?)
         .map_err(io::Error::other)?;
@@ -295,16 +297,16 @@ fn explorer_puts_an_item_back_where_it_was() -> io::Result<()> {
     assert_eq!(fs::read_dir(&folder)?.count(), 0);
     let script = r#"
         $shell = New-Object -ComObject Shell.Application
-        $found = $shell.NameSpace(10).Items() | Where-Object {
-            $_.ExtendedProperty('System.Recycle.DeletedFrom') -like '*rden var' -or
-            $_.Name -like 'from xxplorer 7f3a*'
-        }
-        if (-not $found) { throw 'not in the bin' }
-        $found | ForEach-Object { $_.InvokeVerb('undelete') }
+        $found = @($shell.NameSpace(10).Items() | Where-Object {
+            $_.ExtendedProperty('System.Recycle.DeletedFrom') -ieq $env:XXPLORER_TEST_TRASH_ORIGIN
+        })
+        if ($found.Count -ne 1) { throw 'expected one item from the fixture folder' }
+        $found[0].InvokeVerb('undelete')
         Start-Sleep -Seconds 2
     "#;
     let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("XXPLORER_TEST_TRASH_ORIGIN", origin)
         .output()?;
     assert!(output.status.success(), "{output:?}");
     let back = fs::read_dir(&folder)?.collect::<io::Result<Vec<_>>>()?;
@@ -314,40 +316,60 @@ fn explorer_puts_an_item_back_where_it_was() -> io::Result<()> {
     Ok(())
 }
 
-/// Undo writes down each step on its own. What it couldn't write any more is seen as done, and a
-/// line that was cut off is left out.
 #[test]
 fn an_undo_that_was_cut_off_goes_on() -> io::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let (work, jobs) = (dir.path().join("work"), dir.path().join("jobs"));
+    let fixture = tempfile::tempdir()?;
+    let (work, jobs) = (fixture.path().join("work"), fixture.path().join("jobs"));
     fs::create_dir(&work)?;
     let files: Vec<_> = (0..12).map(|i| work.join(format!("{i}.txt"))).collect();
     for file in &files {
-        fs::write(file, "x")?;
+        fs::write(file, b"original")?;
     }
     let (history, trash) = (UndoHistory::new(&jobs), Trash);
     let (count, errors) = history.trash(&trash, &files);
-    assert!(count == 12 && errors.is_empty(), "{errors:?}");
+    assert_eq!(count, files.len(), "{errors:?}");
+    assert!(errors.is_empty(), "{errors:?}");
     let journal = fs::read_dir(&jobs)?
         .map(|entry| entry.unwrap().path())
-        .find(|path| path.file_name().is_some_and(|name| name != "undo.lock"))
+        .find(|path| path.extension().is_some_and(|ext| ext == "windows-undo"))
         .unwrap();
-    let before = fs::read(&journal)?;
-    // Something is in the way of the seventh, so Undo gets as far as that.
-    fs::write(&files[6], "another")?;
+    let mut cut = fs::read(&journal)?;
+    // A collision stops the first Undo after five items have been restored.
+    fs::write(&files[6], b"another")?;
     assert!(history.undo(&trash).is_err());
     assert!(!files[5].exists() && files[7].exists());
+    assert_eq!(fs::read(&files[6])?, b"another");
     fs::remove_file(&files[6])?;
-    // As if only two of the five had been written down, and half of the third.
-    let mut cut = before;
-    cut.extend(b"\ndone 11;\ndone 10;\ndone");
+    // Two complete lines reached disk before power loss cut off the third.
+    cut.extend(b"\ndone 11;\ndone 10;\ndone 9");
     fs::write(&journal, cut)?;
-    assert_eq!(history.last_operation().unwrap().unwrap().count, 10);
-    assert_eq!(history.undo(&trash).unwrap(), Some(10));
+    let reopened = UndoHistory::new(&jobs);
+    assert_eq!(reopened.last_operation().unwrap().unwrap().count, 10);
+    assert_eq!(reopened.undo(&trash).unwrap(), Some(10));
     for file in &files {
-        assert_eq!(fs::read(file)?, b"x");
+        assert_eq!(fs::read(file)?, b"original");
     }
-    assert_eq!(fs::read_dir(&work)?.count(), 12);
-    assert!(history.last_operation().unwrap().is_none());
+    assert_eq!(fs::read_dir(&work)?.count(), files.len());
+    assert!(reopened.last_operation().unwrap().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_different_file_with_identical_bytes_does_not_count_as_restoration() -> io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let path = fixture.path();
+    let name = "original.txt";
+    item(path, name)?;
+    let dir = Dir::open_absolute(path)?;
+    let mut receipt = Trash
+        .recycle(dir.prepare_trash(OsStr::new(name))?)
+        .map_err(io::Error::other)?;
+    item(path, name)?;
+    let error = Trash.undo_recycle(&mut receipt).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    fs::rename(path.join(name), path.join("replacement"))?;
+    Trash.undo_recycle(&mut receipt)?;
+    assert_eq!(fs::read(path.join(name))?, b"original payload");
+    assert_eq!(fs::read(path.join("replacement"))?, b"original payload");
     Ok(())
 }

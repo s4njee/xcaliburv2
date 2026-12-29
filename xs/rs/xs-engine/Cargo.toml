@@ -10,7 +10,6 @@ build = "build.rs"
 
 [dependencies]
 xs-wire = { path = "../xs-wire" }
-xs-browse = { path = "../xs-browse" }
 xs-download = { path = "../xs-download" }
 x-hosts.workspace = true
 x-term.workspace = true
@@ -30,6 +29,9 @@ url.workspace = true
 # HTTPS for S3 and downloads. Both agents supply their own rustls provider.
 ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+xs-browse = { path = "../xs-browse" }
 
 # getattrlistbulk, which only macOS has.
 [target.'cfg(target_os = "macos")'.dependencies]

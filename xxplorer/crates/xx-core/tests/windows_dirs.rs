@@ -5,6 +5,7 @@ use std::{env, io, path::PathBuf, process::Command};
 use xx_core::dirs::windows::{
     cache_dir, config_file, jobs_dir, local_app_dir, logs_dir, profile, roaming_app_dir,
 };
+use xx_core::paths;
 use xx_winapi::known_folders::KnownFolder;
 
 #[test]
@@ -18,6 +19,13 @@ fn windows_layout_uses_the_known_folders() -> io::Result<()> {
     assert_eq!(jobs_dir()?, local.join("jobs"));
     assert_eq!(cache_dir()?, local.join("cache"));
     assert_eq!(logs_dir()?, local.join("logs"));
+    assert_eq!(paths::home(), profile()?);
+    assert_eq!(paths::config_home().join("xxplorer"), roaming);
+    assert_eq!(paths::data_home().join("xxplorer"), roaming);
+    assert_eq!(paths::state_home().join("xxplorer"), local);
+    assert_eq!(paths::cache_home(), cache_dir()?);
+    assert_eq!(xx_core::keymap::default_file(), roaming.join("keymap.toml"));
+    assert_eq!(xx_core::logs::folder(), logs_dir()?);
     if let Some(expected) = env::var_os("XX_C02_EXPECT_ROAMING") {
         assert_eq!(roaming, PathBuf::from(expected));
         assert_eq!(

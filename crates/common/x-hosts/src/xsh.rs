@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use nix::{sys::signal, unistd::Pid};
 use serde::de::DeserializeOwned;
 
@@ -146,9 +147,16 @@ impl<T> JsonStream<T> {
 
     pub fn request_stop(&mut self) {
         if self.stop_deadline.is_none() && matches!(self.child.try_wait(), Ok(None)) {
-            // Let xsh close its authenticated connection before falling back to SIGKILL.
-            // The owned child has not been reaped, so its PID cannot be reused yet.
-            let _ = signal::kill(Pid::from_raw(self.child.id() as i32), signal::SIGTERM);
+            #[cfg(unix)]
+            {
+                // The owned child has not been reaped, so its PID cannot be reused yet.
+                let _ = signal::kill(Pid::from_raw(self.child.id() as i32), signal::SIGTERM);
+            }
+            #[cfg(windows)]
+            {
+                // Close piped input before the deadline. Windows has no SIGTERM for Child.
+                drop(self.child.stdin.take());
+            }
             self.stop_deadline = Some(Instant::now() + Duration::from_millis(500));
         }
     }
@@ -159,6 +167,31 @@ impl<T> JsonStream<T> {
         self.stop_deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
             || !matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+#[cfg(all(windows, test))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_a_windows_stream_closes_its_child_input() {
+        let mut command = Command::new("cmd.exe");
+        command
+            .args(["/d", "/q", "/c", "set /p response="])
+            .stdin(Stdio::piped());
+        let mut stream = JsonStream::spawn(command, MAX_SAMPLE, |_| Ok(()), || {}).unwrap();
+        assert!(stream.stdin().is_some());
+        assert!(stream.child.try_wait().unwrap().is_none());
+        stream.request_stop();
+        assert!(stream.stdin().is_none());
+        for _ in 0..100 {
+            if stream.child.try_wait().unwrap().is_some() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the input-driven child did not exit after EOF");
     }
 }
 

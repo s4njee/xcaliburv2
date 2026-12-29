@@ -4,7 +4,7 @@
 //! Linux: logind's `PrepareForSleep(false)` and NetworkManager's `StateChanged` to connected.
 //! Mac: `NSWorkspaceDidWakeNotification`, and an IPv4 address arriving on an `en` interface
 //! (Wi-Fi or Ethernet joined a network), as the kernel's routing socket reports it.
-//! Windows: its resume notification, and an IPv4 address arriving.
+//! Windows: its resume notification, or an IPv4 or usable IPv6 address arriving.
 
 #[cfg(target_os = "linux")]
 use zbus::blocking::{Connection, MessageIterator};

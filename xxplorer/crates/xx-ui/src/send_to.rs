@@ -26,9 +26,12 @@ fn read() -> SendTo {
     let user_dirs =
         std::fs::read_to_string(xx_desktop::xdg::config_home().join("user-dirs.dirs")).ok();
     SendTo {
+        #[cfg(unix)]
         devices: xx_sys::session_bus()
             .map(|bus| xx_sys::send_to::kdeconnect_devices(&bus))
             .unwrap_or_default(),
+        #[cfg(windows)]
+        devices: Vec::new(),
         #[cfg(unix)]
         desktop: xx_sys::send_to::desktop_dir(&home, user_dirs.as_deref()),
         #[cfg(windows)]

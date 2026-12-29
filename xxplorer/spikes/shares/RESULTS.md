@@ -191,3 +191,87 @@ folder's device) and journaled as `cached_writes`: the GVfs SMB rerun reports
 - `mars`: both protocols on a real NAS over the LAN, for latency and the small-file rate.
 - Upstream: GVfs issues for findings 4 and the symlink ENOENT in 1 (needs the owner's OK to
   post).
+
+## Windows client probe (WIN-N04)
+
+The Windows Share job runs `share-probe` on an empty directory of the local Windows SMB
+server and again through the authenticated Samba fixture. The probe's second argument must
+be a local scratch directory on a filesystem that stores named streams. It creates and prints
+an owned fixture path under each supplied directory. The TSV reports are uploaded as
+`xxplorer-windows-share-probes`.
+
+The probe fails if a native no-replace rename overwrites anything, a stopped copy publishes
+before the journal is reopened, a conflict overwrites its destination, or a move back leaves
+data or staging behind. It checks the mark of the web and requires a dropped-metadata report
+when the destination cannot store it. It reports the server's case policy, file identity,
+hard-link support, namespace flush status and transfer timings separately. An unconfirmed
+namespace flush is a result to record on SMB.
+
+The Windows 11 Pro smoke run copied and moved between two local NTFS volumes. It
+passed recovery, no-replace, stream preservation and source retirement. The probe
+also refused a nonempty destination and rejected a local destination in remote-only
+mode before creating a fixture.
+
+On 2026-12-28, Windows 11 Pro connected to Samba 4.23.6 on Ubuntu 26.04 under WSL 2.
+The private share required SMB signing and enabled `streams_xattr`. The remote-only
+probe verified journal recovery, no-replace rename and copy, hard-link collision
+handling, stable file identity across rename, and source retirement on a move back.
+Samba advertised NTFS with 1024-byte allocation units. The copy preserved
+`Zone.Identifier` byte for byte and reported dropped attributes. The independent
+`smb_volume_cannot_confirm_durability` test passed: the copy completed and both the
+namespace check and the copy outcome reported unconfirmed durability. The Windows
+SMB server run and CI archive remain pending.
+
+The same Samba service also exported a separate 96 MiB test filesystem with strict
+allocation. `a_cross_volume_move_refuses_before_staging_when_clusters_do_not_fit`
+passed against it. The source bytes totaled the caller's reported free bytes, but
+their allocations required one more cluster. The job refused before staging,
+kept both source files, and completed from the same journal after space was freed.
+
+On 2026-12-29, the expanded test also passed from Windows 11 Pro against a private
+96 MiB Samba share with strict allocation and named streams enabled. After the job
+recorded the first staged file as ready, the test removed it and filled the share
+again. Reopening the journal reported insufficient space before starting another
+write. Both sources remained intact. After freeing space, the same journal finished
+the move and both named streams matched their original contents.
+
+In the server-stop test, a newly populated source folder first returned an older
+write time to Windows. After reconnect, the same ID returned newer write and
+change times, and the job refused to resume the copy. Setting and reading back
+the test folder's write time after populating it made the full test pass for
+copies and moves both to and from the share. Each job stopped on disconnect,
+refused a retry while the server was down, and recovered after reconnect. The
+test verified every destination file's bytes and checked for leftover staging.
+
+### Windows frame cadence during an SMB outage (WIN-L03)
+
+On an interactive Windows desktop, set `XXPLORER_TEST_DROP` to `folder;stop;start`
+for a writable share on a disposable server. The `stop` and `start` commands
+must complete after the server stops and starts listening, respectively. Run:
+
+```powershell
+cargo test --locked -p xxplorer --features test-socket --test windows_start -- frames_continue_while_the_smb_server_is_down --ignored --exact --nocapture
+```
+
+The probe forces draws of the actual xxplorer window and times consecutive GPUI
+frame callbacks. It compares three seconds before the stop command with the stop
+and at least four further seconds of outage. It checks that a new file cannot be created
+while the server is down, and that the file created after restart appears in
+the window. Keep its focus state steady during both measurement phases. The
+probe requires a frame gap of at most 250 ms in either phase and an outage p95
+of at most twice the baseline p95 or 70 ms, whichever is greater.
+
+On 2026-12-29, Windows 11 Pro ran the probe twice against a private Samba 4.23.6
+server in Ubuntu WSL 2. The window stayed active. In both runs the first
+post-restart file appeared in the window without a manual refresh.
+
+| Run | Baseline p95 | Baseline maximum | Outage p95 | Outage maximum |
+|---|---:|---:|---:|---:|
+| 1 | 17.49 ms | 19.59 ms | 17.42 ms | 20.45 ms |
+| 2 | 17.26 ms | 19.14 ms | 17.44 ms | 21.54 ms |
+
+The `xx-watch` integration tests used the same server. The native watch reported
+loss when the server stopped, a rescan after it returned, and the next change.
+With Samba configured with `change notify = no`, a file created on the share
+triggered a polling rescan, with no repeated rescan over the next 25 seconds.
+The job's source-proof comparison was kept intact.

@@ -124,6 +124,7 @@ pub mod tags;
 #[cfg(all(target_os = "macos", feature = "test-socket"))]
 pub mod test_input;
 pub mod timemachine;
+#[cfg(unix)]
 pub mod udisks;
 #[cfg(target_os = "macos")]
 pub mod user_notifications;
@@ -145,6 +146,7 @@ pub mod zfs;
 
 /// The session bus for outgoing calls (job views, notifications), connected on first use and
 /// shared. `None` without a session bus.
+#[cfg(unix)]
 pub fn session_bus() -> Option<zbus::blocking::Connection> {
     #[cfg(target_os = "linux")]
     {

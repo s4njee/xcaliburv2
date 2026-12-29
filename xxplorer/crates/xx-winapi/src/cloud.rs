@@ -17,7 +17,8 @@ use windows::core::PCWSTR;
 use windows_sys::Win32::Foundation::ERROR_NOT_A_CLOUD_FILE;
 use windows_sys::Win32::Storage::CloudFilters::*;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_UNPINNED, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_UNPINNED, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
 };
@@ -28,6 +29,18 @@ use crate::shell_new::Key;
 
 /// The identity a provider gives an item is at most 4 KiB, after the rest.
 const INFO: usize = size_of::<CF_PLACEHOLDER_STANDARD_INFO>() + 4096;
+
+/// Shown when a background request skips an item whose contents are not local.
+pub const ONLINE_ONLY: &str = "Online only. Open it to download it.";
+
+/// Whether opening or reading an item with these attributes could recall its contents.
+pub fn attributes_are_online_only(attributes: u32) -> bool {
+    attributes
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+}
 
 /// What Windows knows of a provider's item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +65,14 @@ fn open(path: &Path, access: u32) -> io::Result<File> {
 
 /// How the item at `path` stands. None: no provider has it, or not yet.
 pub fn standing(path: &Path) -> io::Result<Option<Standing>> {
+    Ok(placeholder_info(path)?.map(|info| Standing {
+        in_sync: info.InSyncState == CF_IN_SYNC_STATE_IN_SYNC,
+        kept: info.PinState == CF_PIN_STATE_PINNED,
+        excluded: info.PinState == CF_PIN_STATE_EXCLUDED,
+    }))
+}
+
+fn placeholder_info(path: &Path) -> io::Result<Option<CF_PLACEHOLDER_STANDARD_INFO>> {
     let file = open(path, FILE_READ_ATTRIBUTES)?;
     // As whole numbers, for the alignment.
     let mut buffer = [0_u64; INFO.div_ceil(8)];
@@ -73,11 +94,31 @@ pub fn standing(path: &Path) -> io::Result<Option<Standing>> {
         result => result?,
     }
     // SAFETY: Windows wrote one there, any bits of which are valid.
-    let info = unsafe { &*buffer.as_ptr().cast::<CF_PLACEHOLDER_STANDARD_INFO>() };
-    Ok(Some(Standing {
-        in_sync: info.InSyncState == CF_IN_SYNC_STATE_IN_SYNC,
-        kept: info.PinState == CF_PIN_STATE_PINNED,
-        excluded: info.PinState == CF_PIN_STATE_EXCLUDED,
+    let info = unsafe {
+        buffer
+            .as_ptr()
+            .cast::<CF_PLACEHOLDER_STANDARD_INFO>()
+            .read()
+    };
+    Ok(Some(info))
+}
+
+/// What the Cloud Files API reports as resident for a specific placeholder during a test.
+#[cfg(feature = "test-cloud")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Residency {
+    pub bytes: i64,
+    file_id: i64,
+    root_id: i64,
+}
+
+/// A metadata-only measurement. The IDs make a replacement distinguishable in a before/after test.
+#[cfg(feature = "test-cloud")]
+pub fn residency(path: &Path) -> io::Result<Option<Residency>> {
+    Ok(placeholder_info(path)?.map(|info| Residency {
+        bytes: info.OnDiskDataSize,
+        file_id: info.FileId,
+        root_id: info.SyncRootFileId,
     }))
 }
 
@@ -128,7 +169,36 @@ pub fn want(file: &Path) -> io::Result<()> {
 /// The name of the provider that has `folder`, as it gave it to Windows. Downloads nothing.
 /// None: no provider has it.
 pub fn provider(folder: &Path) -> Option<String> {
-    let path: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let info = provider_info(folder)?;
+    let name = &info.ProviderName;
+    let length = name
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(name.len());
+    Some(String::from_utf16_lossy(&name[..length]))
+}
+
+/// A root-wide problem reported by the provider. The outer `None` means Windows returned no
+/// provider information.
+/// The status is read without opening the file.
+pub fn provider_problem(path: &Path) -> Option<Option<&'static str>> {
+    let status = provider_info(path)?.ProviderStatus;
+    Some(match status {
+        CF_PROVIDER_STATUS_ERROR => Some("The cloud provider reports a sync error"),
+        CF_PROVIDER_STATUS_TERMINATED => Some("The cloud provider stopped"),
+        status if status & CF_PROVIDER_STATUS_CONNECTIVITY_LOST != 0 => {
+            Some("The cloud provider lost its connection")
+        }
+        _ => None,
+    })
+}
+
+fn provider_info(path: &Path) -> Option<CF_SYNC_ROOT_PROVIDER_INFO> {
+    let mut path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if path.contains(&0) {
+        return None;
+    }
+    path.push(0);
     let mut info = CF_SYNC_ROOT_PROVIDER_INFO::default();
     let mut returned = 0;
     // SAFETY: the path ends in NUL, and the buffer is as long as it says.
@@ -141,15 +211,7 @@ pub fn provider(folder: &Path) -> Option<String> {
             &mut returned,
         )
     };
-    if code < 0 {
-        return None;
-    }
-    let name = &info.ProviderName;
-    let length = name
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(name.len());
-    Some(String::from_utf16_lossy(&name[..length]))
+    (code >= 0 && returned as usize >= size_of::<CF_SYNC_ROOT_PROVIDER_INFO>()).then_some(info)
 }
 
 /// A folder of this user's that a provider keeps in step.

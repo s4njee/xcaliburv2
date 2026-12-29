@@ -476,16 +476,27 @@ mod windows {
         }
     }
 
+    fn download_error(path: &Path, error: io::Error) -> anyhow::Error {
+        use xx_core::access::{Need, diagnose_cloud_failure};
+
+        match diagnose_cloud_failure(path, Need::Read, &error) {
+            Some(diagnosis) => anyhow::Error::new(error).context(diagnosis.details().join(" ")),
+            None => error.into(),
+        }
+    }
+
     impl super::Provider for System {
         fn start(&self, path: &Path) -> anyhow::Result<()> {
             // Without it the file still comes, if only for a while.
             let _ = xx_winapi::cloud::want(path);
-            let mut file = std::fs::File::open(path)?;
+            let mut file =
+                std::fs::File::open(path).map_err(|error| download_error(path, error))?;
             let coming = Arc::new(Coming {
                 size: file.metadata()?.len(),
                 ..Coming::default()
             });
             let shared = coming.clone();
+            let requested = path.to_owned();
             std::thread::Builder::new()
                 .name("cloud-download".into())
                 .spawn(move || {
@@ -499,7 +510,9 @@ mod windows {
                             Ok(n) => {
                                 shared.read.fetch_add(n as u64, Ordering::Relaxed);
                             }
-                            Err(error) => break Some(error.to_string()),
+                            Err(error) => {
+                                break Some(format!("{:#}", download_error(&requested, error)));
+                            }
                         }
                     };
                     drop(file);

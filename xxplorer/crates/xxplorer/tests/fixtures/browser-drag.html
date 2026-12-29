@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>XXplorer browser drag fixture</title>
+<style>
+  body { margin: 24px 24px 24px 160px; font: 16px system-ui; }
+  img { display: block; margin-left: auto; width: 144px; height: 108px; image-rendering: pixelated; }
+  #upload { margin: 24px 0 0 auto; width: 160px; min-height: 180px; border: 2px dashed; padding: 12px; }
+</style>
+<img id="image" alt="Image to drag" draggable="true">
+<div id="upload" role="region" aria-label="Upload target">Drop a file to upload it to the test server.</div>
+<script>
+  const canvas = Object.assign(document.createElement('canvas'), { width: 24, height: 18 });
+  const paint = canvas.getContext('2d');
+  paint.fillStyle = '#144652';
+  paint.fillRect(0, 0, 24, 18);
+  paint.fillStyle = '#e67e22';
+  paint.fillRect(6, 4, 12, 10);
+  document.getElementById('image').src = canvas.toDataURL('image/png');
+
+  const upload = document.getElementById('upload');
+  upload.ondragenter = event => event.preventDefault();
+  upload.ondragover = event => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+  upload.ondrop = event => {
+    event.preventDefault();
+    const drop = event.dataTransfer;
+    const file = drop.files[0];
+    if (drop.files.length !== 1 || !file) return;
+    const query = new URLSearchParams({ name: file.name, effect: drop.dropEffect });
+    fetch('/upload?' + query, { method: 'POST', body: file });
+  };
+</script>

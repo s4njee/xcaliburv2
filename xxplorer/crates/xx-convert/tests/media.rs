@@ -1784,15 +1784,23 @@ fn image_conversions_resize_keep_source_and_never_replace() {
             assert_eq!(fs::read(path).unwrap(), bytes);
         }
     }
-    let sample =
-        xx_convert::preview_image(tools, &src, &image_preset(0), &JobControl::default()).unwrap();
-    assert!(sample.sample_bytes > 0);
-    let rendered = [sample.before(), sample.after()];
-    for png in &rendered {
-        assert_eq!(&fs::read(png).unwrap()[..8], b"\x89PNG\r\n\x1a\n");
+    for image in [image_preset(0), image_preset(4)] {
+        if image.format == Format::Jxl
+            && (!tools.image_available(Format::Jxl) || tool_fails("djxl"))
+        {
+            eprintln!("Skipping JPEG XL preview: cjxl and djxl are required");
+            continue;
+        }
+        let sample = xx_convert::preview_image(tools, &src, &image, &JobControl::default())
+            .unwrap_or_else(|err| panic!("{} preview: {err:#}", image.format.label()));
+        assert!(sample.sample_bytes > 0);
+        let rendered = [sample.before(), sample.after()];
+        for png in &rendered {
+            assert_eq!(&fs::read(png).unwrap()[..8], b"\x89PNG\r\n\x1a\n");
+        }
+        drop(sample);
+        assert!(rendered.iter().all(|path| !path.exists()));
     }
-    drop(sample);
-    assert!(rendered.iter().all(|path| !path.exists()));
     assert_eq!(fs::read(&src).unwrap(), original);
     clean(&dir.join("converted"));
 }

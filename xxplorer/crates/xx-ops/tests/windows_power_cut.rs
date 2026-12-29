@@ -4,6 +4,8 @@
 //! `XXPLORER_TEST_POWER`, such as `K:\`.
 #![cfg(windows)]
 
+use std::ffi::OsStr;
+use std::fmt::Debug;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -14,7 +16,7 @@ use xx_ops::{Job, JobProgress, Transfer, pending_jobs};
 
 const MB: usize = 1 << 20;
 
-fn run(program: &str, args: &[&str]) -> String {
+fn run(program: &str, args: &[impl AsRef<OsStr> + Debug]) -> String {
     let ran = Command::new(program).args(args).output().unwrap();
     let said = String::from_utf8_lossy(&ran.stdout).into_owned();
     assert!(ran.status.success(), "{program} {args:?}: {said} {ran:?}");
@@ -24,12 +26,13 @@ fn run(program: &str, args: &[&str]) -> String {
 fn diskpart(lines: &[&str]) {
     let script = tempfile::NamedTempFile::new().unwrap();
     fs::write(script.path(), lines.join("\r\n")).unwrap();
-    run("diskpart", &["/s", script.path().to_str().unwrap()]);
+    run("diskpart", &[OsStr::new("/s"), script.path().as_os_str()]);
 }
 
 /// A disk image that is formatted and at `root`.
 struct Disk {
     root: PathBuf,
+    letter: char,
     folder: tempfile::TempDir,
     /// In megabytes.
     size: usize,
@@ -37,13 +40,32 @@ struct Disk {
 
 impl Disk {
     fn new(format: &str) -> Self {
-        let root = PathBuf::from(std::env::var("XXPLORER_TEST_POWER").expect("a free letter"));
+        let root = std::env::var("XXPLORER_TEST_POWER").expect("a free drive letter");
+        let [letter @ b'A'..=b'Z', b':', b'\\'] = *root.as_bytes() else {
+            panic!("XXPLORER_TEST_POWER must be an uppercase drive root such as K:\\");
+        };
+        let letters = xx_winapi::volumes::letters();
+        assert_ne!(letters, 0, "could not enumerate the host drive letters");
+        assert!(
+            letters & (1 << (letter - b'A')) == 0,
+            "the fixture drive root {root} is already in use"
+        );
+        let letter = char::from(letter);
         let folder = tempfile::tempdir().unwrap();
-        let letter = format!("assign letter={}", &root.to_str().unwrap()[..1]);
+        let assign = format!("assign letter={letter}");
         // ReFS isn't made on less. What was never written takes no time to read, so the disk is
         // read before Windows writes more of its own accord.
-        let size = if format == "refs" { 2048 } else { 64 };
-        let disk = Self { root, folder, size };
+        let size = match format {
+            "refs" => 2048,
+            "fat32" | "exfat" => 400,
+            _ => 64,
+        };
+        let disk = Self {
+            root: root.into(),
+            letter,
+            folder,
+            size,
+        };
         let format = format!("format fs={format} label=XXPOWER quick");
         let image = disk.image("before");
         let create = format!("create vdisk file=\"{image}\" maximum={size} type=expandable");
@@ -52,27 +74,66 @@ impl Disk {
             "attach vdisk",
             "create partition primary",
             &format,
-            &letter,
+            &assign,
         ]);
+        disk.mounted("before");
         disk
     }
 
     fn image(&self, name: &str) -> String {
         let path = self.folder.path().join(format!("{name}.vhdx"));
-        path.to_str().unwrap().to_owned()
+        path.display().to_string()
     }
 
-    fn device(&self, name: &str) -> String {
-        let image = self.image(name);
-        let ask = format!("(Get-DiskImage -ImagePath '{image}').Number");
+    fn image_literal(&self, name: &str) -> String {
+        self.image(name).replace('\'', "''")
+    }
+
+    fn disk_number(&self, name: &str, blank: bool) -> u32 {
+        let image = self.image_literal(name);
+        let size = self.size * MB;
+        let require_blank = if blank {
+            "if ($disk.PartitionStyle -ne 'RAW') { throw 'Expected a blank image' }; "
+        } else {
+            ""
+        };
+        let ask = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $image = Get-DiskImage -ImagePath '{image}'; \
+             if (!$image.Attached -or $null -eq $image.Number) {{ throw 'Image is not attached' }}; \
+             $disk = Get-Disk -Number $image.Number; \
+             if ($disk.IsBoot -or $disk.IsSystem -or $disk.Size -ne {size}) {{ \
+                 throw 'Unexpected fixture disk' \
+             }}; {require_blank} $disk.Number"
+        );
         let number = run("powershell", &["-NoProfile", "-Command", &ask]);
-        format!(r"\\.\PhysicalDrive{}", number.trim())
+        number.trim().parse().expect("fixture disk number")
+    }
+
+    fn mounted(&self, name: &str) -> u32 {
+        let number = self.disk_number(name, false);
+        let letter = self.letter;
+        let ask = format!(
+            "$ErrorActionPreference = 'Stop'; (Get-Partition -DriveLetter {letter}).DiskNumber"
+        );
+        let mounted = run("powershell", &["-NoProfile", "-Command", &ask]);
+        assert_eq!(mounted.trim().parse::<u32>().unwrap(), number);
+        number
+    }
+
+    fn flush_fixture(&self) {
+        let command = format!(
+            "$ErrorActionPreference = 'Stop'; Write-VolumeCache {}",
+            self.letter
+        );
+        run("powershell", &["-NoProfile", "-Command", &command]);
     }
 
     /// Run `work`, and cut the power as soon as it returns. The disk is then as it would be
     /// after a restart.
     fn cut_after<T>(&self, work: impl FnOnce() -> T) -> T {
-        let mut raw = File::open(self.device("before")).unwrap();
+        let number = self.mounted("before");
+        let mut raw = File::open(format!(r"\\.\PhysicalDrive{number}")).unwrap();
         let mut held = vec![0; self.size * MB];
         let done = work();
         let began = Instant::now();
@@ -86,9 +147,10 @@ impl Disk {
             self.size
         );
         diskpart(&[&create, "attach vdisk"]);
+        let number = self.disk_number("after", true);
         let mut raw = OpenOptions::new()
             .write(true)
-            .open(self.device("after"))
+            .open(format!(r"\\.\PhysicalDrive{number}"))
             .unwrap();
         for (at, part) in held.chunks(MB).enumerate() {
             // The new disk is empty already.
@@ -107,6 +169,7 @@ impl Disk {
             assert!(began.elapsed() < Duration::from_secs(20), "not back");
             std::thread::sleep(Duration::from_millis(100));
         }
+        self.mounted("after");
         done
     }
 
@@ -118,7 +181,7 @@ impl Disk {
     }
 
     fn dismount(&self, name: &str) -> String {
-        let image = self.image(name);
+        let image = self.image_literal(name);
         format!("Dismount-DiskImage -ImagePath '{image}' | Out-Null")
     }
 }
@@ -189,14 +252,7 @@ fn check(format: &str, operation: Transfer, within: bool, stop: Option<fn(&JobPr
     fs::create_dir(&into).unwrap();
     let expected = tree(&source);
     let jobs = here.path().join("jobs");
-    let settled = Command::new("powershell")
-        .args(["-NoProfile", "-Command"])
-        .arg(format!(
-            "Write-VolumeCache {}",
-            &disk.root.to_str().unwrap()[..1]
-        ))
-        .status();
-    assert!(settled.unwrap().success());
+    disk.flush_fixture();
     disk.cut_after(|| {
         let sources = [source.clone()];
         let mut job = Job::create(&jobs, &sources, &into, operation, |_| Ok(())).unwrap();
@@ -266,4 +322,61 @@ fn a_job_goes_on_after_a_power_cut() {
 fn jobs_on_refs_outlive_a_power_cut() {
     finished("refs");
     stopped("refs");
+}
+
+#[test]
+#[ignore = "makes disk images, and needs an administrator"]
+fn portable_copy_reports_unconfirmed_durability() {
+    for format in ["fat32", "exfat"] {
+        for interrupt in [true, false] {
+            println!("{format}: snapshot before publication: {interrupt}");
+            let disk = Disk::new(format);
+            let local = tempfile::tempdir().unwrap();
+            let source = disk.root.join("photos");
+            let into = disk.root.join("into");
+            let destination = into.join("photos");
+            fill(&source);
+            fs::create_dir(&into).unwrap();
+            let original = tree(&source);
+            disk.flush_fixture();
+            let jobs = local.path().join("jobs");
+            let outcome = disk.cut_after(|| {
+                let mut job = Job::create(
+                    &jobs,
+                    std::slice::from_ref(&source),
+                    &into,
+                    Transfer::Copy,
+                    |_| Ok(()),
+                )
+                .unwrap();
+                job.run(|progress| {
+                    if interrupt && matches!(progress, JobProgress::Ready { .. }) {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    Ok(())
+                })
+            });
+            assert_eq!(tree(&source), original);
+            if interrupt {
+                let error = outcome.expect_err("the Ready callback interrupted the copy");
+                assert_eq!(
+                    error.downcast_ref::<io::Error>().unwrap().kind(),
+                    io::ErrorKind::Interrupted
+                );
+                assert_eq!(pending_jobs(&jobs).len(), 1);
+                assert!(!destination.try_exists().unwrap());
+            } else {
+                let outcome = outcome.unwrap();
+                assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+                assert_eq!(outcome.completed, 1);
+                assert!(outcome.cached_writes);
+                // It is legitimate for the new name to survive, even though the OS did not
+                // acknowledge persistence. The source must survive in either case.
+                println!(
+                    "  final name present after snapshot: {}",
+                    destination.try_exists().unwrap()
+                );
+            }
+        }
+    }
 }

@@ -24,6 +24,9 @@ use gpui::App;
 use xx_sys::dbus::{self, OpenTarget, Request};
 use xx_ui::assets::Assets;
 
+#[cfg(all(windows, feature = "test-socket"))]
+mod windows_frames;
+
 /// The links of `--download`, and its `--to`.
 type DownloadArgs = (Vec<String>, Option<PathBuf>);
 
@@ -143,7 +146,7 @@ fn parse_args() -> Args {
             _ => match xx_sys::windows_cli::resolve_open_argument(&arg) {
                 Ok(path) => a.paths.push(xx_core::windows_path::ordinary(path)),
                 Err(why) => {
-                    eprintln!("xxplorer: {}: {why}", arg.to_string_lossy());
+                    eprintln!("xxplorer: {why}");
                     std::process::exit(2);
                 }
             },
@@ -413,7 +416,16 @@ fn main() {
     app.run(move |cx: &mut App| {
         // Before `init`: the conversion queue opens the session database from there.
         xx_ui::welcome::check(plain, cx);
-        xx_ui::init(cx);
+        if cfg!(all(windows, feature = "test-socket"))
+            && (std::env::var_os("XXPLORER_WINDOWS_TEST_FRAMES").is_some()
+                || (std::env::var_os("XXPLORER_WINDOWS_TEST_PIPE").is_some()
+                    && std::env::var_os("XXPLORER_WINDOWS_TEST_EPHEMERAL").is_some()))
+        {
+            // The test has its own pipe and leaves the signed-in user's session alone.
+            xx_ui::init_companion(cx);
+        } else {
+            xx_ui::init(cx);
+        }
         xx_ui::init_session(cx);
         #[cfg(target_os = "macos")]
         xx_ui::menubar::init(cx);
@@ -446,6 +458,10 @@ fn main() {
         .detach();
         if !behind {
             cx.activate(true);
+        }
+        #[cfg(all(windows, feature = "test-socket"))]
+        if let Err(error) = windows_frames::start(cx) {
+            tracing::warn!("Windows frame probe: {error}");
         }
     });
 }

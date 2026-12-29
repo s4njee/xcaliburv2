@@ -22,6 +22,7 @@ use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
 use xx_core::windows_path::validate_new_name;
 use xx_winapi::directory::rename::RenameStamp;
+use xx_winapi::directory::transfer::CheckedFile;
 use xx_winapi::directory::{Flush, SYNC};
 use xx_winapi::file_identity::Stamp;
 
@@ -230,6 +231,8 @@ enum Record {
     Published {
         index: usize,
         at: Proof,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unconfirmed: bool,
     },
     Quarantined {
         index: usize,
@@ -358,6 +361,7 @@ impl Job {
             unit: to.0.volume_space()?.allocation_unit.max(1),
             longest: to.0.longest_file()?,
             links: to.0.holds_links()?,
+            named_streams: to.0.holds_named_streams()?,
             shares: (!target.identity.in_place && to.0.shares_blocks()?)
                 .then_some(target.identity.volume_guid),
         };
@@ -630,7 +634,12 @@ impl Job {
                 state.replaced = false;
                 state.overwrite = None;
             }
-            Record::Published { at, .. } => state.published = Some(at),
+            Record::Published {
+                at, unconfirmed, ..
+            } => {
+                state.published = Some(at);
+                state.lost.unconfirmed |= unconfirmed;
+            }
             Record::Quarantined { .. } => state.quarantined = true,
             Record::Returned { .. } => state.quarantined = false,
             Record::Purging { .. } => state.purging = true,
@@ -788,15 +797,7 @@ impl Job {
 
     /// Refuse before the first write when what is left can't fit.
     fn check_space(&self, target: &Dir) -> anyhow::Result<()> {
-        let needed = (self.plan.items.iter().zip(&self.states))
-            .filter(|(item, state)| {
-                self.copies(item)
-                    && !state.done
-                    && !state.skipped
-                    && state.ready.is_none()
-                    && state.published.is_none()
-            })
-            .fold(0_u64, |total, (item, _)| total.saturating_add(item.space));
+        let needed = self.space_needed(target);
         let available = target.0.volume_space()?.available_to_caller;
         if needed > available {
             return Err(NoSpace {
@@ -807,6 +808,25 @@ impl Job {
             .into());
         }
         Ok(())
+    }
+
+    fn space_needed(&self, target: &Dir) -> u64 {
+        let mut needed = 0_u64;
+        for (index, (item, state)) in self.plan.items.iter().zip(&self.states).enumerate() {
+            if !self.copies(item) || state.done || state.skipped || state.published.is_some() {
+                continue;
+            }
+            // A Ready record can outlive its staged file. Count its allocation again unless
+            // the copy is still staged or the rename already happened before interruption.
+            if state.ready.is_some()
+                && (matches!(self.is_staged(index, target), Ok(true))
+                    || matches!(self.interrupted_publication(index, target), Ok(Some(_))))
+            {
+                continue;
+            }
+            needed = needed.saturating_add(item.space);
+        }
+        needed
     }
 
     fn run_item(
@@ -877,7 +897,7 @@ impl Job {
         let source = item.source.open()?;
         let live = look(&source, &name)?.context("Source no longer exists")?;
         ensure!(
-            item.original.is_still(Proof::capture(live)?),
+            Proof::capture(live)? == item.original,
             "Source changed since planning"
         );
         let stage = self.make_stage(index, Side::Target, target)?;
@@ -965,30 +985,40 @@ impl Job {
             return Ok(false);
         };
         Ok(match look(&stage, OsStr::new(ITEM))? {
-            Some(live) => ready.is_still(Proof::capture(live)?),
+            Some(live) => Proof::capture(live)? == ready,
             None => false,
         })
     }
 
     /// Whether the item already has its name, from a run that stopped before noting it.
     fn already_in_place(&mut self, index: usize, target: &Dir) -> anyhow::Result<bool> {
-        let item = self.plan.items[index].clone();
-        if self.copies(&item) && self.states[index].ready.is_none() {
+        let Some((name, proof)) = self.interrupted_publication(index, target)? else {
             return Ok(false);
+        };
+        self.settle(index, target, &name, proof)?;
+        Ok(true)
+    }
+
+    /// Find a rename that survived interruption without writing to the journal or destination.
+    fn interrupted_publication(
+        &self,
+        index: usize,
+        target: &Dir,
+    ) -> anyhow::Result<Option<(OsString, Proof)>> {
+        let item = &self.plan.items[index];
+        if self.copies(item) && self.states[index].ready.is_none() {
+            return Ok(None);
         }
-        let (from, name, proof) = self.origin(index, &item, target)?;
-        if let Some(from) = &from
-            && look(from, &name)?.is_some()
+        let (from, name, proof) = self.origin(index, item, target)?;
+        if let Some(from) = from
+            && look(&from, &name)?.is_some()
         {
-            return Ok(false);
+            return Ok(None);
         }
-        let to = self.target_name(index)?;
-        match look(target, &to)? {
-            Some(live) if proof.is_still_after_rename(live, true).is_ok() => {
-                self.settle(index, target, &to, proof)?;
-                Ok(true)
-            }
-            _ => Ok(false),
+        let name = self.target_name(index)?;
+        match look(target, &name)? {
+            Some(live) if proof.after_rename(live, true).is_ok() => Ok(Some((name, proof))),
+            _ => Ok(None),
         }
     }
 
@@ -1003,7 +1033,7 @@ impl Job {
         let from = from.context("The unfinished copy is gone")?;
         let live = look(&from, &name)?.context("Source no longer exists")?;
         ensure!(
-            proof.is_still(Proof::capture(live)?),
+            Proof::capture(live)? == proof,
             "Source changed since planning"
         );
         self.displace(index, target)?;
@@ -1028,17 +1058,18 @@ impl Job {
         proof: Proof,
     ) -> anyhow::Result<()> {
         let mut live = target.0.inspect_rename(to)?;
-        proof.is_still_after_rename(live, true)?;
+        proof.after_rename(live, true)?;
         if live.stamp.created != proof.created {
             // A file with more than one hard link is left with the wrong date.
             if let Ok(repaired) = target.0.restore_rename_creation(to, live, proof.created) {
                 live = repaired;
             }
         }
-        target.flush_namespace()?;
+        let unconfirmed = target.flush_namespace()? != FlushStatus::Acknowledged;
         let published = Record::Published {
             index,
             at: Proof::capture(live)?,
+            unconfirmed,
         };
         // Nothing is removed on the strength of it.
         if self.plan.operation == Transfer::Copy && !self.states[index].replaced {
@@ -1114,7 +1145,7 @@ impl Job {
         if !self.states[index].quarantined {
             if let Some(live) = look(&source, &name)? {
                 ensure!(
-                    item.original.is_still(Proof::capture(live)?),
+                    Proof::capture(live)? == item.original,
                     "The original changed after it was copied. Both are kept"
                 );
                 let stage = self.make_stage(index, Side::Source, &source)?;
@@ -1127,8 +1158,7 @@ impl Job {
                     Some(stage) => look(&stage, inside)?,
                     None => None,
                 };
-                if kept.is_none_or(|live| item.original.is_still_after_rename(live, false).is_err())
-                {
+                if kept.is_none_or(|live| item.original.after_rename(live, false).is_err()) {
                     // Someone else removed it, so nothing is left to do.
                     return Ok(());
                 }
@@ -1183,7 +1213,7 @@ impl Job {
     fn verify_original(&self, index: usize, item: &Item, stage: &Dir) -> anyhow::Result<()> {
         let copied = &self.states[index].copied;
         let live = look(stage, OsStr::new(ITEM))?.context("The original is gone")?;
-        item.original.is_still_after_rename(live, false)?;
+        item.original.after_rename(live, false)?;
         let mut seen = 1;
         if item.original.directory && item.original.reparse_tag.is_none() {
             let list = listing(stage, OsStr::new(ITEM), item.original)?;
@@ -1720,6 +1750,7 @@ struct Limits {
     unit: u64,
     longest: Option<u64>,
     links: bool,
+    named_streams: bool,
     /// The volume, if a copy of a file on it shares its blocks there and takes no space.
     shares: Option<[u8; 16]>,
 }
@@ -1760,10 +1791,20 @@ fn scan(
         );
     }
     let shared = proof.len_of_file() >= SHARED_FROM && limits.shares == Some(proof.volume);
-    let clusters = match shared {
+    let mut clusters = match shared {
         true => 1,
         false => proof.len_of_file().div_ceil(limits.unit).max(1),
     };
+    if limits.named_streams && !proof.directory {
+        let source = CheckedFile {
+            parent: &parent.0,
+            name,
+            observed: proof.stamp().stamp,
+        };
+        for length in source.named_stream_lengths()? {
+            clusters = clusters.saturating_add(length.div_ceil(limits.unit));
+        }
+    }
     tally.space = tally
         .space
         .saturating_add(clusters.saturating_mul(limits.unit));
@@ -1982,6 +2023,100 @@ fn numbered(name: &OsStr, count: usize) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_budgets_a_missing_stage_but_not_a_copy_that_already_landed() -> anyhow::Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let source = scratch.path().join("file.bin");
+        let payload = vec![0x5a; 32 * 1024];
+        fs::write(&source, &payload)?;
+        let destination = scratch.path().join("destination");
+        fs::create_dir(&destination)?;
+        let jobs = scratch.path().join("jobs");
+        let mut job = Job::create(&jobs, &[source], &destination, Transfer::Copy, |_| Ok(()))?;
+        let target = job.plan.target.open()?;
+        let planned = job.plan.items[0].space;
+        assert!(planned >= payload.len() as u64);
+
+        job.run(|event| match event {
+            JobProgress::Ready { .. } => Err(io::ErrorKind::Interrupted.into()),
+            _ => Ok(()),
+        })
+        .expect_err("stop just before publication");
+        let journal = job.path().to_owned();
+        let stage = job.stage_path(0, Side::Target).join(ITEM);
+        assert!(stage.is_file());
+        assert_eq!(job.space_needed(&target), 0, "the intact copy is ready");
+        drop(job);
+
+        fs::remove_file(&stage)?;
+        let mut job = Job::open(&journal)?;
+        assert_eq!(
+            job.space_needed(&target),
+            planned,
+            "the journal's staged copy is gone"
+        );
+        assert!(!stage.exists() && !destination.join("file.bin").exists());
+
+        job.run(|event| match event {
+            JobProgress::Published { .. } => Err(io::ErrorKind::Interrupted.into()),
+            _ => Ok(()),
+        })
+        .expect_err("stop after the rename and before recording it");
+        drop(job);
+
+        let mut job = Job::open(&journal)?;
+        assert_eq!(
+            job.space_needed(&target),
+            0,
+            "the staged copy already has its final name"
+        );
+        let outcome = job.run(|_| Ok(()))?;
+        assert!(outcome.errors.is_empty());
+        assert_eq!(outcome.completed, 1);
+        assert_eq!(fs::read(destination.join("file.bin"))?, payload);
+        Ok(())
+    }
+
+    #[test]
+    fn planning_budgets_each_named_stream_only_if_the_destination_keeps_it() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        fs::write(folder.path().join("data"), b"main")?;
+        fs::write(folder.path().join("data:Zone.Identifier"), b"mark")?;
+        fs::write(folder.path().join("data:notes"), b"notes")?;
+        fs::write(folder.path().join("data:empty"), b"")?;
+        let dir = Dir::open_shown(folder.path())?;
+        let name = OsStr::new("data");
+        let proof = Proof::capture(look(&dir, name)?.context("missing fixture")?)?;
+        let mut limits = Limits {
+            unit: 4096,
+            longest: None,
+            links: false,
+            named_streams: true,
+            shares: None,
+        };
+        let mut with_streams = Tally::default();
+        scan(&dir, name, proof, limits, 0, &mut with_streams, &mut |_| {
+            Ok(())
+        })?;
+        assert_eq!(with_streams.space, 3 * limits.unit);
+        assert_eq!(with_streams.bytes, 4);
+
+        limits.named_streams = false;
+        let mut without_streams = Tally::default();
+        scan(
+            &dir,
+            name,
+            proof,
+            limits,
+            0,
+            &mut without_streams,
+            &mut |_| Ok(()),
+        )?;
+        assert_eq!(without_streams.space, limits.unit);
+        assert_eq!(without_streams.bytes, 4);
+        Ok(())
+    }
 
     #[test]
     fn numbered_names_keep_their_type_and_fit() {

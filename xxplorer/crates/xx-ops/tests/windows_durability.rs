@@ -12,6 +12,7 @@ use xx_ops::windows::{
     durability::{Barrier, FlushLimit, FlushStatus},
     overwrite::{Completion, DISPLACED_ITEM, OverwriteJournal, OverwriteOffer, STAGED_ITEM},
 };
+use xx_ops::{Job, JobProgress, Transfer, pending_jobs};
 
 #[test]
 fn local_file_and_directory_report_the_native_flush_outcomes() -> io::Result<()> {
@@ -41,22 +42,77 @@ fn local_file_and_directory_report_the_native_flush_outcomes() -> io::Result<()>
     Ok(())
 }
 
-fn check_volume(root_variable: &str, limit: FlushLimit) -> io::Result<()> {
+fn check_volume(root_variable: &str, limit: FlushLimit) -> anyhow::Result<()> {
     let path = PathBuf::from(std::env::var_os(root_variable).expect("disposable volume path"));
     let dir = Dir::open_absolute(&path)?;
     assert_eq!(dir.flush_namespace()?, FlushStatus::Unconfirmed(limit));
+
+    let destination = tempfile::tempdir_in(&path)?;
+    let local = tempfile::tempdir()?;
+    let source = local.path().join("payload.txt");
+    fs::write(&source, b"durability fixture")?;
+    let mut job = Job::create(
+        &local.path().join("jobs"),
+        &[source],
+        destination.path(),
+        Transfer::Copy,
+        |_| Ok(()),
+    )?;
+    let outcome = job.run(|_| Ok(()))?;
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(outcome.completed, 1);
+    assert!(outcome.cached_writes);
+    assert_eq!(
+        fs::read(destination.path().join("payload.txt"))?,
+        b"durability fixture"
+    );
     Ok(())
 }
 
 #[test]
 #[ignore = "requires an explicit disposable FAT or exFAT volume"]
-fn fat_volume_cannot_confirm_durability() -> io::Result<()> {
-    check_volume("XXPLORER_TEST_DUR_FAT", FlushLimit::FatOrExfat)
+fn fat_volume_cannot_confirm_durability() -> anyhow::Result<()> {
+    check_volume("XXPLORER_TEST_DUR_FAT", FlushLimit::FatOrExfat)?;
+
+    let root = PathBuf::from(std::env::var_os("XXPLORER_TEST_DUR_FAT").expect("disposable volume"));
+    let media = tempfile::tempdir_in(root)?;
+    let local = tempfile::tempdir()?;
+    let jobs = local.path().join("jobs");
+    let source = media.path().join("payload");
+    let target = media.path().join("target");
+    fs::write(&source, b"same-volume move")?;
+    fs::create_dir(&target)?;
+    let mut job = Job::create(
+        &jobs,
+        std::slice::from_ref(&source),
+        &target,
+        Transfer::Move,
+        |_| Ok(()),
+    )?;
+    let stopped = job.run(|progress| match progress {
+        JobProgress::FinishedItem { .. } => Err(io::ErrorKind::Interrupted.into()),
+        _ => Ok(()),
+    });
+    let error = stopped.expect_err("the item finished before the pause");
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::Interrupted
+    );
+    drop(job);
+    let pending = pending_jobs(&jobs);
+    assert_eq!(pending.len(), 1);
+    let report = Job::open(&pending[0].journal)?.run(|_| Ok(()))?;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.completed, 1);
+    assert!(report.cached_writes);
+    assert!(!source.try_exists()?);
+    assert_eq!(fs::read(target.join("payload"))?, b"same-volume move");
+    Ok(())
 }
 
 #[test]
 #[ignore = "requires an explicit disposable SMB share"]
-fn smb_volume_cannot_confirm_durability() -> io::Result<()> {
+fn smb_volume_cannot_confirm_durability() -> anyhow::Result<()> {
     check_volume("XXPLORER_TEST_DUR_SMB", FlushLimit::Remote)
 }
 

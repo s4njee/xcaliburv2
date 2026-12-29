@@ -1,5 +1,6 @@
 //! Progress on the taskbar buttons of a program's windows.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 
@@ -9,7 +10,7 @@ use windows::Win32::System::Com::{
     CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    ITaskbarList3, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TaskbarList,
+    ITaskbarList3, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED, TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
@@ -23,12 +24,29 @@ pub enum Progress {
     Unknown,
     /// From 0 to 1.
     Part(f64),
+    /// Waiting for a response, with the completed fraction when known.
+    Paused(Option<f64>),
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Target {
+    Process(u32),
+    Window(isize),
 }
 
 /// Show it on this program's windows, those open now. Returns at once: a thread of its own talks
 /// to Explorer, which may be slow or gone.
 pub fn show(progress: Progress) {
-    static THREAD: OnceLock<Mutex<Sender<Progress>>> = OnceLock::new();
+    send(Target::Process(std::process::id()), progress);
+}
+
+/// Update one taskbar button belonging to this process. `window` is the native HWND.
+pub fn show_for_window(window: isize, progress: Progress) {
+    send(Target::Window(window), progress);
+}
+
+fn send(target: Target, progress: Progress) {
+    static THREAD: OnceLock<Mutex<Sender<(Target, Progress)>>> = OnceLock::new();
     let sender = THREAD.get_or_init(|| {
         let (sender, wanted) = channel();
         let _ = std::thread::Builder::new()
@@ -37,43 +55,77 @@ pub fn show(progress: Progress) {
         Mutex::new(sender)
     });
     if let Ok(sender) = sender.lock() {
-        let _ = sender.send(progress);
+        let _ = sender.send((target, progress));
     }
 }
 
-fn follow(wanted: &Receiver<Progress>) {
+fn follow(wanted: &Receiver<(Target, Progress)>) {
     while let Ok(first) = wanted.recv() {
-        // Only the newest counts.
-        let progress = wanted.try_iter().last().unwrap_or(first);
-        // Without a taskbar there is nothing to show it on.
-        let _ = show_on(std::process::id(), progress);
+        // Keep the latest state for each window so a busy window does not hide another's update.
+        let updates: HashMap<_, _> = std::iter::once(first).chain(wanted.try_iter()).collect();
+        let _ = update_taskbar(updates);
     }
 }
 
 /// Show it on the windows of `process`. The thread must not be using COM otherwise.
 pub fn show_on(process: u32, progress: Progress) -> Result<()> {
+    update_taskbar([(Target::Process(process), progress)])
+}
+
+fn update_taskbar(updates: impl IntoIterator<Item = (Target, Progress)>) -> Result<()> {
     // SAFETY: this initializes COM for the calls below and ends it after the last object is gone.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let result = set(process, progress);
+        let result = set(updates);
         CoUninitialize();
         result
     }
 }
 
-fn set(process: u32, progress: Progress) -> Result<()> {
-    // SAFETY: COM is ready, and a window that has closed meanwhile is refused.
+fn set(updates: impl IntoIterator<Item = (Target, Progress)>) -> Result<()> {
+    // SAFETY: COM is ready. Only send updates to handles still owned by the target process.
     unsafe {
         let list: ITaskbarList3 = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
         list.HrInit()?;
-        for window in windows_of(process)? {
-            let _ = match progress {
-                Progress::None => list.SetProgressState(window, TBPF_NOPROGRESS),
-                Progress::Unknown => list.SetProgressState(window, TBPF_INDETERMINATE),
-                Progress::Part(part) => list.SetProgressState(window, TBPF_NORMAL).and_then(|()| {
-                    list.SetProgressValue(window, (part.clamp(0., 1.) * 100.) as u64, 100)
-                }),
-            };
+        for (target, progress) in updates {
+            match target {
+                Target::Process(process) => {
+                    for window in windows_of(process)? {
+                        let _ = set_window(&list, window, progress);
+                    }
+                }
+                Target::Window(window) => {
+                    let window = HWND(window as *mut _);
+                    let mut process = 0;
+                    GetWindowThreadProcessId(window, Some(&mut process));
+                    if process == std::process::id() {
+                        let _ = set_window(&list, window, progress);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn set_window(list: &ITaskbarList3, window: HWND, progress: Progress) -> Result<()> {
+    // SAFETY: The caller checked the native window and initialized COM on this thread.
+    unsafe {
+        let (state, part) = match progress {
+            Progress::None => (TBPF_NOPROGRESS, None),
+            Progress::Unknown => (TBPF_INDETERMINATE, None),
+            Progress::Part(part) => (TBPF_NORMAL, Some(part)),
+            Progress::Paused(part) => {
+                if part.is_none() {
+                    // Use the Shell's generic paused bar when the completion fraction is unknown.
+                    list.SetProgressState(window, TBPF_INDETERMINATE)?;
+                }
+                (TBPF_PAUSED, part)
+            }
+        };
+        list.SetProgressState(window, state)?;
+        if let Some(part) = part {
+            list.SetProgressValue(window, (part.clamp(0., 1.) * 100.).round() as u64, 100)?;
         }
     }
     Ok(())

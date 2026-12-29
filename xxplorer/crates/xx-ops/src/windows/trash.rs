@@ -119,12 +119,21 @@ impl Dir {
                 "Cannot recycle a volume root",
             )
         })?;
-        let dir = Self(open_delete_parent(parent)?);
-        let mut prepared = dir.prepare_trash(name)?;
-        if dir.0.inspect_disk_usage_delete(name)? != expected || prepared.stamp.stamp != expected {
-            return Err(io::Error::other(
-                "The item changed since the scan. Rescan first.",
-            ));
+        Self(open_delete_parent(parent)?).prepare_checked_disk_usage_trash(name, expected)
+    }
+
+    pub(super) fn prepare_checked_disk_usage_trash(
+        &self,
+        name: &OsStr,
+        expected: Stamp,
+    ) -> io::Result<PreparedTrash> {
+        let changed = || io::Error::other("The item changed since the scan. Rescan first.");
+        if self.0.inspect_disk_usage_delete(name)? != expected {
+            return Err(changed());
+        }
+        let mut prepared = self.prepare_trash(name)?;
+        if prepared.stamp.stamp != expected {
+            return Err(changed());
         }
         prepared.disk_usage = true;
         Ok(prepared)
@@ -243,16 +252,23 @@ impl Trash {
             .0
             .rename_name_occupied(&original.name, parent.name_case()?)?
         {
-            // Undo may have stopped between putting it back and writing that down.
-            if entry.restored_stage.is_none()
-                && let Ok(there) = parent.0.inspect_batch_rename(&original.name)
+            // The original can already be back if Undo stopped before recording publication.
+            if let Ok(there) = parent.0.inspect_batch_rename(&original.name)
                 && preserved(original.stamp, there, true).is_ok()
+                && entry
+                    .recycled
+                    .check()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                && let Ok(stage) = published_restore_stage(entry)
             {
                 let metadata_error = settle(&parent, original).err();
+                let cleanup_error =
+                    stage.and_then(|(pin, stage)| clean_pinned_stage(&parent, pin, stage).err());
+                entry.restored_stage = None;
                 entry.restored = true;
                 return Ok(RestoreOutcome {
                     metadata_error,
-                    cleanup_error: None,
+                    cleanup_error,
                 });
             }
             return Err(io::Error::new(
@@ -292,17 +308,30 @@ impl Trash {
         before_publish()?;
         let metadata_error = publish(&parent, &stage, original, current)?;
         entry.restored = true;
-        let stage_name = stage_pin
-            .path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .ok_or_else(|| io::Error::other("Missing Windows restore stage name"))?;
-        let cleanup_error = clean_stage(&parent, stage, stage_name).err();
+        let cleanup_error = clean_pinned_stage(&parent, stage_pin, stage).err();
         entry.restored_stage = None;
         Ok(RestoreOutcome {
             metadata_error,
             cleanup_error,
         })
+    }
+}
+
+fn published_restore_stage(entry: &Receipt) -> io::Result<Option<(&PinnedDir, Dir)>> {
+    let Some(pin) = &entry.restored_stage else {
+        return Ok(None);
+    };
+    let stage = match pin.open() {
+        Ok(stage) => stage,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match stage.0.inspect_batch_rename(&entry.original.name) {
+        Ok(_) => Err(io::Error::other(
+            "The original is still in its restore stage",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some((pin, stage))),
+        Err(error) => Err(error),
     }
 }
 
@@ -318,7 +347,6 @@ fn publish(
     Ok(settle(parent, original).err())
 }
 
-/// Give what is back its creation date, and make sure of it.
 fn settle(parent: &Dir, original: &PreparedTrash) -> io::Result<()> {
     let seen = parent.0.inspect_batch_rename(&original.name)?;
     preserved(original.stamp, seen, true)?;
@@ -333,6 +361,15 @@ fn settle(parent: &Dir, original: &PreparedTrash) -> io::Result<()> {
 }
 
 /// Only unlink the same owned, empty stage. Removal never touches its descendants.
+fn clean_pinned_stage(parent: &Dir, pin: &PinnedDir, stage: Dir) -> io::Result<()> {
+    let name = pin
+        .path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| io::Error::other("Missing Windows restore stage name"))?;
+    clean_stage(parent, stage, name)
+}
+
 fn clean_stage(parent: &Dir, stage: Dir, name: &str) -> io::Result<()> {
     let stamp = stage.stamp()?;
     drop(stage);
@@ -361,6 +398,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(path.join(name))?, b"late arrival");
         assert!(entry.restored_stage.is_some());
+        let mut saved = entry.clone();
         fs::rename(path.join(name), path.join("preserved.txt"))?;
         let outcome = Trash.undo_recycle(&mut entry)?;
         assert!(
@@ -369,6 +407,11 @@ mod tests {
         );
         assert_eq!(fs::read(path.join(name))?, b"original payload");
         assert_eq!(fs::read(path.join("preserved.txt"))?, b"late arrival");
+        assert_eq!(fs::read_dir(path)?.count(), 2);
+        // Retry from the record saved at the collision, as if power was lost after publication.
+        let recovered = Trash.undo_recycle(&mut saved)?;
+        assert!(recovered.metadata_error.is_none() && recovered.cleanup_error.is_none());
+        assert!(saved.restored_stage.is_none());
         assert_eq!(fs::read_dir(path)?.count(), 2);
         Ok(())
     }

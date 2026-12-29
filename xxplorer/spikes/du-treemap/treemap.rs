@@ -207,8 +207,8 @@ pub fn layout(tree: &Tree, area: Rect, opts: &LayoutOptions) -> Vec<Tile> {
         let scale = inner.w * inner.h / n.size;
         areas.clear();
         let first = n.first_child as usize;
-        for c in first..first + n.child_count as usize {
-            let a = tree.nodes[c].size * scale;
+        for child in &tree.nodes[first..first + n.child_count as usize] {
+            let a = child.size * scale;
             // Sorted largest first: once one is too small, so is the rest.
             if a < opts.min_area {
                 break;

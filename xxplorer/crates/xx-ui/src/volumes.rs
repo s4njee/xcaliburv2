@@ -42,16 +42,18 @@ impl Global for CloudIcons {}
 const REFRESH: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 10 } else { 3 });
 
 /// The volumes, then [`Volumes::more`].
-fn scan(udisks: Option<&xx_sys::udisks::UDisks>) -> (Vec<Volume>, Vec<Volume>) {
+fn scan(
+    #[cfg(target_os = "linux")] udisks: Option<&xx_sys::udisks::UDisks>,
+) -> (Vec<Volume>, Vec<Volume>) {
     let mut list = xx_sys::mounts::current_volumes();
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut more = Vec::new();
+    #[cfg(target_os = "linux")]
     if let Some(u) = udisks
         && let Ok(s) = u.snapshot()
     {
         list = xx_sys::udisks::merge(list, &s);
         list = xx_sys::zfs::merge_pools(list, &s, &xx_sys::zfs::imported_members(&s));
-        #[cfg(target_os = "linux")]
         more.extend(xx_sys::udisks::empty_drives(&s));
     }
     #[cfg(target_os = "linux")]
@@ -137,14 +139,18 @@ pub fn init(cx: &mut App) {
             let udisks = xx_sys::udisks::UDisks::system()
                 .map_err(|e| tracing::info!("udisks2 unavailable: {e}"))
                 .ok();
-            #[cfg(not(target_os = "linux"))]
-            let udisks = None;
             let home = xx_desktop::xdg::home();
             let mut last = None;
             loop {
                 let started = Instant::now();
                 #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-                let mut found = (scan(udisks.as_ref()), xx_sys::cloud::places(&home));
+                let mut found = (
+                    scan(
+                        #[cfg(target_os = "linux")]
+                        udisks.as_ref(),
+                    ),
+                    xx_sys::cloud::places(&home),
+                );
                 if last.as_ref() != Some(&found) {
                     last = Some(found.clone());
                     // A backup disk came or went (MAC-D10).

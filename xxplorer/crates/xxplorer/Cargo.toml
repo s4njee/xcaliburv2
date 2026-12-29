@@ -7,7 +7,7 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 [features]
-# The Mac's end-to-end checks and screenshots (scripts/mac/). Never in a build people get.
+# End-to-end probes on macOS and Windows. Disabled in release packages.
 test-socket = ["xx-ui/test-socket"]
 test-shots = ["test-socket", "xx-ui/test-shots", "gpui_platform/test-support"]
 
@@ -21,7 +21,6 @@ x-term.workspace = true
 xx-core.workspace = true
 async-channel.workspace = true
 url.workspace = true
-zbus = { workspace = true, features = ["default"] }
 gpui.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
@@ -45,7 +44,7 @@ tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "=0.62.2", default-features = false, features = ["Win32_System_Com", "Win32_System_Variant", "Win32_UI_Accessibility"] }
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 xx-winapi = { workspace = true, features = ["test-clipboard", "test-cloud"] }
 
 [lints.rust]

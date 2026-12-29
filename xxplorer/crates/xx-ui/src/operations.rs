@@ -34,7 +34,9 @@ use xx_ops::{
     EntryDetails, Job, JobControl, JobError, JobOutcome, JobProgress, MergeRequest,
     OverwritePermit, PendingJob, Transfer, UnlockPermit,
 };
-use xx_sys::jobview::{self, JobState, Outcome, Report, Request, Tracker};
+use xx_sys::jobview::Outcome;
+#[cfg(unix)]
+use xx_sys::jobview::{self, JobState, Report, Request, Tracker};
 use xx_sys::notifications::Notice;
 
 use after::{After, way_name};
@@ -700,6 +702,7 @@ enum State {
         /// Boxed: with its speed history (V22) it is most of the card.
         progress: Box<TransferProgress>,
         /// Plasma's tray entry for the job (B5); set once the worker thread is up.
+        #[cfg(unix)]
         tracker: Option<Tracker>,
         /// Published outputs from a successful conversion, in source selection order.
         converted: Vec<PathBuf>,
@@ -1664,30 +1667,33 @@ impl Operations {
             self.message(id, Message::Finished(Err(err.into())), cx);
             return;
         }
-        let (requests, tray) = async_channel::unbounded();
-        if let Some(Card {
-            state: State::Running { tracker, .. },
-            ..
-        }) = self.jobs.get_mut(&id)
+        #[cfg(unix)]
         {
-            *tracker = Some(Tracker::spawn(
-                xx_sys::session_bus,
-                jobview::DELAY,
-                requests,
-            ));
-        }
-        // Closes when the tracker thread ends with the job.
-        cx.spawn(async move |this, cx| {
-            while let Ok(request) = tray.recv().await {
-                if this
-                    .update(cx, |this, cx| this.tray_request(id, request, cx))
-                    .is_err()
-                {
-                    break;
-                }
+            let (requests, tray) = async_channel::unbounded();
+            if let Some(Card {
+                state: State::Running { tracker, .. },
+                ..
+            }) = self.jobs.get_mut(&id)
+            {
+                *tracker = Some(Tracker::spawn(
+                    xx_sys::session_bus,
+                    jobview::DELAY,
+                    requests,
+                ));
             }
-        })
-        .detach();
+            // Closes when the tracker thread ends with the job.
+            cx.spawn(async move |this, cx| {
+                while let Ok(request) = tray.recv().await {
+                    if this
+                        .update(cx, |this, cx| this.tray_request(id, request, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             while let Ok(message) = rx.recv().await {
                 if this
@@ -1992,18 +1998,16 @@ impl Operations {
                     State::Running { status, .. } => status.clone(),
                     _ => String::new(),
                 };
-                let (tracker, cancelled, outputs) = match &mut card.state {
+                #[cfg(unix)]
+                let tracker = match &mut card.state {
+                    State::Running { tracker, .. } => tracker.take(),
+                    _ => None,
+                };
+                let (cancelled, outputs) = match &mut card.state {
                     State::Running {
-                        tracker,
-                        control,
-                        converted,
-                        ..
-                    } => (
-                        tracker.take(),
-                        control.is_cancelled(),
-                        std::mem::take(converted),
-                    ),
-                    _ => (None, false, Vec::new()),
+                        control, converted, ..
+                    } => (control.is_cancelled(), std::mem::take(converted)),
+                    _ => (false, Vec::new()),
                 };
                 let failed = match &result {
                     Ok(Some(report)) => !report.errors.is_empty(),
@@ -2025,6 +2029,7 @@ impl Operations {
                     && report.errors.is_empty()
                     && report.skipped == 0
                 {
+                    #[cfg(unix)]
                     if let Some(tracker) = tracker {
                         tracker.report(Report::Finished {
                             outcome: Outcome::Done,
@@ -2040,6 +2045,7 @@ impl Operations {
                     return;
                 }
                 if card.dialog && matches!(result, Ok(None)) {
+                    #[cfg(unix)]
                     if let Some(tracker) = tracker {
                         tracker.report(Report::Finished {
                             outcome: Outcome::Cancelled,
@@ -2190,6 +2196,7 @@ impl Operations {
                         }),
                     ));
                 }
+                #[cfg(unix)]
                 if let Some(tracker) = tracker {
                     // Conversion notices have actions, even when Plasma also has a progress view.
                     // Other file operations keep the existing unfocused fallback.
@@ -2292,8 +2299,9 @@ impl Operations {
             card.state = State::Complete("Undoing…".into());
         }
         cx.notify();
+        let directory = self.dir.clone();
         let task = cx.background_spawn(async move {
-            let history = xx_ops::UndoHistory::new(job_directory());
+            let history = xx_ops::UndoHistory::new(directory);
             let trash = xx_ops::Trash::system(&xx_desktop::xdg::data_home());
             history.undo_if_latest(&trash, &journal)
         });
@@ -2315,6 +2323,9 @@ impl Operations {
     /// Send the job's state to its tray entry.
     fn report(&mut self, id: usize) {
         self.system.sync(&self.jobs);
+        #[cfg(windows)]
+        let _ = id;
+        #[cfg(unix)]
         if let Some(card) = self.jobs.get(&id)
             && let State::Running {
                 tracker: Some(tracker),
@@ -2353,6 +2364,7 @@ impl Operations {
     }
 
     /// Pause, resume or cancel from the job's entry in Plasma's tray.
+    #[cfg(unix)]
     fn tray_request(&mut self, id: usize, request: Request, cx: &mut Context<Self>) {
         match request {
             Request::Cancel => {
@@ -2388,6 +2400,7 @@ fn conversion_eta(status: &mut String, eta: Option<Duration>) {
 }
 
 /// What the tray shows while a job runs ("Copying", its status, progress and speed).
+#[cfg(unix)]
 fn job_state(card: &Card) -> Option<JobState> {
     let State::Running {
         paused,
@@ -2480,6 +2493,7 @@ fn running(control: JobControl) -> State {
         paused: false,
         status: "Preparing…".into(),
         progress: Box::default(),
+        #[cfg(unix)]
         tracker: None,
         converted: Vec::new(),
     }
@@ -2842,15 +2856,19 @@ fn run(
                 (ArchiveAction::Extract { source, .. }, true) => Some(source.clone()),
                 _ => None,
             };
+            let destination = match (into, output.file_name()) {
+                (Some(_), Some(name)) => output.with_file_name(way_name(name)),
+                _ => output.clone(),
+            };
+            let job = ArchiveJob::create(root, &action, &destination).inspect_err(|error| {
+                let note = archive::Progress::Note(format!("error: {error:#}"));
+                crate::extract::LogWriter::open(log.as_deref()).write(&note);
+                if let Some(events) = &events {
+                    let _ = events.send_blocking(note);
+                }
+            })?;
             return run_archive(
-                ArchiveJob::create(
-                    root,
-                    &action,
-                    &match (into, output.file_name()) {
-                        (Some(_), Some(name)) => output.with_file_name(way_name(name)),
-                        _ => output.clone(),
-                    },
-                )?,
+                job,
                 false,
                 control,
                 tx,

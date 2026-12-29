@@ -36,15 +36,34 @@ fn unavailable<T>() -> Result<T> {
 }
 
 #[cfg(windows)]
-pub use xx_winapi::drive_dialogs::{
-    Formatted, format as format_dialog, has_tools, tools as tools_dialog,
-};
+pub use xx_winapi::drive_dialogs::{Formatted, has_tools, tools as tools_dialog};
 
-/// Before the USB device in the `block` of a drive that has no letter.
+#[cfg(windows)]
+pub fn format_dialog(drive: &Path, selected_name: &str) -> std::io::Result<Formatted> {
+    let result = xx_winapi::drive_dialogs::format(drive, selected_name)?;
+    if result == Formatted::Done {
+        crate::mounts::CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(result)
+}
+
+#[cfg(windows)]
+pub fn can_format_in_windows(volume: &Volume) -> bool {
+    volume.kind == VolumeKind::Local
+        && volume.can_eject
+        && !volume.image
+        && !volume.locked
+        && !volume.read_only
+        && volume.media != Media::Disc
+        && volume.block.is_some()
+        && volume.uuid.is_some()
+}
+
+/// Prefix in the block ID for a letterless USB disk.
 #[cfg(windows)]
 pub(crate) const NO_LETTER: &str = "usb:";
 
-/// Drives by their letters, `E:`.
+/// Drives by their letters, `E:`, or by a USB device ID.
 #[cfg(windows)]
 mod windows {
     use super::{DriveError, Result};
@@ -435,16 +454,18 @@ pub fn unreadable(v: &Volume) -> Option<String> {
     }
     if cfg!(windows) {
         let made_for = match v.fs_type.as_str() {
-            "zfs" => "it has a ZFS pool. Open it on a Linux computer",
-            LINUX => "it was formatted for Linux",
-            LUKS => "it is encrypted with LUKS, which is made for Linux",
-            LVM => "it is part of a Linux volume group (LVM)",
-            "apfs" | "hfs" => "it was formatted for a Mac",
+            "zfs" => {
+                "it has a partition type used by ZFS. Use a system with compatible ZFS support to inspect it"
+            }
+            LINUX => "it has a Linux partition",
+            LUKS => "it has a partition marked as LUKS-encrypted",
+            LVM => "it has a Linux volume group (LVM) partition",
+            "apfs" | "hfs" => "it has a Mac partition",
             _ => "",
         };
         if !made_for.is_empty() {
             return Some(format!(
-                "Windows can't read “{}”: {made_for}. Nothing on it was changed.",
+                "Windows can't open “{}”: {made_for}. XXplorer did not mount or change it.",
                 v.label
             ));
         }

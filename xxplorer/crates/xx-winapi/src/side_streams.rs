@@ -4,17 +4,18 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
+    DELETE, FILE_BASIC_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_NO_RECALL, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo,
     SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
@@ -24,7 +25,7 @@ use crate::file_identity::MetadataHandle;
 /// Linux takes no more in one attribute either.
 const MOST: u64 = 64 * 1024;
 
-/// The stream `name` of `path`, following links; none if there is none, or it is no short text.
+/// The stream `name` of `path`, following links. An oversized stream is an error.
 /// What is only online is not downloaded for it.
 pub fn read(path: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     let opened = OpenOptions::new()
@@ -39,12 +40,19 @@ pub fn read(path: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     };
     let mut text = Vec::new();
     file.take(MOST + 1).read_to_end(&mut text)?;
-    Ok((text.len() as u64 <= MOST).then_some(text))
+    if text.len() as u64 > MOST {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The Windows stream is too long",
+        ));
+    }
+    Ok(Some(text))
 }
 
 /// Replace the stream; nothing removes it. The date of the last change stays, since the contents
 /// do.
 pub fn write(path: &Path, name: &str, text: &[u8]) -> io::Result<()> {
+    let stream = stream(path, name)?;
     if text.len() as u64 > MOST {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -57,7 +65,7 @@ pub fn write(path: &Path, name: &str, text: &[u8]) -> io::Result<()> {
         OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL)
             .open(whole(path))?,
     );
     if item.volume_info()?.1 & FILE_NAMED_STREAMS == 0 {
@@ -67,34 +75,70 @@ pub fn write(path: &Path, name: &str, text: &[u8]) -> io::Result<()> {
         ));
     }
     if text.is_empty() {
-        let before = item.basic_info()?.LastWriteTime;
-        drop(item);
-        match std::fs::remove_file(stream(path, name)?) {
-            Err(error) if !is_missing(&error) => return Err(error),
-            _ => {}
-        }
-        let after = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(whole(path));
-        // It is gone already, whatever becomes of the date.
-        if let Ok(after) = after {
-            let _ = set_last_write(&after, before);
-        }
-        return Ok(());
+        return clear_stream(&item, &stream);
     }
     let mut file = OpenOptions::new()
-        .access_mode(FILE_WRITE_ATTRIBUTES | windows_sys::Win32::Foundation::GENERIC_WRITE)
+        .access_mode(
+            FILE_READ_ATTRIBUTES
+                | FILE_WRITE_ATTRIBUTES
+                | windows_sys::Win32::Foundation::GENERIC_WRITE,
+        )
         .share_mode(FILE_SHARE_READ)
         .create(true)
         .truncate(false)
         .write(true)
-        .open(stream(path, name)?)?;
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL)
+        .open(stream)?;
+    same_item(&item, &file)?;
     // Nothing done through this handle sets the date.
     set_last_write(&file, -1)?;
     file.write_all(text)?;
     file.set_len(text.len() as u64)
+}
+
+fn same_item(item: &MetadataHandle, stream: &File) -> io::Result<()> {
+    let expected = item.stamp()?;
+    let live = MetadataHandle(stream.try_clone()?).stamp()?;
+    if expected.volume_guid.is_none()
+        || !expected.reliability.is_tracked()
+        || !live.reliability.is_tracked()
+        || expected.file_id != live.file_id
+        || expected.volume_guid != live.volume_guid
+    {
+        return Err(io::Error::other(
+            "The Windows stream is on a different or unverified item",
+        ));
+    }
+    Ok(())
+}
+
+fn clear_stream(item: &MetadataHandle, path: &std::ffi::OsStr) -> io::Result<()> {
+    let opened = OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL)
+        .open(path);
+    let stream = match opened {
+        Ok(stream) => stream,
+        Err(error) if is_missing(&error) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    same_item(item, &stream)?;
+    set_last_write(&stream, -1)?;
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the verified named stream handle has DELETE access and the input layout matches.
+    let done = unsafe {
+        SetFileInformationByHandle(
+            stream.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn set_last_write(file: &File, time: i64) -> io::Result<()> {
@@ -128,6 +172,14 @@ fn stream(path: &Path, name: &str) -> io::Result<OsString> {
             io::ErrorKind::InvalidInput,
             "Expected an absolute path",
         ));
+    }
+    if name.is_empty()
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        || path.components().any(|part| {
+            matches!(part, Component::Normal(leaf) if leaf.encode_wide().any(|c| c == 0 || c == u16::from(b':')))
+        })
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid Windows stream name"));
     }
     let mut stream = whole(path);
     stream.push(":");
@@ -198,6 +250,33 @@ mod tests {
         )]
         rights.set_readonly(false);
         fs::set_permissions(&locked, rights)
+    }
+
+    #[test]
+    fn a_stream_name_cannot_address_the_main_data_stream() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("item");
+        fs::write(&file, b"contents")?;
+        for name in ["", ":$DATA", "xdg.tags:$DATA", "other\\file", "xdg.tags\0"] {
+            assert_eq!(
+                write(&file, name, b"other").unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                write(&file, name, b"").unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let mut named = file.as_os_str().to_owned();
+        named.push(":xdg.tags");
+        assert_eq!(
+            write(Path::new(&named), "xdg.tags", b"other")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::read(&file)?, b"contents");
+        Ok(())
     }
 
     #[test]

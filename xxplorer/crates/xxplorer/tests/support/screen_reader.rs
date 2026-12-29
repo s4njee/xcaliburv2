@@ -5,9 +5,10 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker,
-    UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId,
-    UIA_ValueValuePropertyId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTreeWalker, UIA_InvokePatternId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId,
+    UIA_ToggleToggleStatePropertyId, UIA_ValueValuePropertyId,
 };
 
 /// One thing in the window.
@@ -67,6 +68,30 @@ impl ScreenReader {
         // SAFETY: a getter, on an element that lives through it.
         let at = unsafe { element.CurrentBoundingRectangle() }.ok()?;
         Some(((at.left + at.right) / 2, (at.top + at.bottom) / 2))
+    }
+
+    /// Use the selection pattern a screen reader would use for a native tab.
+    pub fn select_tab(&self, window: *mut std::ffi::c_void, name: &str) -> Option<()> {
+        // SAFETY: a window that is gone is an error.
+        let root = unsafe { self.automation.ElementFromHandle(HWND(window)) }.ok()?;
+        let tab = self.find(&root, &|node| node.kind == "tab item" && node.name == name)?;
+        // SAFETY: the pattern is used on the element that supplied it.
+        unsafe {
+            let selection: IUIAutomationSelectionItemPattern =
+                tab.GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()?;
+            selection.Select().ok()
+        }
+    }
+
+    pub fn invoke(&self, window: *mut std::ffi::c_void, kind: &str, name: &str) -> Option<()> {
+        // SAFETY: a window that is gone is an error. Invoke the pattern on its own element.
+        unsafe {
+            let root = self.automation.ElementFromHandle(HWND(window)).ok()?;
+            let element = self.find(&root, &|node| node.kind == kind && node.name == name)?;
+            let action: IUIAutomationInvokePattern =
+                element.GetCurrentPatternAs(UIA_InvokePatternId).ok()?;
+            action.Invoke().ok()
+        }
     }
 
     fn find(

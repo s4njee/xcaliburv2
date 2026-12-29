@@ -11,13 +11,16 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use crate::ffi::*;
+#[cfg(windows)]
+use crate::locale_windows::Utf8Locale;
+#[cfg(unix)]
 use locale::Utf8Locale;
 
 #[cfg(windows)]
 #[path = "descriptor.rs"]
 mod descriptor;
-#[cfg_attr(unix, path = "locale.rs")]
-#[cfg_attr(windows, path = "locale_windows.rs")]
+#[cfg(unix)]
+#[path = "locale.rs"]
 mod locale;
 
 /// What kind of member a header describes.

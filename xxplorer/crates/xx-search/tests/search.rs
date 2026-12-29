@@ -8,6 +8,9 @@ use std::sync::atomic::AtomicBool;
 
 use xx_search::{Hit, Options, Query, search};
 
+#[cfg(windows)]
+const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+
 fn tree() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -34,7 +37,12 @@ fn tree() -> tempfile::TempDir {
     #[cfg(unix)]
     std::os::unix::fs::symlink("docs", root.join("docs-link")).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_dir("docs", root.join("docs-link")).unwrap();
+    match std::os::windows::fs::symlink_dir("docs", root.join("docs-link")) {
+        Err(error) if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {
+            make_junction(&root.join("docs-link"), &root.join("docs"));
+        }
+        result => result.unwrap(),
+    }
     dir
 }
 
@@ -474,7 +482,12 @@ fn names_inside_archives() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("plain.tar", root.join("link.tar")).unwrap();
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file("plain.tar", root.join("link.tar")).unwrap();
+    match std::os::windows::fs::symlink_file("plain.tar", root.join("link.tar")) {
+        // The archive assertions and the separate directory-junction case
+        // still run for accounts without Create Symbolic Links.
+        Err(error) if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {}
+        result => result.unwrap(),
+    }
 
     let options = Options {
         archives: Some(xx_search::Archives::new(|path| {
@@ -567,4 +580,99 @@ fn finds_what_has_a_very_long_path() {
         assert_eq!(found.len(), 1, "{query}: {found:?}");
         assert!(found.iter().all(|path| path.ends_with("report.txt")));
     }
+}
+
+#[cfg(windows)]
+fn make_junction(link: &Path, target: &Path) {
+    let junction = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:XXPLORER_TEST_LINK -Target $env:XXPLORER_TEST_TARGET | Out-Null",
+        ])
+        .env("XXPLORER_TEST_LINK", link)
+        .env("XXPLORER_TEST_TARGET", target)
+        .output()
+        .unwrap();
+    assert!(junction.status.success(), "{junction:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn skips_a_junction_below_the_search_root() {
+    let work = tempfile::tempdir().unwrap();
+    let root = work.path().join("root");
+    let elsewhere = work.path().join("elsewhere");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(root.join("report here.txt"), "local").unwrap();
+    fs::write(elsewhere.join("report elsewhere.txt"), "outside").unwrap();
+    make_junction(&root.join("junction"), &elsewhere);
+    assert!(root.join("junction/report elsewhere.txt").is_file());
+    assert_eq!(
+        run(&root, "report", &Options::default()),
+        set(&["report here.txt"])
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn search_matches_cloud_names_without_requesting_downloads() {
+    let root = tempfile::tempdir().unwrap();
+    let cloud = xx_winapi::test_cloud::Cloud::new(root.path()).unwrap();
+    cloud.file("report online.txt", b"total due").unwrap();
+    cloud.folder("report folder").unwrap();
+    fs::write(root.path().join("report here.txt"), b"total due").unwrap();
+    let options = Options::default();
+    assert_eq!(
+        run(root.path(), "report", &options),
+        set(&["report folder", "report here.txt", "report online.txt"])
+    );
+    assert_eq!(
+        run(root.path(), "content:\"total due\"", &options),
+        set(&["report here.txt"])
+    );
+    assert_eq!((cloud.downloads(), cloud.listings()), (0, 0));
+}
+
+#[cfg(windows)]
+#[test]
+fn searching_does_not_populate_online_only_folders() {
+    let root = tempfile::tempdir().unwrap();
+    let cloud = xx_winapi::test_cloud::Cloud::new(root.path()).unwrap();
+    let online = cloud.unlisted_folder("report folder").unwrap();
+    fs::write(root.path().join("report here.txt"), b"local").unwrap();
+    let options = Options {
+        gitignore: true,
+        ..Options::default()
+    };
+
+    assert_eq!(
+        run(root.path(), "report", &options),
+        set(&["report folder", "report here.txt"])
+    );
+    assert_eq!(
+        (cloud.downloads(), cloud.listings()),
+        (0, 0),
+        "nested search"
+    );
+
+    let mut direct = cloud.unlisted_folder("direct folder").unwrap();
+    assert!(run(&direct, "report", &options).is_empty());
+    assert_eq!(
+        (cloud.downloads(), cloud.listings()),
+        (0, 0),
+        "direct search"
+    );
+
+    direct.push("child");
+    let query = Query::parse("report", &xx_search::now()).unwrap();
+    assert!(search(&direct, &query, &options, &AtomicBool::new(false), &|_| {}).is_err());
+    assert_eq!(
+        (cloud.downloads(), cloud.listings()),
+        (0, 0),
+        "search below an online folder"
+    );
+    assert!(xx_core::cloud::online_only(&online));
 }

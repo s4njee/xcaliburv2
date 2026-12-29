@@ -22,7 +22,7 @@ pub struct PreparedDelete {
 }
 
 /// A selection that can only be confirmed through the protected Disk Usage route.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PreparedDiskUsageDelete(PreparedDelete);
 
 impl Dir {
@@ -83,6 +83,13 @@ impl PreparedDelete {
 impl PreparedDiskUsageDelete {
     pub fn observed(&self) -> Stamp {
         self.0.expected
+    }
+
+    pub(crate) fn prepare_recycle(&self) -> io::Result<super::trash::PreparedTrash> {
+        self.0
+            .parent
+            .open_with(open_delete_parent)?
+            .prepare_checked_disk_usage_trash(&self.0.name, self.0.expected)
     }
 
     pub fn confirm(

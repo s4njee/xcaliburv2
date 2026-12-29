@@ -338,8 +338,13 @@ pub fn init(cx: &mut App) {
     downloads::init(cx);
     drafts::init(cx);
     quit::init(cx);
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(target_os = "macos")]
     notices::init(cx);
+    #[cfg(windows)]
+    if !beside_xxplorer() {
+        // Starting a notifier clears the history for the shared installer identity.
+        notices::init(cx);
+    }
     convert::presets::init(cx);
     thumbnails::init(cx);
     trash_limits::apply(cx);
@@ -767,7 +772,7 @@ pub(crate) fn open_window_with(
     Ok(handle)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod cloud_tests;
 
 #[cfg(test)]

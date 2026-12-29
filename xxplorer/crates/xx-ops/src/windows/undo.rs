@@ -171,8 +171,10 @@ impl Inverse {
     ) -> anyhow::Result<Option<Self>> {
         xx_core::shares::refuse_writes(&self.parent().path)?;
         match self {
-            Self::Edited(edited) => edited.undo(past).map(|()| None),
-            Self::Relinked(link) => link.undo().map(|back| Some(Self::Relinked(back))),
+            Self::Edited(edited) => edited.undo(past, |_| Ok(())).map(|()| None),
+            Self::Relinked(link) => link
+                .undo(past, |_| Ok(()))
+                .map(|back| Some(Self::Relinked(back))),
             Self::Created {
                 parent,
                 name,
@@ -277,9 +279,18 @@ impl Batch {
         self.items.pop();
     }
 
+    #[cfg(test)]
     pub(super) fn edits(&self) -> impl Iterator<Item = &Edited> {
         self.items.iter().filter_map(|item| match &item.inverse {
             Inverse::Edited(edited) => Some(edited),
+            _ => None,
+        })
+    }
+
+    pub(super) fn identity_recoveries(&self) -> impl Iterator<Item = (Proof, Proof)> {
+        self.items.iter().filter_map(|item| match &item.inverse {
+            Inverse::Edited(edited) => edited.put_back(),
+            Inverse::Relinked(link) => link.put_back(),
             _ => None,
         })
     }
@@ -295,12 +306,13 @@ impl Batch {
     pub(super) fn load(path: &Path) -> anyhow::Result<Self> {
         let bytes = fs::read(path)?;
         let mut values = serde_json::Deserializer::from_slice(&bytes).into_iter::<Self>();
-        let mut batch = (values.next())
-            .unwrap_or_else(|| Err(serde::de::Error::custom("it is empty")))
+        let mut batch = values
+            .next()
+            .context("Empty Undo journal")?
             .with_context(|| format!("Reading Undo from {}", path.display()))?;
         ensure!(batch.version == VERSION, "Unsupported Undo version");
         for index in done_lines(&bytes[values.byte_offset()..]) {
-            let item = batch.items.get_mut(index).context("Damaged Undo file")?;
+            let item = batch.items.get_mut(index).context("Damaged Undo journal")?;
             item.done = true;
         }
         Ok(batch)
@@ -336,28 +348,48 @@ impl Batch {
         let exact = self.kind == OperationKind::Copy;
         let directory = path.parent().context("Missing Undo folder")?;
         let mut past = Past::read(directory)?;
-        // Without the lines of an Undo that was cut off.
+        // Checkpoint completed records and remove any partial line before appending again.
         self.save(path)?;
         for index in (0..self.items.len()).rev() {
             if self.items[index].done {
                 continue;
             }
-            let result = self.items[index].inverse.undo(trash, exact, &past);
+            let result = if let Inverse::Edited(edited) = &self.items[index].inverse {
+                let mut edited = edited.clone();
+                let result = edited.undo(&past, |checkpoint| {
+                    self.items[index].inverse = Inverse::Edited(checkpoint.clone());
+                    self.save(path)
+                });
+                self.items[index].inverse = Inverse::Edited(edited);
+                result.map(|()| None)
+            } else if let Inverse::Relinked(link) = &self.items[index].inverse {
+                let mut link = link.clone();
+                let result = link.undo(&past, |checkpoint| {
+                    self.items[index].inverse = Inverse::Relinked(checkpoint.clone());
+                    self.save(path)
+                });
+                self.items[index].inverse = Inverse::Relinked(link);
+                result.map(|back| Some(Inverse::Relinked(back)))
+            } else {
+                self.items[index].inverse.undo(trash, exact, &past)
+            };
             self.items[index].done = result.is_ok();
             match (&result, &self.items[index].inverse) {
-                // What it needs for another try may be new.
-                (Err(_), _) => self.save(path)?,
-                // One that is back although the journal doesn't say so is recognized, so the disk
-                // may write these down when it likes.
+                // A restored item can be recognized by its identity if a power cut loses this line.
                 (Ok(_), Inverse::Trashed { .. }) => drop(note_done(path, index)?),
                 (Ok(_), Inverse::Created { .. }) => note_done(path, index)?.sync_data()?,
-                // It says what became of the file.
-                (Ok(_), Inverse::Edited(_) | Inverse::Relinked(_)) => self.save(path)?,
+                // Keep any new recovery state, including the private restore stage on a collision.
+                _ => self.save(path)?,
             }
-            if let (Inverse::Edited(edited), true) = (&self.items[index].inverse, result.is_ok()) {
-                edited.forget(&past);
-                // The same file may have been changed twice.
-                past.add(edited);
+            if result.is_ok() {
+                match &self.items[index].inverse {
+                    Inverse::Edited(edited) => {
+                        edited.forget(&past);
+                        past.add(edited.put_back());
+                    }
+                    Inverse::Relinked(link) => past.add(link.put_back()),
+                    _ => {}
+                }
             }
             again.push(result?);
             undone += usize::from(self.items[index].counts(self.kind));
@@ -579,6 +611,20 @@ impl UndoHistory {
         paths: &[PathBuf],
         go_on: &mut dyn FnMut(usize) -> bool,
     ) -> (usize, Vec<anyhow::Error>) {
+        self.trash_checking_until(trash, paths, go_on, |_, path| {
+            let parent = path.parent().context("A whole drive can't be recycled")?;
+            let name = path.file_name().context("Missing source filename")?;
+            Ok(Dir::open_to_change(parent)?.prepare_trash(name)?)
+        })
+    }
+
+    pub(crate) fn trash_checking_until(
+        &self,
+        trash: &Trash,
+        paths: &[PathBuf],
+        go_on: &mut dyn FnMut(usize) -> bool,
+        mut prepare: impl FnMut(usize, &Path) -> anyhow::Result<super::trash::PreparedTrash>,
+    ) -> (usize, Vec<anyhow::Error>) {
         let mut inverses = Vec::new();
         let mut errors = Vec::new();
         let mut blame = Blame::default();
@@ -587,9 +633,7 @@ impl UndoHistory {
                 break;
             }
             let result = (|| {
-                let parent = path.parent().context("A whole drive can't be recycled")?;
-                let name = path.file_name().context("Missing source filename")?;
-                let item = Dir::open_to_change(parent)?.prepare_trash(name)?;
+                let item = prepare(done, path)?;
                 let entry = (trash.recycle(item)).map_err(|failure| refusal(failure, path))?;
                 Inverse::trashed(&entry)
                     .context("Moved to the Recycle Bin, but recording Undo failed")
@@ -756,23 +800,25 @@ impl UndoHistory {
     }
 }
 
-/// Undo of many items adds a line for each to the journal, since writing all of it again each time
-/// takes longer than the steps themselves.
+/// Record an Undo step without rewriting the entire batch.
 fn note_done(journal: &Path, index: usize) -> io::Result<File> {
     let mut file = OpenOptions::new().append(true).open(journal)?;
     file.write_all(format!("\ndone {index};").as_bytes())?;
     Ok(file)
 }
 
-/// The steps that [`note_done`] wrote, up to one that was cut off.
+/// Read completed steps up to a line interrupted by a stop.
 fn done_lines(bytes: &[u8]) -> impl Iterator<Item = usize> {
-    (bytes.split_inclusive(|&byte| byte == b';')).map_while(|line| {
-        let line = std::str::from_utf8(line).ok()?;
-        line.strip_prefix("\ndone ")?
-            .strip_suffix(';')?
-            .parse()
-            .ok()
-    })
+    bytes
+        .split_inclusive(|&byte| byte == b';')
+        .map_while(|line| {
+            std::str::from_utf8(line)
+                .ok()?
+                .strip_prefix("\ndone ")?
+                .strip_suffix(';')?
+                .parse()
+                .ok()
+        })
 }
 
 /// Replace the file at `path` in one step.

@@ -6,9 +6,9 @@
 //! ```
 //!
 //! It caps its own memory and CPU (children inherit the limits; on Windows it can have none), lowers its priority, then
-//! decodes with the built-in decoders, an installed `.thumbnailer` (on Linux
-//! in a `sandbox`) or, on Windows, the program registered there for thumbnails, and writes the cache
-//! entry, or a failure entry so the file isn't retried until it changes.
+//! decodes with the built-in decoders, an installed `.thumbnailer` (in a Linux sandbox), or the
+//! Windows provider and document fallbacks. It writes a cache entry or records a failure so the
+//! file isn't retried until it changes.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -139,7 +139,7 @@ fn generate_in(
             })
         }
         #[cfg(windows)]
-        installed(path, max)
+        windows_thumbnail(path, max)
     };
     match thumb {
         Ok(t) => {
@@ -187,17 +187,43 @@ fn generate_in(
 #[cfg(unix)]
 const EXTERNAL_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Whether a program draws files like this one for Windows (WIN-V02). It opens nothing.
+/// Whether the Windows helper can draw files like this one. It opens nothing.
 #[cfg(windows)]
-pub fn installed_draws(path: &Path) -> bool {
+pub fn windows_supports(path: &Path) -> bool {
     xx_winapi::thumbnails::known(path)
+        || (!xx_winapi::volumes::is_remote(path) && crate::documents::kind(path).is_some())
 }
 
 #[cfg(windows)]
-fn installed(path: &Path, max: u32) -> anyhow::Result<generate::Thumb> {
+fn windows_thumbnail(path: &Path, max: u32) -> anyhow::Result<generate::Thumb> {
     use xx_winapi::thumbnails;
-    anyhow::ensure!(installed_draws(path), "No thumbnailer for this type");
-    let drawn = thumbnails::draw(path, max, EXTERNAL_TIMEOUT)?;
+    let started = std::time::Instant::now();
+    let fallback = crate::documents::kind(path).filter(|_| !xx_winapi::volumes::is_remote(path));
+    let drawn = if thumbnails::known(path) {
+        match thumbnails::draw(path, max, EXTERNAL_TIMEOUT) {
+            Ok(drawn) => drawn,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::TimedOut || cloud::is_refusal(&error) =>
+            {
+                return Err(error.into());
+            }
+            Err(error) => {
+                let Some(kind) = fallback else {
+                    return Err(error.into());
+                };
+                return crate::documents::draw(
+                    path,
+                    kind,
+                    max,
+                    EXTERNAL_TIMEOUT.saturating_sub(started.elapsed()),
+                );
+            }
+        }
+    } else if let Some(kind) = fallback {
+        return crate::documents::draw(path, kind, max, EXTERNAL_TIMEOUT);
+    } else {
+        bail!("No thumbnailer for this type");
+    };
     let image = image::RgbaImage::from_raw(drawn.width, drawn.height, drawn.pixels)
         .ok_or_else(|| anyhow::anyhow!("The installed thumbnailer gave no usable picture"))?;
     Ok(generate::Thumb {

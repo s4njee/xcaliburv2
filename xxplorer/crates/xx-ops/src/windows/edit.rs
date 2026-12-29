@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize};
-use xx_winapi::directory::rename::RenameStamp;
+use xx_winapi::directory::{EDIT_PREVIOUS_NAME, rename::RenameStamp};
 
 use super::conversion::{Running, is_running};
 use super::rename::{Proof, decode, encode};
@@ -29,17 +29,32 @@ pub struct EditBatch {
 }
 
 /// On disk before the new file gets its name.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Edited {
     pub(super) parent: PinnedDir,
     pub(super) name: String,
     original: Proof,
+    /// The edited copy, recorded before publishing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edited: Option<Proof>,
+    /// The rebuilt original, recorded before publishing it during Undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo_ready: Option<Proof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parking: Option<Parking>,
     /// The file that Undo put back.
     restored: Option<Proof>,
     /// The old bytes' file, beside the journal.
     kept: String,
     patch: Patch,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Parking {
+    stage: PinnedDir,
+    previous: Proof,
 }
 
 /// What older steps need to know of the Undos since.
@@ -56,7 +71,7 @@ impl Past {
         for entry in fs::read_dir(directory)? {
             let path = entry?.path();
             if is_batch(&path) && !is_running(&path) {
-                restored.extend(Batch::load(&path)?.edits().filter_map(Edited::put_back));
+                restored.extend(Batch::load(&path)?.identity_recoveries());
             }
         }
         Ok(Self {
@@ -65,8 +80,8 @@ impl Past {
         })
     }
 
-    pub(super) fn add(&mut self, edited: &Edited) {
-        self.restored.extend(edited.put_back());
+    pub(super) fn add(&mut self, recovery: Option<(Proof, Proof)>) {
+        self.restored.extend(recovery);
     }
 
     /// The file `proof` is of, as it is now, if nothing but edits and their Undo changed it.
@@ -147,10 +162,19 @@ impl EditBatch {
             // What Undo needs reaches the disk before the file changes.
             let kept =
                 (self.running.path).with_extension(format!("{}.old-bytes", self.batch.len()));
+            let original_proof = Proof::capture(original)?;
             let edited = Edited {
                 parent: dir.pin()?,
                 name: encode(name)?,
-                original: Proof::capture(original)?,
+                original: original_proof,
+                edited: Some(Proof::capture(
+                    look(stage, item)?.context("The staged edit is missing")?,
+                )?),
+                undo_ready: None,
+                parking: Some(Parking {
+                    stage: stage.pin()?,
+                    previous: original_proof,
+                }),
                 restored: None,
                 kept: encode(kept.file_name().context("Missing Undo folder")?)?,
                 patch,
@@ -207,27 +231,55 @@ impl Drop for EditBatch {
 }
 
 impl Edited {
-    fn put_back(&self) -> Option<(Proof, Proof)> {
+    pub(super) fn put_back(&self) -> Option<(Proof, Proof)> {
         self.restored.map(|restored| (self.original, restored))
     }
 
     /// Put the old contents back. The contents tell whether it is still the file that was
     /// changed. Its rules and attributes stay as they are now.
-    pub(super) fn undo(&mut self, past: &Past) -> anyhow::Result<()> {
+    pub(super) fn undo(
+        &mut self,
+        past: &Past,
+        mut checkpoint: impl FnMut(&Self) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let name = decode(&self.name)?;
         let shown = self.parent.path.join(&name);
         let changed = || format!("“{}” changed since. It was left as it is", shown.display());
         let dir = self.parent.open()?;
-        let current = look(&dir, &name)?.with_context(changed)?;
+        let current = match look(&dir, &name)? {
+            Some(current) => current,
+            None => {
+                self.recover_parked(&dir, &name)?;
+                look(&dir, &name)?.with_context(changed)?
+            }
+        };
         ensure!(is_regular(current), changed());
+        let observed = Proof::capture(current)?;
+        let matches = |proof| {
+            let proof = past.resolve_item(proof);
+            if proof.in_place {
+                proof.same_after_move(observed)
+            } else {
+                proof.same_item(observed)
+            }
+        };
         let mut new = dir.0.read_file(&name).with_context(changed)?;
         let now = hash(&mut new)?;
         if now == self.patch.old {
             // The program died before the new file got its name, or Undo died before saying so.
-            self.restored = Some(Proof::capture(current)?);
+            ensure!(
+                self.edited.is_none()
+                    || matches(self.original)
+                    || self.undo_ready.is_some_and(matches),
+                changed()
+            );
+            self.restored = Some(observed);
             return Ok(());
         }
-        ensure!(now == self.patch.new, changed());
+        ensure!(
+            now == self.patch.new && self.edited.is_none_or(matches),
+            changed()
+        );
         require_changeable(&shown, &dir, &name, current)?;
         let modified = self
             .original
@@ -246,11 +298,55 @@ impl Edited {
             );
             file.sync_all()?;
             drop((new, file));
+            self.undo_ready = Some(Proof::capture(
+                look(stage, item)?.context("The staged Undo is missing")?,
+            )?);
+            self.parking = Some(Parking {
+                stage: stage.pin()?,
+                previous: observed,
+            });
+            checkpoint(self)?;
             swap(&dir, &name, current, stage, item, Some(modified))?;
             crash(Point::AfterSwap)
         })?;
         let back = look(&dir, &name)?.context("It changed right after it was put back")?;
         self.restored = Some(Proof::capture(back)?);
+        Ok(())
+    }
+
+    /// A legacy filesystem may have parked the original before a crash. Bring back only that
+    /// recorded file, using a rename that refuses a newly occupied destination.
+    fn recover_parked(&self, dir: &Dir, name: &OsStr) -> anyhow::Result<()> {
+        let Some(parking) = &self.parking else {
+            return Ok(());
+        };
+        if !parking.stage.path.try_exists()? {
+            return Ok(());
+        }
+        let stage = parking.stage.open()?;
+        let previous = OsStr::new(EDIT_PREVIOUS_NAME);
+        let Some(observed) = look(&stage, previous)? else {
+            return Ok(());
+        };
+        ensure!(
+            is_regular(observed) && parking.previous.same_after_move(Proof::capture(observed)?),
+            "The original in the edit stage changed"
+        );
+        let mut file = stage.0.read_file(previous)?;
+        let digest = hash(&mut file)?;
+        ensure!(
+            digest
+                == if self.undo_ready.is_some() {
+                    self.patch.new
+                } else {
+                    self.patch.old
+                },
+            "The original in the edit stage has different contents"
+        );
+        drop(file);
+        dir.0
+            .publish_from(&stage.0, previous, observed.stamp, name)?;
+        dir.flush_namespace()?;
         Ok(())
     }
 
@@ -332,7 +428,7 @@ fn swap(
     let ready = stage.open_entry(item)?.stamp()?;
     (dir.0)
         .replace_from(&stage.0, item, ready, name, expected.stamp)
-        .context("It couldn't be replaced, and was left as it is")?;
+        .context("Publishing the edited file")?;
     dir.flush_namespace()?;
     Ok(())
 }

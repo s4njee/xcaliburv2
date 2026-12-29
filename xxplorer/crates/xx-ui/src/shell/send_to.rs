@@ -112,6 +112,9 @@ impl Shell {
                     .detach();
                 }
             },
+            #[cfg(windows)]
+            Target::Device(_) => {}
+            #[cfg(unix)]
             Target::Device(device) => {
                 let count = targets.len();
                 self.status_notice(format!("Sending {} to {}…", items(count), device.name), cx);
@@ -204,6 +207,7 @@ impl Shell {
     }
 }
 
+#[cfg(unix)]
 fn items(n: usize) -> String {
     if n == 1 {
         "1 item".into()

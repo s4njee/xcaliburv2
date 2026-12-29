@@ -727,7 +727,11 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             use xx_sys::drag_out::End;
             let text = match xx_sys::drag_out::drag(&paths) {
-                Ok(End::Taken | End::Nowhere) => return,
+                Ok(End::Taken(effect)) => {
+                    tracing::debug!(effect = effect.0, "Windows Shell reported a file drop effect");
+                    return;
+                }
+                Ok(End::Nowhere) => return,
                 Ok(End::MoreRights(program)) => format!(
                     "{program} has more rights than xxplorer, so Windows doesn't let files be dropped on it"
                 ),
@@ -765,6 +769,7 @@ impl Shell {
         cx.stop_propagation();
         crate::spring::mark_dropped(cx);
         if xx_sys::ark_dnd::is_ark_marker(&paths) {
+            #[cfg(unix)]
             self.extract_from_ark(&paths, destination, cx);
             return;
         }
@@ -952,6 +957,7 @@ impl Shell {
     /// A drag out of Ark dropped on `destination`: ask Ark to extract there, as Dolphin
     /// does (`xx_sys::ark_dnd`). Ark shows its own progress and overwrite prompts; the
     /// folder's watcher shows the files as they arrive.
+    #[cfg(unix)]
     fn extract_from_ark(
         &mut self,
         paths: &[PathBuf],

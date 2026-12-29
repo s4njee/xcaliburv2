@@ -2,8 +2,10 @@
 //! (WIN-V02), as Explorer shows for videos, PDFs and documents. They read the file themselves, so
 //! [`draw`] belongs in the thumbnail helper.
 
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::size_of;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
@@ -17,8 +19,14 @@ use windows::Win32::UI::Shell::{
     WTSAT_UNKNOWN,
 };
 use windows::core::PCWSTR;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+};
 
 use crate::openers::{Picture, apartment, failed, shell_extension};
+
+mod pdf;
+pub use pdf::pdf_page;
 
 /// `IThumbnailProvider`, the name such programs register under.
 const PROVIDER: &str = "{e357fccd-a995-4576-b01f-234630154e96}";
@@ -30,10 +38,36 @@ pub fn known(file: &Path) -> bool {
     shell_extension(file, PROVIDER).is_some()
 }
 
+/// Open a document for our own thumbnail fallback. Its decoder reads this handle instead of
+/// reopening the path. An open reader holds the name and contents still during decoding.
+pub fn open_document(path: &Path) -> io::Result<File> {
+    let path = crate::shell_item::ordinary(path)?;
+    if crate::volumes::is_remote(&path) {
+        return Err(io::Error::other(
+            "Document thumbnailing requires a local file",
+        ));
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)?;
+    let meta = file.metadata()?;
+    if crate::cloud::attributes_are_online_only(meta.file_attributes()) {
+        return Err(io::Error::other(crate::cloud::ONLINE_ONLY));
+    }
+    if !meta.is_file() || crate::volumes::is_remote(&crate::file_identity::path_of(&file)?) {
+        return Err(io::Error::other(
+            "Document thumbnailing requires a local file",
+        ));
+    }
+    Ok(file)
+}
+
 /// `file` about `size` wide and high. One that takes longer than `patience` is left behind on its
 /// thread, so the process should end soon after.
 pub fn draw(file: &Path, size: u32, patience: Duration) -> io::Result<Picture> {
-    let path = crate::openers::wide(crate::shell_item::ordinary(file)?.as_os_str());
+    let path = crate::shell_item::ordinary(file)?;
     let (done, wait) = channel();
     std::thread::spawn(move || {
         let _ = done.send(draw_here(&path, size));
@@ -44,8 +78,15 @@ pub fn draw(file: &Path, size: u32, patience: Duration) -> io::Result<Picture> {
     })?
 }
 
-fn draw_here(path: &[u16], size: u32) -> io::Result<Picture> {
+fn draw_here(path: &Path, size: u32) -> io::Result<Picture> {
     let _apartment = apartment()?;
+    // The job may have waited since the caller last checked the file. The Shell provider
+    // opens it on its own, so check its current attributes before binding the handler.
+    let attrs = std::fs::metadata(path)?.file_attributes();
+    if crate::cloud::attributes_are_online_only(attrs) {
+        return Err(io::Error::other(crate::cloud::ONLINE_ONLY));
+    }
+    let path = crate::openers::wide(path.as_os_str());
     let mut bitmap = Bitmap(HBITMAP::default());
     let mut alpha = WTSAT_UNKNOWN;
     // SAFETY: the path ends with a NUL. COM has started here and outlives the interfaces; both outputs are writable, and
@@ -173,23 +214,43 @@ mod tests {
         }
     }
 
+    fn bmp_fixture(width: u32, height: u32) -> Vec<u8> {
+        // The fixtures use widths divisible by four, so BGR rows need no padding.
+        assert_eq!(width % 4, 0);
+        let contents = width * height * 3;
+        let mut bytes = b"BM".to_vec();
+        for value in [
+            54 + contents,
+            0,
+            54,
+            40,
+            width,
+            height,
+            1 | 24 << 16,
+            0,
+            contents,
+        ] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend([0; 16]);
+        for row in 0..height {
+            // From the bottom, as BGR.
+            let colour = if row < height / 2 {
+                [0, 0, 255]
+            } else {
+                [255, 0, 0]
+            };
+            bytes.extend(colour.repeat(width as usize));
+        }
+        bytes
+    }
+
     /// Windows' own program for pictures, through the way every other one is asked.
     #[test]
     fn windows_draws_a_picture() {
         let f = tempfile::tempdir().unwrap();
         let file = f.path().join("Bild 100% å.bmp");
-        // 200 by 100, blue above and red below; a row is 600 bytes.
-        let mut bytes = b"BM".to_vec();
-        for value in [54 + 60_000u32, 0, 54, 40, 200, 100, 1 | 24 << 16, 0, 60_000] {
-            bytes.extend(value.to_le_bytes());
-        }
-        bytes.extend([0; 16]);
-        for row in 0..100 {
-            // From the bottom, as BGR.
-            let colour = if row < 50 { [0, 0, 255] } else { [255, 0, 0] };
-            bytes.extend(colour.repeat(200));
-        }
-        std::fs::write(&file, bytes).unwrap();
+        std::fs::write(&file, bmp_fixture(200, 100)).unwrap();
         assert!(known(&file));
         let picture = draw(&file, 100, Duration::from_secs(20)).unwrap();
         assert_eq!((picture.width, picture.height), (100, 50));
@@ -204,5 +265,18 @@ mod tests {
         let broken = f.path().join("broken.bmp");
         std::fs::write(&broken, "BMnothing").unwrap();
         assert!(draw(&broken, 100, Duration::from_secs(20)).is_err());
+    }
+
+    #[cfg(feature = "test-cloud")]
+    #[test]
+    fn shell_thumbnail_refuses_an_online_only_cloud_picture() {
+        let root = tempfile::tempdir().unwrap();
+        let cloud = crate::test_cloud::Cloud::new(root.path()).unwrap();
+        let offline = cloud.file("offline.bmp", &bmp_fixture(20, 10)).unwrap();
+        assert!(known(&offline));
+        let error = draw(&offline, 100, Duration::from_secs(20))
+            .expect_err("Shell provider accepted an online-only file");
+        assert_eq!(error.to_string(), crate::cloud::ONLINE_ONLY);
+        assert_eq!(cloud.downloads(), 0);
     }
 }

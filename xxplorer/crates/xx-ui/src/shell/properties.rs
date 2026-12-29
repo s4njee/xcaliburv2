@@ -161,6 +161,8 @@ pub(crate) struct PropertiesView {
     is_file: Option<bool>,
     /// Drive tools when the item is a volume's mount point.
     drive: Option<xx_sys::drive_tools::Tools>,
+    #[cfg(windows)]
+    native_drive_tools: bool,
     /// For songs and photos (V10).
     details: Option<details::DetailsTab>,
     /// A scrub or trim being started (its pkexec prompt may be up).
@@ -279,6 +281,8 @@ impl PropertiesView {
             notice: None,
             is_file: None,
             drive: None,
+            #[cfg(windows)]
+            native_drive_tools: false,
             details: None,
             drive_busy: false,
             drive_note: None,
@@ -311,23 +315,33 @@ impl PropertiesView {
         self.preferred = Some(Tab::Drive);
     }
 
-    /// Drive tools, when the item is a volume's mount point (udisks2 and zpool, off the UI
-    /// thread; a plain folder only costs a read of mountinfo).
+    /// Drive tools when the item is a volume's mount point, off the UI thread.
     fn load_drive(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(target_os = "linux")]
         let task = cx.background_spawn(async move {
             xx_sys::udisks::UDisks::system().ok()?.drive_tools(&path)
         });
-        #[cfg(windows)]
-        let task =
-            cx.background_spawn(async move { xx_sys::drive_tools::windows_drive_tools(&path) });
         // diskutil's SMART status and NVMe log (MAC-D11).
         #[cfg(target_os = "macos")]
         let task = cx.background_spawn(async move { xx_sys::drive_tools::mac_drive_tools(&path) });
+        #[cfg(windows)]
+        let task = cx.background_spawn(async move {
+            xx_core::worker::within(std::time::Duration::from_secs(8), move || {
+                let tools = xx_sys::drive_tools::windows_drive_tools(&path)?;
+                let native = xx_sys::drives::has_tools(&path);
+                Some((tools, native))
+            })
+            .flatten()
+        });
         cx.spawn(async move |this, cx| {
             let tools = task.await;
             this.update(cx, |this, cx| {
+                #[cfg(windows)]
+                let tools = {
+                    this.native_drive_tools = tools.as_ref().is_some_and(|(_, native)| *native);
+                    tools.map(|(health, _)| health)
+                };
                 let changed = this.drive.is_some() != tools.is_some();
                 this.drive = tools;
                 if changed && this.is_file.is_some() {
@@ -382,7 +396,10 @@ impl PropertiesView {
                     Ok(out) => (trimmed(&out), false),
                     Err(why) => (format!("{what}: {why}"), true),
                 });
+                #[cfg(unix)]
                 this.load_drive(cx);
+                #[cfg(not(unix))]
+                cx.notify();
             })
             .ok();
         })
@@ -1107,10 +1124,9 @@ fn row(
     mono: bool,
     p: Palette,
 ) -> impl IntoElement {
-    let value: SharedString = value.into();
+    let value = value.into();
     div()
         .id(label)
-        // For screen readers. The text of a label is its value.
         .role(Role::Label)
         .aria_value(format!("{label}: {value}"))
         .flex()
@@ -1174,6 +1190,9 @@ fn checksum_row(id: usize, label: &'static str, value: &str, p: Palette) -> impl
         )
         .child(
             div()
+                .id(("checksum-value", id))
+                .role(Role::Label)
+                .aria_value(format!("{label}: {value}"))
                 .flex_1()
                 .text_size(px(12.))
                 .line_height(px(18.))
@@ -1307,6 +1326,10 @@ fn size_row(
     analyze: Option<mkit::link::Link>,
     p: Palette,
 ) -> impl IntoElement {
+    let size_label = detail.as_ref().map_or_else(
+        || format!("Size: {main}"),
+        |detail| format!("Size: {main}, {detail}"),
+    );
     div()
         .flex()
         .gap(px(12.))
@@ -1330,7 +1353,13 @@ fn size_row(
                         .flex()
                         .items_baseline()
                         .gap(px(10.))
-                        .child(main)
+                        .child(
+                            div()
+                                .id("properties-size")
+                                .role(Role::Label)
+                                .aria_value(size_label)
+                                .child(main),
+                        )
                         .children(analyze),
                 )
                 .when_some(detail, |d, text| {
@@ -1844,6 +1873,10 @@ impl PropertiesView {
                 .child(text)
         };
         body = body.child(section("Health", p));
+        #[cfg(windows)]
+        if tools.drives.is_empty() {
+            body = body.child(row("Status", "Not reported", false, p));
+        }
         if tools.drives.len() > 1 {
             let good = tools
                 .drives
@@ -1875,20 +1908,22 @@ impl PropertiesView {
                 .temperature_c
                 .map(|c| format!("{c:.0} °C"))
                 .unwrap_or_default();
-            let mut said = format!("{}: {}", d.name, d.verdict.label());
-            for more in [Some(temp.as_str()), d.verdict.detail()]
-                .into_iter()
-                .flatten()
-            {
-                if !more.is_empty() {
-                    said = format!("{said}, {more}");
-                }
-            }
             body = body.child(
                 div()
                     .id(("drive-health", i))
-                    .role(Role::Label)
-                    .aria_value(said)
+                    .when(cfg!(windows), |el| {
+                        let mut spoken = format!("{}: {}", d.name, d.verdict.label());
+                        for extra in [Some(temp.as_str()), d.verdict.detail()]
+                            .into_iter()
+                            .flatten()
+                        {
+                            if !extra.is_empty() {
+                                spoken.push_str(", ");
+                                spoken.push_str(extra);
+                            }
+                        }
+                        el.role(Role::Label).aria_value(spoken)
+                    })
                     .flex()
                     .flex_col()
                     .gap(px(2.))
@@ -2036,6 +2071,27 @@ impl PropertiesView {
                             p.text_muted,
                         )),
                 );
+        }
+        #[cfg(windows)]
+        if self.native_drive_tools {
+            body = body.child(
+                div().flex().child(
+                    Self::action_button(43, "Check or Optimize…", Self::open_drive_tools, cx)
+                        .variant(Variant::Outline),
+                ),
+            );
+        }
+        #[cfg(windows)]
+        if crate::volumes::listed(cx).iter().any(|volume| {
+            volume.mount_point.as_deref() == Some(self.path.as_path())
+                && xx_sys::drives::can_format_in_windows(volume)
+        }) {
+            body = body.child(section("Format", p)).child(row(
+                "Filesystems",
+                "Windows cannot format ext4, Btrfs, XFS or ZFS.",
+                false,
+                p,
+            ));
         }
         body.when_some(self.drive_note.clone(), |el, (note, failed)| {
             el.child(small(note, if failed { p.danger } else { p.text_muted }))

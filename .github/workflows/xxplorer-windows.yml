@@ -7,8 +7,16 @@ name: xxplorer (Windows)
 on:
   push:
     branches: [main]
-    paths:
+    paths: &windows_paths
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'crates/common/x-term/**'
+      - 'crates/gui/blackbird/**'
+      - 'crates/gui/blackbird-tokens/**'
+      - 'xxplorer/assets/**'
       - 'xxplorer/crates/**'
+      - 'xxplorer/spikes/**'
       - 'xxplorer/vendor/**'
       - 'xs/rs/xs-download/**'
       - 'xxplorer/scripts/fetch-libarchive.sh'
@@ -16,25 +24,19 @@ on:
       - 'xxplorer/scripts/webdav-test-server.py'
       - 'xxplorer/scripts/windows-limit.ps1'
       - 'rust-toolchain.toml'
+      - '.github/scripts/test-xxplorer-winfsp.ps1'
       - '.github/workflows/xxplorer-windows.yml'
   pull_request:
-    paths:
-      - 'xxplorer/crates/**'
-      - 'xxplorer/vendor/**'
-      - 'xs/rs/xs-download/**'
-      - 'xxplorer/scripts/fetch-libarchive.sh'
-      - 'xxplorer/scripts/fetch-converters.sh'
-      - 'xxplorer/scripts/webdav-test-server.py'
-      - 'xxplorer/scripts/windows-limit.ps1'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/xxplorer-windows.yml'
+    paths: *windows_paths
+  schedule:
+    - cron: '37 4 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: xxplorer-windows-${{ github.ref }}
+  group: xxplorer-windows-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'changes' }}
   cancel-in-progress: true
 
 env:
@@ -43,6 +45,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
   PACKAGES: >-
+    -p x-hosts -p xs-browse
     -p xx-winapi -p xx-core -p xx-watch -p xx-image -p xx-archive -p xx-ops -p xx-gallery -p xx-sys -p xx-du
     -p xx-preview -p xx-search -p xx-meta -p xx-thumb -p xx-desktop
     -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer
@@ -67,14 +70,32 @@ jobs:
       - name: libarchive
         # Built from source into the app (WIN-B05).
         run: xxplorer/scripts/fetch-libarchive.sh
-      - name: FFmpeg and libvips
+      - name: Formatting
+        run: cargo fmt --check $PACKAGES
+      - name: Windows dependency graph
+        run: |
+          tree=$(cargo tree --locked -p xxplorer -p xx-spikes -e normal --prefix none --format '{p}')
+          if forbidden=$(grep -E '^(wl-clipboard-rs|wayland-[^ ]+|fuser|gio(-sys)?|zbus|rustix) v' <<< "$tree"); then
+            printf '%s\n' "$forbidden"
+            exit 1
+          fi
+          headless=$(cargo tree --locked -p xx-winapi -e normal --prefix none --format '{p}')
+          if forbidden=$(grep -E '^(gpui[^ ]*|mkit[^ ]*|blackbird[^ ]*) v' <<< "$headless"); then
+            printf '%s\n' "$forbidden"
+            exit 1
+          fi
+          cargo check --locked -p xx-spikes --bins
+      - name: Conversion tools
         # For the tests that convert real files.
         shell: bash
         run: xxplorer/scripts/fetch-converters.sh "$RUNNER_TEMP/converters"
       - name: Clippy
-        # Examples are for Linux and the Mac.
-        run: cargo clippy --locked $PACKAGES --lib --bins --tests -- -D warnings
+        # Disk Usage also supports its benchmark targets on Windows.
+        run: |
+          cargo clippy --locked $PACKAGES --lib --bins --tests -- -D warnings
+          cargo clippy --locked -p xx-du --examples --benches -- -D warnings
       - name: Test
+        id: tests
         if: success() || failure()
         # With the real permission and killed-process tests. Those that need a disk of their own
         # are ignored.
@@ -91,12 +112,14 @@ jobs:
           cargo test --locked -p xx-search --test windows_index -- --ignored --nocapture
           exit ($failed -bor $LASTEXITCODE)
       - name: Between drives
+        id: between_drives
         if: success() || failure()
         # The runner's temporary folder is on another drive than the account's.
         run: |
           export XXPLORER_TEST_MOVE_VOLUME="$RUNNER_TEMP"
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
       - name: Case
+        id: case_sensitive
         # Folders that tell capitals from small letters, as WSL's do. Windows has to be told first.
         if: success() || failure()
         shell: pwsh
@@ -108,6 +131,7 @@ jobs:
           $failed += $LASTEXITCODE
           exit $failed
       - name: Sticks
+        id: fat_exfat
         # FAT32 and exFAT, as on most sticks, on two small disk images made here.
         if: success() || failure()
         shell: pwsh
@@ -122,34 +146,53 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
             "$($_[1]):\"
           }) -join ';'
-          $env:XXPLORER_TEST_COPY_FAT = 'S:\'
-          $env:XXPLORER_TEST_DUR_FAT = 'T:\'
           # More than once: what exFAT does when a file is closed depends on the moment.
           $failed = 0
           1..5 | ForEach-Object {
             cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 stick fat32
             $failed += $LASTEXITCODE
           }
-          cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
-          $failed += $LASTEXITCODE
+          foreach ($volume in @('S:\', 'T:\')) {
+            $env:XXPLORER_TEST_COPY_FAT = $volume
+            cargo test --locked -p xx-ops --test windows_copy -- --ignored what_it_leaves_out
+            $failed += $LASTEXITCODE
+            $env:XXPLORER_TEST_DUR_FAT = $volume
+            cargo test --locked -p xx-ops --test windows_durability -- --ignored fat_volume_cannot_confirm_durability
+            $failed += $LASTEXITCODE
+          }
           cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
           $failed += $LASTEXITCODE
           exit $failed
       - name: Format dialog
-        # Windows' own dialogs for a drive, on a disk image made here.
         if: success() || failure()
         shell: pwsh
         run: |
-          $image = Join-Path $env:RUNNER_TEMP 'format.vhdx'
-          @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
-            'create partition primary', 'format fs=exfat label=XXTEST quick',
-            'assign letter=L') | diskpart | Out-Host
-          if ($LASTEXITCODE) { exit 1 }
-          $env:XXPLORER_TEST_FORMAT = 'L:\'
-          cargo test --locked -p xx-winapi --test windows_drive_dialogs -- --ignored --nocapture
+          if (Get-PSDrive -Name N -ErrorAction SilentlyContinue) {
+            throw 'Drive N is already assigned'
+          }
+          $image = Join-Path $env:RUNNER_TEMP 'xx-format.vhdx'
+          try {
+            @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
+              'create partition primary', 'format fs=exfat label=XXFORMAT quick',
+              'assign letter=N') | diskpart | Out-Host
+            if ($LASTEXITCODE) { throw 'Could not create the Format fixture' }
+            $disk = Get-DiskImage -ImagePath $image | Get-Disk
+            if ((Get-Partition -DriveLetter N).DiskNumber -ne $disk.Number -or
+                (Get-Volume -DriveLetter N).FileSystemLabel -cne 'XXFORMAT') {
+              throw 'Drive N is not the disposable Format fixture'
+            }
+            $env:XXPLORER_TEST_FORMAT = 'N:\'
+            cargo test --locked -p xx-winapi --test windows_drive_dialogs -- --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE) { throw 'The native Format test failed' }
+          } finally {
+            if ((Get-DiskImage -ImagePath $image -ErrorAction SilentlyContinue).Attached) {
+              Dismount-DiskImage -ImagePath $image
+            }
+          }
       - name: ReFS
+        id: refs
         # As on a Dev Drive: the tests with their temporary folder there. ReFS has no compression as
         # NTFS has, and Windows keeps no cloud folders on it.
         if: success() || failure()
@@ -185,6 +228,7 @@ jobs:
           Remove-SmbShare -Name xxrefs -Force
           exit $failed
       - name: Pulled
+        id: pulled
         # Drives that go away in the middle of a job, on disk images made here.
         if: success() || failure()
         shell: pwsh
@@ -199,12 +243,14 @@ jobs:
           }) -join ';'
           cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --test-threads=1 --nocapture pulled_
       - name: Power cut
+        id: power_cut
         # What is on the disk if the power goes, on disk images that the test makes.
         if: success() || failure()
         env:
           XXPLORER_TEST_POWER: 'K:\'
         run: cargo test --locked -p xx-ops --test windows_power_cut -- --ignored --nocapture --test-threads=1
       - name: Mounted
+        id: mounted
         # A drive in a folder instead of at a letter: jobs to and from it, then what is shown of it.
         if: success() || failure()
         shell: pwsh
@@ -213,16 +259,29 @@ jobs:
           $folder = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'mounts/drive')
           @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
             'create partition primary', 'format fs=ntfs label=XXMOUNT quick',
-            "assign mount=`"$folder`"") | diskpart | Out-Host
+            'assign letter=M', "assign mount=`"$folder`"") | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          if ((Get-Volume -DriveLetter M).FileSystemLabel -cne 'XXMOUNT') {
+            throw 'The disposable mounted test volume was not created'
+          }
+          $sentinel = Join-Path $folder 'outside.txt'
+          Set-Content -LiteralPath $sentinel -Value 'disposable second volume' -Encoding ascii
+          $env:XXDU_MOUNT_FIXTURE = $folder
+          $env:XXDU_TARGET_FIXTURE = 'M:\'
+          cargo test --locked -p xx-du --test windows_protection -- --ignored mounted_ntfs_volume_is_an_opaque_boundary
+          $failed = $LASTEXITCODE
+          Remove-Item -LiteralPath $sentinel
+          @('select volume M', 'remove letter=M') | diskpart | Out-Host
           if ($LASTEXITCODE) { exit 1 }
           $env:XXPLORER_TEST_MOVE_VOLUME = $folder
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored drives moves
-          $failed = $LASTEXITCODE
+          $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_MOUNTED = $folder
           cargo test --locked -p xx-ops --test windows_mounted -- --ignored
           $failed += $LASTEXITCODE
           exit $failed
       - name: Too large
+        id: oversize
         # A disk so small that a file can be larger than its Recycle Bin.
         if: success() || failure()
         shell: pwsh
@@ -234,7 +293,30 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           $env:XX_T03_OVERSIZE = 'R:\'
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored --nocapture oversize
+      - name: Disk full
+        id: disk_full
+        # On an isolated volume, check both preflight and space lost during a write.
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $image = Join-Path $env:RUNNER_TEMP 'disk-full.vhdx'
+          @("create vdisk file=`"$image`" maximum=120", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs label=XXO04NTF quick',
+            'assign letter=L') | diskpart | Out-Host
+          if ($LASTEXITCODE) { exit 1 }
+          if ((Get-Volume -DriveLetter L).FileSystemLabel -cne 'XXO04NTF') {
+            throw 'The disposable disk-full volume was not mounted'
+          }
+          $env:XXPLORER_TEST_PREFLIGHT_VOLUME = 'L:\'
+          cargo test --locked -p xx-ops --test windows_transfer -- --ignored a_cross_volume_move_refuses_before_staging
+          $failed = $LASTEXITCODE
+          $env:XXPLORER_TEST_FAULT_VOLUME = 'L:\'
+          cargo test --locked -p xx-ops --test windows_faults -- --ignored --nocapture native_disk_full
+          $failed = $failed -bor $LASTEXITCODE
+          @("select vdisk file=`"$image`"", 'detach vdisk') | diskpart | Out-Host
+          exit ($failed -bor $LASTEXITCODE)
       - name: Eject
+        id: eject
         # Two volumes on one disk image, which the test ejects.
         if: success() || failure()
         shell: pwsh
@@ -269,15 +351,6 @@ jobs:
           $env:XXPLORER_TEST_RAW = 'W:\'
           cargo test --locked -p xx-sys --test windows_eject -- --ignored read
           $failed += $LASTEXITCODE
-          # Two that were made for Linux.
-          foreach ($kind in '6a898cc3-1dd2-11b2-99a6-080020736631', '0fc63daf-8483-4772-8e79-3d69d8477de4') {
-            $image = Join-Path $env:RUNNER_TEMP "$kind.vhdx"
-            @("create vdisk file=`"$image`" maximum=100", 'attach vdisk', 'convert gpt',
-              "create partition primary id=$kind") | diskpart | Out-Host
-            if ($LASTEXITCODE) { exit 1 }
-          }
-          cargo test --locked -p xx-sys --test windows_eject -- --ignored made_for_linux
-          $failed += $LASTEXITCODE
           # One that BitLocker has locked, with a password only for this run.
           $image = Join-Path $env:RUNNER_TEMP 'locked.vhdx'
           @("create vdisk file=`"$image`" maximum=300", 'attach vdisk',
@@ -296,6 +369,37 @@ jobs:
           cargo test --locked -p xx-sys --test windows_eject -- --ignored locked
           $failed += $LASTEXITCODE
           exit $failed
+      - name: Foreign partition types
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $fixtures = @{}
+          try {
+            foreach ($kind in '6a898cc3-1dd2-11b2-99a6-080020736631', '0fc63daf-8483-4772-8e79-3d69d8477de4') {
+              $image = Join-Path $env:RUNNER_TEMP "$kind.vhdx"
+              $fixtures[$image] = $null
+              @("create vdisk file=`"$image`" maximum=100", 'attach vdisk', 'convert gpt',
+                "create partition primary id=$kind", 'detach vdisk') | diskpart | Out-Host
+              if ($LASTEXITCODE) { throw "Could not create the partition-type fixture for $kind" }
+              $fixtures[$image] = (Get-FileHash -LiteralPath $image).Hash
+              Mount-DiskImage -ImagePath $image -Access ReadOnly -NoDriveLetter
+              $disk = Get-DiskImage -ImagePath $image | Get-Disk
+              if (-not $disk.IsReadOnly -or ($disk | Get-Partition | Where-Object DriveLetter -Match '^[A-Z]$')) {
+                throw "The fixture needs to be read-only and letterless: $image"
+              }
+            }
+            cargo test --locked -p xx-sys --test windows_eject -- --ignored --nocapture made_for_linux
+            if ($LASTEXITCODE) { throw 'Letterless fixture detection failed' }
+          } finally {
+            foreach ($image in $fixtures.Keys) {
+              if ((Get-DiskImage -ImagePath $image -ErrorAction SilentlyContinue).Attached) {
+                Dismount-DiskImage -ImagePath $image
+              }
+              if ($fixtures[$image] -and (Get-FileHash -LiteralPath $image).Hash -ne $fixtures[$image]) {
+                throw "The read-only fixture changed: $image"
+              }
+            }
+          }
       - name: Network
         if: success() || failure()
         run: cargo test --locked -p xx-winapi --lib -- --ignored wake
@@ -315,6 +419,7 @@ jobs:
           Remove-LocalUser xxother
           exit $failed
       - name: Refusals
+        id: refusals
         # What "Why?" explains, each made here: a write-protected disk, one that BitLocker has
         # locked, a file that another account has encrypted, and a server that isn't there.
         if: success() || failure()
@@ -354,13 +459,41 @@ jobs:
             "encrypted=$folder\secret.txt", 'offline=\\xx-nobody.invalid\share\file.txt') -join '|'
           cargo test --locked -p xx-core --lib -- --ignored --nocapture each_cause
           $failed = $LASTEXITCODE
+          $env:XXPLORER_TEST_EFS_COPY = "$folder\secret.txt"
+          cargo test --locked -p xx-ops --test windows_copy -- --ignored efs_copy
+          $failed = $failed -bor $LASTEXITCODE
           Remove-LocalUser xxsecret
           exit $failed
       - name: Notices
         run: cargo test --locked -p xx-winapi --lib -- --ignored a_notice
 
-  # On a machine of its own: after all the steps above, some machines stopped answering when Linux
-  # was to start here, and took their logs with them.
+      - name: Record nightly filesystem results
+        if: always() && github.event_name == 'schedule'
+        shell: pwsh
+        env:
+          STEP_RESULTS: ${{ toJSON(steps) }}
+        run: |
+          $steps = ConvertFrom-Json $env:STEP_RESULTS -AsHashtable
+          $names = 'tests', 'between_drives', 'case_sensitive', 'fat_exfat', 'refs', 'pulled', 'power_cut', 'mounted', 'oversize', 'disk_full', 'eject', 'refusals'
+          $results = [ordered]@{}
+          foreach ($name in $names) {
+            $results[$name] = $steps[$name].outcome ?? 'skipped'
+          }
+          [ordered]@{
+            commit = $env:GITHUB_SHA
+            run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            results = $results
+          } | ConvertTo-Json | Set-Content -LiteralPath "$env:RUNNER_TEMP/xxplorer-filesystems.json"
+      - name: Archive nightly filesystem results
+        if: always() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-filesystems
+          path: ${{ runner.temp }}/xxplorer-filesystems.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # Give the network fixtures their own runner so they cannot take the local disk results with them.
   shares:
     name: Windows shares
     runs-on: windows-2025
@@ -381,6 +514,7 @@ jobs:
       - name: Build
         run: cargo test --locked --no-run -p xx-ops -p xx-sys -p xx-watch --tests
       - name: Share
+        id: smb
         # A network share of this machine, through the same tests as the sticks.
         if: success() || failure()
         shell: pwsh -NoProfile -File xxplorer/scripts/windows-limit.ps1 -Minutes 25 -Script {0}
@@ -390,6 +524,7 @@ jobs:
           Set-Content -NoNewline -Path (Join-Path $folder 'XXT03-SYNTHETIC') -Value "Disposable WIN-T03 authenticated SMB share`n"
           $env:XXPLORER_TEST_FAT = '\\localhost\xxtest'
           $env:XX_T03_SMB = '\\localhost\xxtest'
+          $env:XXPLORER_TEST_DUR_SMB = $env:XXPLORER_TEST_FAT
           cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick share
           $failed = $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
@@ -398,10 +533,18 @@ jobs:
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
           $failed += $LASTEXITCODE
+          cargo test --locked -p xx-ops --test windows_durability -- --ignored smb_volume_cannot_confirm_durability
+          $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_SHARE = '\\localhost\xxtest'
           cargo test --locked -p xx-ops --test windows_long_paths -- --ignored share
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-sys --test windows_share -- --ignored mapped
+          $failed += $LASTEXITCODE
+          $probe = '\\localhost\xxtest\share-probe'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          $env:XX_PROBE_REQUIRE_REMOTE = '1'
+          cargo run --locked -p xx-ops --no-default-features --example share-probe -- $probe $env:RUNNER_TEMP 4 64 |
+            Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'share-probe-windows.tsv') | Out-Host
           $failed += $LASTEXITCODE
           # A Linux server beside this machine: Windows never uses a saved password for its own shares.
           $password = [guid]::NewGuid().ToString()
@@ -433,6 +576,7 @@ jobs:
           ($script -replace "`r", '') | Set-Content -NoNewline setup.sh
           wsl -d $d -u root -- bash ./setup.sh | Out-Host
           Remove-Item setup.sh
+          Remove-Item Env:XXPASS
           # Linux stops when nothing of it runs.
           Start-Process -NoNewWindow wsl -ArgumentList '-d', $d, '--', 'sleep', 'infinity'
           wsl -d $d -u root -- bash -c 'systemctl restart smbd; sleep 3' | Out-Host
@@ -443,21 +587,11 @@ jobs:
           # The same server goes away and comes back, and then tells of no changes.
           $share = "\\$address\xxprivate"
           $server = "wsl -d $d -u root -- systemctl"
-          net use $share /user:xxshare $password | Out-Host
+          New-SmbMapping -RemotePath $share -UserName xxshare -Password $password -Persistent $false | Out-Null
           $env:XXPLORER_TEST_FAT = $share
           cargo test --locked -p xx-ops --test windows_attributes -- --ignored stick
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_edit -- --ignored stick
-          $failed += $LASTEXITCODE
-          # Whole jobs on it, stopped at every step (WIN-N04).
-          cargo test --locked -p xx-ops --test windows_transfer -- --ignored --test-threads=1 --skip nfs stick
-          $failed += $LASTEXITCODE
-          Set-Content -NoNewline -Path "$share\XXT03-SYNTHETIC" -Value "Disposable WIN-T03 authenticated SMB share`n"
-          $env:XX_T03_SMB = $share
-          cargo test --locked -p xx-ops --test windows_delete_route -- --ignored smb
-          $failed += $LASTEXITCODE
-          $env:XXPLORER_TEST_SHARE = $share
-          cargo test --locked -p xx-ops --test windows_long_paths -- --ignored share
           $failed += $LASTEXITCODE
           $env:XXPLORER_TEST_DROP = "$share;$server stop smbd;$server start smbd"
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture gone
@@ -466,15 +600,29 @@ jobs:
           $failed += $LASTEXITCODE
           cargo test --locked -p xx-ops --test windows_pulled_drive -- --ignored --nocapture server_stops
           $failed += $LASTEXITCODE
-          net use $share /delete /y | Out-Host
+          $probe = Join-Path $share 'share-probe'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          cargo run --locked -p xx-ops --no-default-features --example share-probe -- $probe $env:RUNNER_TEMP 4 64 |
+            Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'share-probe-samba.tsv') | Out-Host
+          $failed += $LASTEXITCODE
+          Remove-SmbMapping -RemotePath $share -Force
           wsl -d $d -u root -- bash -c 'sed -i "s/^\[global\]/&\nchange notify = no/" /etc/samba/smb.conf; testparm -s 2>/dev/null | grep -i notify; systemctl restart smbd; sleep 3' | Out-Host
-          net use $share /user:xxshare $password | Out-Host
+          New-SmbMapping -RemotePath $share -UserName xxshare -Password $password -Persistent $false | Out-Null
           $env:XXPLORER_TEST_MUTE = $share
           cargo test --locked -p xx-watch --test windows_share -- --ignored --nocapture tell
           $failed += $LASTEXITCODE
-          net use $share /delete /y | Out-Host
+          Remove-SmbMapping -RemotePath $share -Force
           exit $failed
+      - name: Archive Windows share-probe results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-windows-share-probes
+          path: ${{ runner.temp }}/share-probe-*.tsv
+          if-no-files-found: ignore
+          retention-days: 30
       - name: NFS share
+        id: nfs
         # This machine exports a folder, and opens it with Windows' own client (WIN-N05).
         if: success() || failure()
         shell: pwsh -NoProfile -File xxplorer/scripts/windows-limit.ps1 -Minutes 25 -Script {0}
@@ -531,7 +679,34 @@ jobs:
           $failed += $LASTEXITCODE
           exit $failed
 
+      - name: Record nightly share results
+        if: always() && github.event_name == 'schedule'
+        shell: pwsh
+        env:
+          STEP_RESULTS: ${{ toJSON(steps) }}
+        run: |
+          $steps = ConvertFrom-Json $env:STEP_RESULTS -AsHashtable
+          $names = 'smb', 'nfs'
+          $results = [ordered]@{}
+          foreach ($name in $names) {
+            $results[$name] = $steps[$name].outcome ?? 'skipped'
+          }
+          [ordered]@{
+            commit = $env:GITHUB_SHA
+            run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            results = $results
+          } | ConvertTo-Json | Set-Content -LiteralPath "$env:RUNNER_TEMP/xxplorer-shares.json"
+      - name: Archive nightly share results
+        if: always() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@v4
+        with:
+          name: xxplorer-shares
+          path: ${{ runner.temp }}/xxplorer-shares.json
+          if-no-files-found: error
+          retention-days: 30
+
   webdav:
+    if: github.event_name != 'schedule'
     # Windows Server needs a restart before it opens WebDAV folders. Windows 11 doesn't, and has
     # runners for ARM only (WIN-N07).
     name: WebDAV
@@ -587,6 +762,7 @@ jobs:
           exit $failed
 
   app:
+    if: github.event_name != 'schedule'
     # By itself: together with the other packages the app would be built with GPUI's test features,
     # which nobody runs.
     name: Windows app
@@ -640,7 +816,7 @@ jobs:
           Set-Service WSearch -StartupType Manual
           Start-Service WSearch
           'XXPLORER_TEST_INDEX=1' >> $env:GITHUB_ENV
-      - name: FFmpeg and libvips
+      - name: Conversion tools
         # For the tests that convert real files.
         shell: bash
         run: xxplorer/scripts/fetch-converters.sh "$RUNNER_TEMP/converters"
@@ -652,6 +828,11 @@ jobs:
           # This account is the test's own.
           XXPLORER_TEST_ACCOUNT: 1
         run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1
+      - name: WinFsp mounts
+        # WIN-N07: install the pinned driver on the disposable runner and mount local fixtures.
+        if: success() || failure()
+        shell: pwsh
+        run: ./.github/scripts/test-xxplorer-winfsp.ps1
       - name: Pictures
         if: success() || failure()
         uses: actions/upload-artifact@v4

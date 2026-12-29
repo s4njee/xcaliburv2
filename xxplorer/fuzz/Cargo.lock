@@ -4673,6 +4673,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "windows-sys 0.61.2",
  "x-block",
  "x-config",
 ]
@@ -4897,7 +4898,9 @@ dependencies = [
  "image",
  "libc",
  "md-5",
+ "percent-encoding",
  "png 0.18.1",
+ "quick-xml 0.42.0",
  "resvg",
  "rustix",
  "tempfile",
@@ -4905,6 +4908,7 @@ dependencies = [
  "xx-desktop",
  "xx-sys",
  "xx-winapi",
+ "zip",
 ]
 
 [[package]]

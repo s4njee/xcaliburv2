@@ -51,10 +51,15 @@ pub struct DirWatcher {
     requests: mpsc::Sender<Request>,
 }
 
+#[cfg(windows)]
+type Placement = Vec<std::sync::Arc<keep::InitialWatch>>;
+#[cfg(not(windows))]
+type Placement = ();
+
 enum Request {
     Dirs(BTreeSet<PathBuf>),
     /// Answered once every earlier request is applied.
-    Flush(mpsc::Sender<()>),
+    Flush(mpsc::Sender<Placement>),
 }
 
 // FSEvents reports canonical paths even when a pane navigated through a symlink
@@ -117,6 +122,7 @@ impl DirWatcher {
     /// Answers once the watches asked for so far are in place. Whoever reads a watched folder
     /// waits for it first, on a background thread: what changes between the reading and the
     /// watch would never be heard of (MAC-T6).
+    /// On Windows, a share also answers when its initial watch fails or is superseded.
     pub fn placed(&self) -> Placed {
         let (done, wait) = mpsc::channel();
         let _ = self.requests.send(Request::Flush(done));
@@ -125,12 +131,25 @@ impl DirWatcher {
 }
 
 /// See [`DirWatcher::placed`].
-pub struct Placed(mpsc::Receiver<()>);
+pub struct Placed(mpsc::Receiver<Placement>);
 
 impl Placed {
     /// False if `timeout` passed first.
     pub fn wait(&self, timeout: Duration) -> bool {
-        self.0.recv_timeout(timeout).is_ok()
+        #[cfg(not(windows))]
+        {
+            self.0.recv_timeout(timeout).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            let start = Instant::now();
+            let Ok(placement) = self.0.recv_timeout(timeout) else {
+                return false;
+            };
+            placement
+                .iter()
+                .all(|watch| watch.wait(timeout.saturating_sub(start.elapsed())))
+        }
     }
 }
 
@@ -169,7 +188,11 @@ fn apply_loop(
             }
             for dir in want {
                 if !watched.contains(&dir) {
-                    match watcher.watch(&dir, RecursiveMode::NonRecursive) {
+                    #[cfg(windows)]
+                    let result = watcher.watch_dir(&dir);
+                    #[cfg(not(windows))]
+                    let result = watcher.watch(&dir, RecursiveMode::NonRecursive);
+                    match result {
                         Ok(()) => {
                             watched.insert(dir);
                         }
@@ -178,7 +201,16 @@ fn apply_loop(
                 }
             }
         }
+        #[cfg(windows)]
+        let placement = if flushes.is_empty() {
+            Vec::new()
+        } else {
+            watcher.initial_watches()
+        };
         for done in flushes.drain(..) {
+            #[cfg(windows)]
+            let _ = done.send(placement.clone());
+            #[cfg(not(windows))]
             let _ = done.send(());
         }
     }

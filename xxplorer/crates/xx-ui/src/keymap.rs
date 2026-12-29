@@ -76,21 +76,34 @@ fn platform_key(action: &str, key: &str) -> String {
 }
 
 fn mkit_bindings(cx: &mut App) {
-    cx.bind_keys(mkit::button::default_key_bindings());
-    cx.bind_keys(mkit::dialog::default_key_bindings());
-    cx.bind_keys(mkit::checkbox::default_key_bindings());
-    cx.bind_keys(mkit::segmented_control::default_key_bindings());
-    cx.bind_keys(mkit::select::default_key_bindings());
-    cx.bind_keys(mkit::split_pane::default_key_bindings());
-    cx.bind_keys(mkit::text_field::default_key_bindings());
-    cx.bind_keys(mkit::search_field::default_key_bindings());
-    cx.bind_keys(mkit::combobox::default_key_bindings());
-    cx.bind_keys(mkit::context_menu::default_key_bindings());
-    cx.bind_keys(mkit::inline_alert::default_key_bindings());
-    cx.bind_keys(mkit::tabs::default_key_bindings());
-    cx.bind_keys(mkit::switch::default_key_bindings());
-    cx.bind_keys(mkit::link::default_key_bindings());
-    cx.bind_keys(mkit::slider::default_key_bindings());
+    let bindings = mkit::button::default_key_bindings()
+        .into_iter()
+        .chain(mkit::dialog::default_key_bindings())
+        .chain(mkit::checkbox::default_key_bindings())
+        .chain(mkit::segmented_control::default_key_bindings())
+        .chain(mkit::select::default_key_bindings())
+        .chain(mkit::split_pane::default_key_bindings())
+        .chain(mkit::text_field::default_key_bindings())
+        .chain(mkit::search_field::default_key_bindings())
+        .chain(mkit::combobox::default_key_bindings())
+        .chain(mkit::context_menu::default_key_bindings())
+        .chain(mkit::inline_alert::default_key_bindings())
+        .chain(mkit::tabs::default_key_bindings())
+        .chain(mkit::switch::default_key_bindings())
+        .chain(mkit::link::default_key_bindings())
+        .chain(mkit::slider::default_key_bindings());
+    // mkit offers Cmd and Ctrl versions of text shortcuts. On Windows Cmd is the Windows key.
+    #[cfg(windows)]
+    let bindings = bindings.filter(|binding| !uses_windows_key(binding));
+    cx.bind_keys(bindings);
+}
+
+#[cfg(windows)]
+fn uses_windows_key(binding: &KeyBinding) -> bool {
+    binding
+        .keystrokes()
+        .iter()
+        .any(|key| key.inner().modifiers.platform)
 }
 
 /// Finder's shortcuts for which xxplorer has no key elsewhere (MAC-A4): keys as a Mac has them,
@@ -379,11 +392,23 @@ mod tests {
     #[gpui::test]
     fn every_preset_applies_cleanly(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
+            let dir = tempfile::tempdir().unwrap();
+            let default = Keymap::load(dir.path().join("keymap.toml"));
+            #[cfg(windows)]
+            assert_eq!(default.preset, Preset::Explorer);
             for preset in Preset::ALL {
-                let mut map = Keymap::load(std::path::PathBuf::from("/nonexistent"));
+                let mut map = default.clone();
                 map.preset = preset;
                 let problems = apply(map, cx);
                 assert!(problems.is_empty(), "{preset:?}: {problems:?}");
+                #[cfg(windows)]
+                for binding in cx.key_bindings().borrow().bindings() {
+                    assert!(
+                        !uses_windows_key(binding),
+                        "{preset:?} binds the Windows key to {}",
+                        binding.action().name()
+                    );
+                }
             }
         });
     }

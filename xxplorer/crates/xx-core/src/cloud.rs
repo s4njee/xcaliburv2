@@ -20,7 +20,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// Shown where contents would be.
+#[cfg(not(windows))]
 pub const ONLINE_ONLY: &str = "Online only. Open it to download it.";
+#[cfg(windows)]
+pub use xx_winapi::cloud::ONLINE_ONLY;
 
 #[cfg(target_os = "macos")]
 mod policy {
@@ -171,9 +174,7 @@ pub fn is_online_only(path: &Path, meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN and _RECALL_ON_DATA_ACCESS: OneDrive's
-        // placeholders have the last one.
-        if meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0 {
+        if xx_winapi::cloud::attributes_are_online_only(meta.file_attributes()) {
             return true;
         }
     }

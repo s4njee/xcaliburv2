@@ -6,11 +6,12 @@
 //! lines that stop and start its server, for the same with a share.
 #![cfg(windows)]
 
-use std::fs;
+use std::fs::{self, FileTimes, OpenOptions};
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use xx_ops::{Job, JobProgress, Transfer, pending_jobs};
 
@@ -79,6 +80,19 @@ impl Drive {
                 fill(&source);
                 fs::create_dir(&into).unwrap();
                 let expected = tree(&source);
+                // Write an explicit timestamp after the fixture is complete. SMB clients can
+                // cache an earlier folder time from creation until the connection is dropped.
+                if !to_it && matches!(self.kind, Kind::Share(..)) {
+                    let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+                    OpenOptions::new()
+                        .access_mode(0x100) // FILE_WRITE_ATTRIBUTES
+                        .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                        .open(&source)
+                        .unwrap()
+                        .set_times(FileTimes::new().set_modified(modified))
+                        .unwrap();
+                    assert_eq!(fs::metadata(&source).unwrap().modified().unwrap(), modified);
+                }
                 let jobs = tempfile::tempdir().unwrap();
                 let places = (source.as_path(), into.as_path(), jobs.path());
                 pulled(self, places, operation, &when);

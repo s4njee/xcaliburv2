@@ -353,6 +353,28 @@ mod tests {
     const LONG: Duration = Duration::from_secs(10);
 
     #[test]
+    fn dropping_a_watch_releases_its_directory_handle() -> io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let exclusive = || {
+            OpenOptions::new()
+                .access_mode(FILE_LIST_DIRECTORY)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(folder.path())
+        };
+        let watch = FolderWatch::new(folder.path(), false, |_| {})?;
+        assert_eq!(
+            exclusive()
+                .expect_err("watch holds a read handle")
+                .raw_os_error(),
+            Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32),
+        );
+        drop(watch);
+        drop(exclusive()?);
+        Ok(())
+    }
+
+    #[test]
     fn records_cut_short_are_not_read() {
         let mut bytes = Vec::new();
         for (next, name) in [(16u32, "ab"), (0, "\u{e9}")] {

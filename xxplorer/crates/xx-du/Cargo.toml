@@ -27,6 +27,9 @@ image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["fs", "process"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+xx-winapi = { workspace = true, features = ["test-cloud"] }
+
 [[bench]]
 name = "scan"
 harness = false

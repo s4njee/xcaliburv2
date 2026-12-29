@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use xx_winapi::openers::App;
-pub use xx_winapi::openers::Icon;
+pub use xx_winapi::openers::{Icon, default_name};
 
 /// Where each app's icon is, for the apps asked about so far.
 static ICONS: Mutex<Option<HashMap<String, Icon>>> = Mutex::new(None);
@@ -29,6 +29,13 @@ fn opener(app: App) -> Option<Opener> {
 pub fn for_file(file: &Path) -> Vec<Opener> {
     let apps = xx_winapi::openers::for_file(file);
     apps.into_iter().filter_map(opener).collect()
+}
+
+/// Recommended apps and the current default among them, from one enumeration.
+pub fn for_menu(file: &Path) -> (Vec<Opener>, Option<Opener>) {
+    let apps = xx_winapi::openers::for_file(file);
+    let default = xx_winapi::openers::default(file, &apps).and_then(opener);
+    (apps.into_iter().filter_map(opener).collect(), default)
 }
 
 /// The app a double click opens `file` with.
@@ -69,8 +76,11 @@ mod tests {
     #[test]
     fn the_apps_for_a_file_have_pictures() {
         let file = Path::new(r"C:\none\notes.txt");
-        let app = default(file).unwrap();
-        assert!(for_file(file).contains(&app));
+        let (apps, default) = for_menu(file);
+        let app = default.unwrap();
+        assert!(apps.contains(&app));
+        assert!(default_name(file).is_some());
+        assert!(default_name(Path::new("file.xxplorer-unknown-test-extension")).is_none());
         match icon(&app.id).unwrap() {
             Icon::File(file) => assert!(file.is_file(), "{file:?}"),
             Icon::Inside(file, index) => {

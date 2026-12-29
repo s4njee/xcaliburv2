@@ -42,6 +42,10 @@ impl Fixture {
         self.history.repoint_link(&self.trash, link, target)
     }
 
+    fn reopen_history(&self) -> UndoHistory {
+        UndoHistory::new(self.root.with_file_name("jobs"))
+    }
+
     /// Nothing of ours is left beside the user's items.
     fn holds(&self, count: usize) {
         assert_eq!(fs::read_dir(&self.root).unwrap().count(), count);
@@ -56,6 +60,15 @@ impl Fixture {
 fn target(link: &Path) -> PathBuf {
     let found = shortcut::targets(&[link.to_owned()]).unwrap().remove(0);
     found.unwrap().path
+}
+
+fn junction(link: &Path, to: &Path) {
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([link, to])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
 }
 
 #[test]
@@ -147,6 +160,53 @@ fn undo_leaves_what_took_the_place_of_the_link() {
     assert_eq!(f.history.undo(&f.trash).unwrap(), Some(1));
     assert_eq!(fs::read_link(&link).unwrap(), f.at("old"));
     f.holds(3);
+}
+
+#[test]
+fn undo_and_redo_refuse_a_different_junction_with_the_same_target() {
+    for redo in [false, true] {
+        let f = Fixture::new();
+        let link = f.at("junction");
+        junction(&link, &f.at("old"));
+        f.repoint(&link, &f.at("new")).unwrap();
+        let destination = if redo {
+            f.history.undo(&f.trash).unwrap();
+            f.at("old")
+        } else {
+            f.at("new")
+        };
+        fs::rename(&link, f.at("the original junction")).unwrap();
+        junction(&link, &destination);
+        let reopened = f.reopen_history();
+        let outcome = if redo {
+            reopened.redo(&f.trash)
+        } else {
+            reopened.undo(&f.trash)
+        };
+        assert!(outcome.is_err());
+        assert_eq!(fs::read_link(&link).unwrap(), destination);
+        assert_eq!(
+            fs::read_link(f.at("the original junction")).unwrap(),
+            destination
+        );
+    }
+}
+
+#[test]
+fn repeated_junction_edits_can_be_undone_from_reopened_journals() {
+    let f = Fixture::new();
+    let link = f.at("junction");
+    let third = f.at("third");
+    fs::create_dir(&third).unwrap();
+    junction(&link, &f.at("old"));
+    f.repoint(&link, &f.at("new")).unwrap();
+    f.repoint(&link, &third).unwrap();
+
+    assert_eq!(f.reopen_history().undo(&f.trash).unwrap(), Some(1));
+    assert_eq!(fs::read_link(&link).unwrap(), f.at("new"));
+    assert_eq!(f.reopen_history().undo(&f.trash).unwrap(), Some(1));
+    assert_eq!(fs::read_link(&link).unwrap(), f.at("old"));
+    f.holds(4);
 }
 
 #[test]

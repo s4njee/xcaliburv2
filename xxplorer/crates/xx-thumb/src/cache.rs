@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 use md5::{Digest, Md5};
 
 /// Our failure subdirectory (spec: `fail/<program>-<version>`).
+#[cfg(not(windows))]
 pub const FAIL_DIR: &str = "xxplorer-1";
+/// The Windows document fallbacks can now draw files previously cached as unsupported.
+#[cfg(windows)]
+pub const FAIL_DIR: &str = "xxplorer-2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Flavor {
@@ -80,17 +84,15 @@ pub fn cache_root() -> PathBuf {
 /// Delete the oldest of our cached pictures under `root` until they take `keep` bytes, once
 /// they take more than `limit`. Only for folders nobody shares.
 pub fn prune(root: &Path, limit: u64, keep: u64) {
-    let pictures = |folder: PathBuf| fs::read_dir(folder).into_iter().flatten().flatten();
+    if !cache_directory(root) {
+        return;
+    }
     let mut all: Vec<(std::time::SystemTime, u64, PathBuf)> = Flavor::ALL
         .into_iter()
         .map(|flavor| root.join(flavor.dir()))
         .chain([root.join("fail").join(FAIL_DIR), root.to_path_buf()])
-        .flat_map(pictures)
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "png"))
-        .filter_map(|entry| {
-            let meta = entry.metadata().ok().filter(fs::Metadata::is_file)?;
-            Some((meta.modified().ok()?, meta.len(), entry.path()))
-        })
+        .flat_map(pictures_in)
+        .filter_map(|(path, meta)| Some((meta.modified().ok()?, meta.len(), path)))
         .collect();
     let mut total: u64 = all.iter().map(|(_, size, _)| size).sum();
     if total <= limit {
@@ -117,41 +119,60 @@ pub struct Usage {
 /// The freedesktop folders under `root`: each size's, and every program's `fail/` folder.
 /// Nothing else under it, and no link is followed.
 fn shared_folders(root: &Path) -> Vec<PathBuf> {
-    let is_dir = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
+    if !cache_directory(root) {
+        return Vec::new();
+    }
     let mut folders: Vec<PathBuf> = Flavor::ALL
         .into_iter()
         .map(|flavor| root.join(flavor.dir()))
-        .filter(|folder| is_dir(folder))
+        .filter(|folder| cache_directory(folder))
         .collect();
     let fail = root.join("fail");
-    if is_dir(&fail) {
+    if cache_directory(&fail) {
         folders.extend(
             fs::read_dir(&fail)
                 .into_iter()
                 .flatten()
                 .flatten()
                 .map(|entry| entry.path())
-                .filter(|folder| is_dir(folder)),
+                .filter(|folder| cache_directory(folder)),
         );
     }
     folders
 }
 
-/// The thumbnails (`.png` files, not links) directly in `folder`, with their sizes.
-fn pictures_in(folder: &Path) -> impl Iterator<Item = (PathBuf, u64)> {
-    fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let meta = fs::symlink_metadata(&path)
-                .ok()
-                .filter(fs::Metadata::is_file)?;
-            path.extension()
-                .is_some_and(|ext| ext == "png")
-                .then_some((path, meta.len()))
-        })
+fn cache_directory(path: &Path) -> bool {
+    cache_metadata(path).is_some_and(|metadata| metadata.is_dir())
+}
+
+fn cache_metadata(path: &Path) -> Option<fs::Metadata> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+    }
+    (!metadata.file_type().is_symlink()).then_some(metadata)
+}
+
+/// Regular PNGs directly in an ordinary cache folder.
+fn pictures_in(folder: PathBuf) -> impl Iterator<Item = (PathBuf, fs::Metadata)> {
+    let entries = if cache_directory(&folder) {
+        fs::read_dir(folder).ok()
+    } else {
+        None
+    };
+    entries.into_iter().flatten().flatten().filter_map(|entry| {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "png") {
+            return None;
+        }
+        let metadata = cache_metadata(&path).filter(fs::Metadata::is_file)?;
+        Some((path, metadata))
+    })
 }
 
 /// How much the shared thumbnail folders under `root` hold. Blocking: call it in the
@@ -159,9 +180,9 @@ fn pictures_in(folder: &Path) -> impl Iterator<Item = (PathBuf, u64)> {
 pub fn usage(root: &Path) -> Usage {
     let mut usage = Usage::default();
     for folder in shared_folders(root) {
-        for (_, bytes) in pictures_in(&folder) {
+        for (_, metadata) in pictures_in(folder) {
             usage.files += 1;
-            usage.bytes += bytes;
+            usage.bytes += metadata.len();
         }
     }
     usage
@@ -173,10 +194,10 @@ pub fn usage(root: &Path) -> Usage {
 pub fn clear(root: &Path) -> Usage {
     let mut cleared = Usage::default();
     for folder in shared_folders(root) {
-        for (path, bytes) in pictures_in(&folder) {
+        for (path, metadata) in pictures_in(folder) {
             if fs::remove_file(&path).is_ok() {
                 cleared.files += 1;
-                cleared.bytes += bytes;
+                cleared.bytes += metadata.len();
             }
         }
     }
@@ -491,12 +512,35 @@ pub fn should_skip(path: &Path, root: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    fn link_directory(link: &Path, target: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn link_directory(link: &Path, target: &Path) {
+        // Directory junctions work for standard users without symlink privileges.
+        let result = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:XX_THUMB_LINK -Target $env:XX_THUMB_TARGET | Out-Null",
+            ])
+            .env("XX_THUMB_LINK", link)
+            .env("XX_THUMB_TARGET", target)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+
     /// S27: the size counts, and clearing deletes, only the thumbnails in the freedesktop
     /// folders: not their folders, not other files, not what a link points to.
     #[test]
     fn clearing_deletes_only_the_shared_thumbnails() {
         let root = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
+        let aliases = tempfile::tempdir().unwrap();
         let write = |path: PathBuf, bytes: usize| {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, vec![0u8; bytes]).unwrap();
@@ -517,12 +561,23 @@ mod tests {
             write(r.join("fail/gnome-thumbnail-factory/d.png"), 40),
             write(r.join("fail").join(FAIL_DIR).join("e.png"), 50),
         ];
+        let file_link = r.join("normal/link.png");
         #[cfg(unix)]
-        use std::os::unix::fs::{symlink as symlink_dir, symlink as symlink_file};
+        std::os::unix::fs::symlink(&kept[4], &file_link).unwrap();
         #[cfg(windows)]
-        use std::os::windows::fs::{symlink_dir, symlink_file};
-        symlink_file(&kept[4], r.join("normal/link.png")).unwrap();
-        symlink_dir(elsewhere.path(), r.join("x-large")).unwrap();
+        match std::os::windows::fs::symlink_file(&kept[4], &file_link) {
+            Ok(()) => {}
+            // A junction still exercises the no-follow rule below.
+            Err(error) if error.raw_os_error() == Some(1314) => {} // ERROR_PRIVILEGE_NOT_HELD
+            Err(error) => panic!("Could not create test file symlink: {error}"),
+        }
+        let had_file_link = file_link.symlink_metadata().is_ok();
+        let linked_folder = r.join("x-large");
+        link_directory(&linked_folder, elsewhere.path());
+        let linked_root = aliases.path().join("linked-root");
+        link_directory(&linked_root, r);
+        assert_eq!(usage(&linked_root), Usage::default());
+        assert_eq!(clear(&linked_root), Usage::default());
         assert_eq!(
             usage(r),
             Usage {
@@ -540,10 +595,8 @@ mod tests {
         assert!(gone.iter().all(|path| !path.exists()));
         assert!(kept.iter().all(|path| path.exists()), "{kept:?}");
         assert!(r.join("normal").is_dir() && r.join("fail").join(FAIL_DIR).is_dir());
-        assert!(
-            r.join("normal/link.png").symlink_metadata().is_ok(),
-            "links stay"
-        );
+        assert_eq!(file_link.symlink_metadata().is_ok(), had_file_link);
+        assert!(linked_folder.symlink_metadata().is_ok(), "links stay");
         assert_eq!(usage(r), Usage::default());
         assert_eq!(usage(&r.join("missing")), Usage::default());
     }
@@ -551,6 +604,10 @@ mod tests {
     #[test]
     fn pruning_takes_the_oldest_and_only_pictures() {
         let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let external = outside.path().join("keep.png");
+        fs::write(&external, [0; 100]).unwrap();
+        link_directory(&root.path().join("x-large"), outside.path());
         let make = |name: &str, age: u64| {
             let path = root.path().join("large").join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -569,6 +626,10 @@ mod tests {
         assert!(old.exists(), "under the limit");
         prune(root.path(), 150, 100);
         assert!(!old.exists() && new.exists() && other.exists());
+        assert!(
+            external.exists(),
+            "pruning must not traverse a linked cache folder"
+        );
     }
 
     #[cfg(windows)]

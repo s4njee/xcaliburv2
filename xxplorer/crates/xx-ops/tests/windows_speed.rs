@@ -4,11 +4,42 @@
 #![cfg(windows)]
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use xx_ops::{Job, Transfer, Trash, UndoHistory};
+
+fn verify_copy(from: &Path, to: &Path) {
+    let metadata = fs::metadata(from).unwrap();
+    if metadata.is_dir() {
+        assert_eq!(
+            fs::read_dir(from).unwrap().count(),
+            fs::read_dir(to).unwrap().count()
+        );
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            verify_copy(&entry.path(), &to.join(entry.file_name()));
+        }
+    } else {
+        let mut source = fs::File::open(from).unwrap();
+        let mut target = fs::File::open(to).unwrap();
+        let mut left = metadata.len();
+        assert_eq!(left, target.metadata().unwrap().len(), "{to:?}");
+        let (mut expected, mut actual) = ([0; 64 * 1024], [0; 64 * 1024]);
+        while left > 0 {
+            let count = left.min(expected.len() as u64) as usize;
+            source.read_exact(&mut expected[..count]).unwrap();
+            target.read_exact(&mut actual[..count]).unwrap();
+            assert!(
+                expected[..count] == actual[..count],
+                "{to:?} differs from {from:?}"
+            );
+            left -= count as u64;
+        }
+    }
+}
 
 fn ours(root: &Path, sources: &[PathBuf], run: usize) -> Duration {
     let to = root.join(format!("ours {run}"));
@@ -19,6 +50,11 @@ fn ours(root: &Path, sources: &[PathBuf], run: usize) -> Duration {
     let outcome = job.run(|_| Ok(())).unwrap();
     let took = start.elapsed();
     assert!(outcome.errors.is_empty(), "{outcome:?}");
+    assert_eq!(outcome.completed, sources.len());
+    assert_eq!(fs::read_dir(&to).unwrap().count(), sources.len());
+    for source in sources {
+        verify_copy(source, &to.join(source.file_name().unwrap()));
+    }
     drop(job);
     fs::remove_dir_all(to).unwrap();
     took
@@ -29,12 +65,13 @@ fn robocopy(root: &Path, from: &Path, run: usize) -> Duration {
     let start = Instant::now();
     let status = Command::new("robocopy")
         .args([from, &to])
-        .args(["/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"])
+        .args(["/E", "/R:0", "/W:0", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"])
         .stdout(Stdio::null())
         .status()
         .unwrap();
     let took = start.elapsed();
     assert_eq!(status.code(), Some(1), "robocopy says 1 for copied");
+    verify_copy(from, &to);
     fs::remove_dir_all(to).unwrap();
     took
 }
@@ -72,10 +109,25 @@ fn copies_take_about_as_long_as_robocopys() {
     for file in &each {
         fs::write(file, &noise[..8_000]).unwrap();
     }
-    for (what, from, sources) in [
-        ("256 MB in one file", &large, std::slice::from_ref(&large)),
-        ("2,000 files of 8 kB", &small, std::slice::from_ref(&small)),
-        ("300 files of 8 kB, each selected", &separate, &each),
+    for (metric, what, from, sources) in [
+        (
+            "copy_256mib_s",
+            "256 MB in one file",
+            &large,
+            std::slice::from_ref(&large),
+        ),
+        (
+            "copy_2000_small_s",
+            "2,000 files of 8 kB",
+            &small,
+            std::slice::from_ref(&small),
+        ),
+        (
+            "copy_300_selected_s",
+            "300 files of 8 kB, each selected",
+            &separate,
+            &each,
+        ),
     ] {
         // In turns, so that a slow moment of the PC meets both.
         let mut times: [Vec<f64>; 2] = Default::default();
@@ -90,6 +142,7 @@ fn copies_take_about_as_long_as_robocopys() {
             "speed: {what}: {:.2} s, robocopy {:.2} s, all {times:.2?}",
             best[0], best[1]
         );
+        println!("xxplorer-benchmark\t{metric}\t{:.6}", best[0]);
     }
 }
 
@@ -102,16 +155,18 @@ fn a_thousand_files_go_into_the_recycle_bin_and_back() {
     fs::create_dir(&work).unwrap();
     let files: Vec<PathBuf> = (0..1_000).map(|i| work.join(format!("file {i}"))).collect();
     files.iter().for_each(|file| fs::write(file, b"x").unwrap());
-    // The window keeps COM and the Shell loaded; without it each item would load them again.
+    // The desktop app keeps COM loaded while its workers run.
     let (stop, wait) = std::sync::mpsc::channel::<()>();
     let (ready, started) = std::sync::mpsc::channel();
-    let window = std::thread::spawn(move || {
-        use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize};
-        // SAFETY: a new thread, which undoes this at its end. 0 is a multithreaded apartment.
-        assert!(unsafe { CoInitializeEx(std::ptr::null(), 0) } >= 0);
+    let apartment = std::thread::spawn(move || {
+        use windows_sys::Win32::System::Com::{
+            COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+        };
+        // SAFETY: this is a new thread and initializes and uninitializes COM on that thread.
+        assert!(unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) } >= 0);
         ready.send(()).unwrap();
         let _ = wait.recv();
-        // SAFETY: as above.
+        // SAFETY: COM was initialized on this thread above.
         unsafe { CoUninitialize() };
     });
     started.recv().unwrap();
@@ -119,15 +174,22 @@ fn a_thousand_files_go_into_the_recycle_bin_and_back() {
     let trash = Trash::system(&root);
     let start = Instant::now();
     let (count, errors) = history.trash(&trash, &files);
-    println!(
-        "speed: 1,000 files into the Recycle Bin: {:.1?}",
-        start.elapsed()
-    );
+    let trashed = start.elapsed();
+    println!("speed: 1,000 files into the Recycle Bin: {trashed:.1?}");
     assert!(errors.is_empty() && count == files.len(), "{errors:?}");
     let start = Instant::now();
     assert_eq!(history.undo(&trash).unwrap(), Some(files.len()));
-    println!("speed: 1,000 files back: {:.1?}", start.elapsed());
+    let restored = start.elapsed();
+    println!("speed: 1,000 files back: {restored:.1?}");
     assert_eq!(fs::read_dir(&work).unwrap().count(), files.len());
     drop(stop);
-    window.join().unwrap();
+    apartment.join().unwrap();
+    println!(
+        "xxplorer-benchmark\ttrash_1000_s\t{:.6}",
+        trashed.as_secs_f64()
+    );
+    println!(
+        "xxplorer-benchmark\trestore_1000_s\t{:.6}",
+        restored.as_secs_f64()
+    );
 }

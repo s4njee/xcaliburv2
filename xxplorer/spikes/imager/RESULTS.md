@@ -61,3 +61,11 @@ before every open. Raw output: `run-2026-12-03.txt`.
    first minute. Use the last 20 s.
 4. **One prompt per process** is the expectation; the view keeps the fd-opening in the app
    process so a second write soon after doesn't ask again.
+
+## Windows target selection (WIN-I00, 2026-12-29)
+
+Run `xxplorer/spikes/imager/windows-targets.ps1 -CheckRules` in PowerShell 7. It checks target selection against fixtures and then reads the local Windows Storage inventory. The prototype takes no raw handles and performs no disk writes.
+
+Windows 11 Pro returned the operating-system volume on NVMe disk 17 and the boot files on a different NVMe disk, disk 16. The standard-user run refused both with the system-disk reason. It refused the other NVMe disk and the SAS disks as non-removable candidates. Fixtures exercised a Windows disk presented as USB, a separate boot disk, an internal disk, an unknown boot role, a duplicate storage ID, a replaced disk at the same number, and an unchanged identity. This host had no disposable USB or card target. [Windows Storage disk properties](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/msft-disk)
+
+The elevated trial still has to enumerate all volumes on the selected disk, including volumes mounted in folders, and retain their exclusive locks while dismounting and writing. Failure to acquire a lock is a refusal before writing. The writer must recheck the opened device after elevation, reject a swapped device and any disk backing Windows or its boot files, and verify what it writes. A disk number alone can change. A provider's hardware ID can also be ambiguous, so the trial must exercise removal and replacement with a disposable device. [Windows volume locking](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_lock_volume)

@@ -1,4 +1,5 @@
 //! A browse session end to end: the server on one end of a socket pair, the client on the other.
+#![cfg(unix)]
 
 use std::ffi::OsStr;
 use std::fs;

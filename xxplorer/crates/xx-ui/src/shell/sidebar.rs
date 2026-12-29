@@ -1173,17 +1173,13 @@ impl Shell {
                 }
                 // Format… (2026-12-03): removable drives udisks2 knows (diskutil on a Mac,
                 // MAC-D5); the dialog says why when one can't be formatted after all.
-                // Windows brings its own dialog, also for a drive that it can't read (WIN-H06).
-                if self.attached
-                    && (cfg!(not(windows))
-                        // Only one with a letter, `E:`.
-                        || !volume.image
-                            && volume.media != xx_sys::mounts::Media::Disc
-                            && volume.block.as_ref().is_some_and(|block| block.len() == 2))
-                    && volume.block.is_some()
+                #[cfg(windows)]
+                let can_format = xx_sys::drives::can_format_in_windows(volume);
+                #[cfg(not(windows))]
+                let can_format = volume.block.is_some()
                     && (volume.removable || volume.can_eject)
-                    && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some())
-                {
+                    && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some());
+                if self.attached && can_format {
                     bottom.push(MenuItem::new("sb-format", "Format…").icon("icons/drive.svg"));
                 }
                 if self.attached && super::flash::takes_images(volume) {

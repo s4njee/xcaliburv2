@@ -9,7 +9,6 @@ description = "The xcalibur suite's machines: hosts.toml, host selectors and sha
 
 [dependencies]
 anyhow.workspace = true
-nix = { workspace = true, features = ["process", "signal"] }
 rusqlite = { workspace = true, features = ["bundled"], optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -22,11 +21,20 @@ toml = { workspace = true, features = ["default"] }
 # Who has which cores, memory and GPUs of this machine, in a SQLite table.
 leases = ["dep:rusqlite"]
 
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["process", "signal"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { workspace = true, features = ["sched"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

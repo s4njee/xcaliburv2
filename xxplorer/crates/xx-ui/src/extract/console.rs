@@ -171,6 +171,8 @@ impl Render for Console {
                         };
                         let mut row = div()
                             .id(i)
+                            .role(gpui::Role::Label)
+                            .aria_value(l.plain())
                             .flex()
                             .gap(px(8.))
                             .h(px(18.))

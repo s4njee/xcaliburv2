@@ -1,5 +1,5 @@
 //! Measures the window against the speed budgets of plan.md §8.1 on Windows (WIN-CI05):
-//! `cargo test --release -p xxplorer --test windows_budgets -- --ignored --nocapture`.
+//! `cargo test --release -p xxplorer --features test-socket --test windows_budgets -- --ignored --nocapture`.
 //!
 //! Each time is the best of a few, since anything else the PC does only makes it longer. They end
 //! when the app says, through its pipe, that it shows the folder. With `XXPLORER_TEST_BUDGETS` it
@@ -30,6 +30,7 @@ fn command(key: u64, folder: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_xxplorer"));
     command
         .env("XXPLORER_WINDOWS_TEST_PIPE", key.to_string())
+        .env("XXPLORER_WINDOWS_TEST_EPHEMERAL", "1")
         .stdout(Stdio::null())
         .arg(folder);
     command
@@ -114,13 +115,19 @@ fn folder(root: &Path, count: usize) -> PathBuf {
     folder
 }
 
+fn require_isolated_session() {
+    #[cfg(not(feature = "test-socket"))]
+    panic!("build with --features test-socket to keep the benchmark out of the saved session");
+}
+
 #[test]
 #[ignore = "opens windows, makes 100,000 files and measures"]
 fn the_window_keeps_to_its_budgets() {
+    require_isolated_session();
     let dir = tempfile::tempdir().unwrap();
     let root = xx_core::paths::canonicalize(dir.path()).unwrap();
     let [few, some, many] = [200, 1_000, 100_000].map(|count| (folder(&root, count), count));
-    let mut results: Vec<(&str, f64, f64)> = Vec::new();
+    let mut results = Vec::new();
     let ms = |time: Duration| time.as_secs_f64() * 1000.0;
     // Budgets are those of the Mac, where the same is measured. A start that hands a folder over
     // is a whole process on Windows, so opening one gets that much more.
@@ -136,19 +143,24 @@ fn the_window_keeps_to_its_budgets() {
     let started: Vec<f64> = starts.collect();
     println!("starts: {started:.0?} ms");
     let best = |times: &[f64]| times.iter().copied().fold(f64::INFINITY, f64::min);
-    results.push(("start with 200 items, ms", best(&started), 400.0));
+    results.push((
+        "start_200_ms",
+        "start with 200 items, ms",
+        best(&started),
+        400.0,
+    ));
 
     let app = App::start(&few.0);
     app.shows(&few.0, few.1, Instant::now());
     thread::sleep(Duration::from_secs(8));
     let [_, small] = app.usage();
-    results.push(("memory with 200 items, MB", small, 150.0));
+    results.push(("memory_200_mib", "memory with 200 items, MB", small, 150.0));
     // Which window is in front doesn't matter: this one shows, and nothing in it changes.
     let (start, [before, _]) = (Instant::now(), app.usage());
     thread::sleep(Duration::from_secs(20));
     let [after, _] = app.usage();
     let idle = (after - before) / start.elapsed().as_secs_f64() * 100.0;
-    results.push(("idle, % of a core", idle, 2.0));
+    results.push(("idle_cpu_pct", "idle, % of a core", idle, 2.0));
 
     let mut times = [const { Vec::new() }; 3];
     for _ in 0..4 {
@@ -161,20 +173,36 @@ fn the_window_keeps_to_its_budgets() {
         thread::sleep(Duration::from_millis(1500));
     }
     println!("opened: {times:.0?} ms");
-    for (what, times, budget) in [
-        ("open 1,000 items, ms", &times[0], 50.0),
-        ("open 100,000 items, first ones, ms", &times[1], 100.0),
-        ("open 100,000 items, all, ms", &times[2], 800.0),
+    for (metric, what, times, budget) in [
+        ("open_1000_ms", "open 1,000 items, ms", &times[0], 50.0),
+        (
+            "open_100000_first_ms",
+            "open 100,000 items, first ones, ms",
+            &times[1],
+            100.0,
+        ),
+        (
+            "open_100000_all_ms",
+            "open 100,000 items, all, ms",
+            &times[2],
+            800.0,
+        ),
     ] {
-        results.push((what, best(times), budget + HANDING_OVER));
+        results.push((metric, what, best(times), budget + HANDING_OVER));
     }
     let [_, large] = app.usage();
-    results.push(("memory added by 100,000 items, MB", large - small, 120.0));
+    results.push((
+        "memory_100000_added_mib",
+        "memory added by 100,000 items, MB",
+        (large - small).max(0.0),
+        120.0,
+    ));
 
     let mut over = Vec::new();
-    for (what, got, budget) in results {
+    for (metric, what, got, budget) in results {
         let note = if got > budget { "  OVER" } else { "" };
         println!("budget: {what}: {got:.1} of {budget:.0}{note}");
+        println!("xxplorer-benchmark\t{metric}\t{got:.6}");
         if got > budget {
             over.push(what);
         }

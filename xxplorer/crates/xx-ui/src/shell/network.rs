@@ -1,7 +1,9 @@
 //! Connect to Server (share backlog N1–N4): the address form with Favourites and Recent
 //! servers, the sign-in sheet, the share picker, and Disconnect (N8).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(unix)]
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -435,7 +437,9 @@ const FREE_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Servers already announced as not responding: one notification each until they answer.
 #[derive(Default)]
+#[cfg(unix)]
 struct Unresponsive(HashSet<String>);
+#[cfg(unix)]
 impl Global for Unresponsive {}
 
 /// Whether `path` is on a network volume in the mount table (fstab NFS or CIFS, GVfs), or on a
@@ -1556,6 +1560,7 @@ impl Shell {
                 if let Some(root) = share_mount(&this.location, cx) {
                     crate::thumbnails::share_dropped(&root, cx);
                 }
+                #[cfg(unix)]
                 this.notify_unresponsive(server, cx);
             });
         })
@@ -1572,8 +1577,9 @@ impl Shell {
             self.clear_problem();
         }
         if self.on_share {
-            let server = server_name(&self.location, cx);
+            #[cfg(unix)]
             if cx.has_global::<Unresponsive>() {
+                let server = server_name(&self.location, cx);
                 cx.global_mut::<Unresponsive>().0.remove(&server);
             }
             if let Some(root) = share_mount(&self.location, cx) {
@@ -1582,6 +1588,7 @@ impl Shell {
         }
     }
 
+    #[cfg(unix)]
     fn notify_unresponsive(&mut self, server: String, cx: &mut Context<Self>) {
         if !cx.default_global::<Unresponsive>().0.insert(server.clone()) {
             return;
@@ -1617,6 +1624,7 @@ impl Shell {
 
     /// Disconnect the share holding `path` without asking (the notification's Disconnect):
     /// tabs inside it move out first.
+    #[cfg(unix)]
     pub(super) fn disconnect_share_at(&mut self, path: &Path, cx: &mut Context<Self>) {
         if let Some((root, label)) = share_root(path, cx)
             && can_disconnect(&root, cx)
@@ -1633,8 +1641,9 @@ impl Shell {
             .cloned()
             .or_else(|| xx_sys::mounts::gvfs_share_at(gvfs_root.as_deref()?, path));
         if let Some(volume) = volume {
-            let server = server_name(path, cx);
+            #[cfg(unix)]
             if cx.has_global::<Unresponsive>() {
+                let server = server_name(path, cx);
                 cx.global_mut::<Unresponsive>().0.remove(&server);
             }
             self.remove_volume_now(volume, cx);

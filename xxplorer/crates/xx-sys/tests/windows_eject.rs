@@ -211,12 +211,17 @@ fn a_drive_that_cannot_be_read_is_listed_and_ejected() {
 #[test]
 #[ignore = "needs disk images with ZFS's and Linux's kinds of partition"]
 fn drives_made_for_linux_are_listed_and_explained() {
-    for (kind, said) in [("zfs", "has a ZFS pool"), ("linux", "formatted for Linux")] {
+    for (kind, said) in [
+        ("zfs", "partition type used by ZFS"),
+        ("linux", "Linux partition"),
+    ] {
         let find = || (current_volumes().into_iter()).find(|volume| volume.fs_type == kind);
         let volume = soon(find);
         assert_eq!(volume.mount_point, None);
         let why = xx_sys::drives::unreadable(&volume).unwrap();
         assert!(why.contains(said), "{why}");
+        assert!(why.contains("did not mount or change it"), "{why}");
+        assert!(volume.read_only && volume.block.is_none(), "{volume:?}");
         // An image without a letter can only be detached where it was attached.
         assert!(!volume.can_eject && volume.image, "{volume:?}");
     }

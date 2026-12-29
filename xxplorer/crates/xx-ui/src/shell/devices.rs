@@ -237,6 +237,7 @@ impl Shell {
             self.navigate(m, cx);
             return;
         }
+        #[cfg(unix)]
         if let Some(pool) = v.pool.clone() {
             self.import_pool(pool, cx);
             return;
@@ -464,7 +465,6 @@ impl Shell {
         self.leave_first(mounts, cx, |this, cx| this.remove_left_volume(v, cx));
     }
 
-    /// Take every window and terminal out of `mounts`, which they would keep busy, and go on.
     fn leave_first(
         &mut self,
         mounts: Vec<PathBuf>,
@@ -472,6 +472,7 @@ impl Shell {
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         super::network::leave_volumes(mounts.clone(), cx);
+        // A terminal's shell in it would keep it busy.
         let shells = crate::terminal_panel::leave(&mounts, cx);
         if shells.is_empty() {
             then(self, cx);
@@ -485,40 +486,45 @@ impl Shell {
         .detach();
     }
 
-    /// Windows' own Format dialog (WIN-H06). It asks before it erases anything.
     #[cfg(windows)]
-    pub(super) fn format_in_windows(&mut self, v: Volume, cx: &mut Context<Self>) {
-        use xx_sys::drives::Formatted;
-        // A drive that Windows can't read has a letter, but isn't open anywhere.
-        let Some(letter) = &v.block else {
-            return;
-        };
-        let drive = PathBuf::from(format!("{letter}\\"));
-        let label = v.label.clone();
-        let mounts = vec![drive.clone()];
-        if crate::operations::running_on(&mounts, cx) > 0 {
-            self.status_notice(
-                format!("Couldn't format {label}: a job is still using it"),
-                cx,
-            );
+    pub(super) fn format_in_windows(&mut self, volume: Volume, cx: &mut Context<Self>) {
+        use xx_sys::drives::{Formatted, can_format_in_windows, format_dialog};
+
+        if !can_format_in_windows(&volume) {
             return;
         }
-        self.leave_first(mounts, cx, move |_, cx| {
-            let task = cx.background_spawn(async move { xx_sys::drives::format_dialog(&drive) });
+        let (Some(block), Some(selected)) = (volume.block, volume.uuid) else {
+            return;
+        };
+        let drive = PathBuf::from(format!("{block}\\"));
+        let mounts = vec![drive.clone()];
+        let label = volume.label;
+        let busy = format!("Couldn't format {label}: a job is still using it");
+        if crate::operations::running_on(&mounts, cx) != 0 {
+            self.status_notice(busy, cx);
+            return;
+        }
+        self.leave_first(mounts.clone(), cx, move |this, cx| {
+            if crate::operations::running_on(&mounts, cx) != 0 {
+                this.status_notice(busy, cx);
+                return;
+            }
+            let task = cx.background_spawn(async move { format_dialog(&drive, &selected) });
             cx.spawn(async move |this, cx| {
-                let text = match task.await {
+                let message = match task.await {
                     Ok(Formatted::Done) => format!("{label} was formatted"),
                     Ok(Formatted::Not) => return,
                     Ok(Formatted::Refused) => format!("Windows can't format {label}"),
                     Err(error) => format!("Couldn't format {label}: {error}"),
                 };
-                let _ = this.update(cx, |this, cx| this.status_notice(text, cx));
+                let _ = this.update(cx, |this, cx| this.status_notice(message, cx));
             })
             .detach();
         });
     }
 
     fn remove_left_volume(&mut self, v: Volume, cx: &mut Context<Self>) {
+        #[cfg(unix)]
         if v.pool.is_some() {
             self.eject_pool(v, cx);
             return;
@@ -562,6 +568,7 @@ impl Shell {
         let eject = v.can_eject;
         // An image has nothing to unplug (MAC-D2).
         let image = v.image;
+        #[cfg(unix)]
         let removable = (v.removable || v.can_eject) && !image;
         self.status_notice(
             format!("{} {label}…", if eject { "Ejecting" } else { "Unmounting" }),
@@ -589,6 +596,7 @@ impl Shell {
                     );
                     // B5: a desktop notification too, as Plasma's device notifier gives, since
                     // the user is often already reaching for the drive.
+                    #[cfg(unix)]
                     if removable {
                         safe_to_remove_notice(done.clone(), cx);
                     }
@@ -698,7 +706,10 @@ impl Shell {
     /// mounted (N16), off the UI thread.
     fn unmount_share(&mut self, label: String, mount: PathBuf, gvfs: bool, cx: &mut Context<Self>) {
         self.status_notice(format!("Disconnecting {label}…"), cx);
+        #[cfg(unix)]
         let at = mount.clone();
+        #[cfg(not(unix))]
+        let at = mount;
         let task = cx.background_spawn(async move {
             #[cfg(target_os = "linux")]
             let helper = xx_sys::kernel_mount::is_helper_mount(
@@ -720,7 +731,8 @@ impl Shell {
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let holders = match &result {
+            let holders: Option<Vec<(u32, String)>> = match &result {
+                #[cfg(unix)]
                 Err(e) if xx_sys::network::is_busy(e) => {
                     Some(xx_sys::udisks::busy_processes(&mount))
                 }
@@ -826,6 +838,7 @@ impl Shell {
 
     /// Open a ZFS pool on a stick: import it (polkit asks for the administrator password) and
     /// go to where it mounted.
+    #[cfg(unix)]
     fn import_pool(&mut self, pool: xx_sys::zfs::Pool, cx: &mut Context<Self>) {
         let name = pool.name.clone();
         if pool.imported {
@@ -856,6 +869,7 @@ impl Shell {
 
     /// Eject a ZFS pool on removable drives: export it (polkit asks for the administrator
     /// password), then power the drive off. An exported pool's drive is just powered off.
+    #[cfg(unix)]
     fn eject_pool(&mut self, v: Volume, cx: &mut Context<Self>) {
         let (Some(pool), Some(block)) = (v.pool.clone(), v.block.clone()) else {
             return;
@@ -916,6 +930,7 @@ impl Shell {
     }
 }
 
+#[cfg(unix)]
 enum PoolRemoval {
     Pool(xx_sys::zfs::PoolError),
     Drive(DriveError),
@@ -954,6 +969,7 @@ fn going_with(v: &Volume, cx: &gpui::App) -> Vec<PathBuf> {
     mounts
 }
 
+#[cfg(unix)]
 fn safe_to_remove_notice(summary: String, cx: &mut Context<Shell>) {
     let notice = xx_sys::notifications::Notice::new(summary, "").icon("drive-removable-media");
     cx.background_spawn(async move {
@@ -1261,6 +1277,7 @@ mod tests {
 
     /// A pool row offers Eject; opening one that is imported with nothing mounted explains
     /// instead of running zpool (importing it again would fail).
+    #[cfg(unix)]
     #[gpui::test]
     fn pool_rows_eject_and_explain(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -1288,6 +1305,49 @@ mod tests {
                     Some("The ZFS pool usb is imported, but nothing in it is mounted")
                 );
             })
+        });
+    }
+
+    #[cfg(windows)]
+    #[gpui::test]
+    fn a_letterless_zfs_disk_explains_why_it_cannot_be_opened(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = xx_core::paths::canonicalize(dir.path()).unwrap();
+        let disk = Volume {
+            id: "fixture-zfs".into(),
+            label: "ZFS partition".into(),
+            source: String::new(),
+            block: None,
+            can_eject: false,
+            removable: false,
+            image: true,
+            media: xx_sys::mounts::Media::Image,
+            read_only: true,
+            pool: None,
+            ..pool_row(false)
+        };
+        cx.update(|cx| {
+            crate::theme::apply(
+                crate::theme::ThemeChoice::Dark,
+                gpui::WindowAppearance::Dark,
+                cx,
+            );
+            cx.set_global(crate::Views(xx_core::ViewStore::default()));
+            cx.set_global(crate::volumes::Volumes {
+                list: vec![disk.clone()],
+                ..Default::default()
+            });
+        });
+        let (shell, visual) = cx.add_window_view(|_, cx| Shell::new(path.clone(), cx));
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(!xx_sys::drives::can_format_in_windows(&disk));
+                shell.open_volume(disk, window, cx);
+                assert_eq!(shell.location, path);
+                let message = shell.notice.as_deref().unwrap();
+                assert!(message.contains("partition type used by ZFS"));
+                assert!(message.contains("did not mount or change it"));
+            });
         });
     }
 

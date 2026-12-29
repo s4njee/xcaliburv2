@@ -123,7 +123,8 @@ fn escaped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use windows::Data::Xml::Dom::XmlElement;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
@@ -145,12 +146,28 @@ mod tests {
 
     /// Gives this test an identity in the account's registry for a moment.
     #[test]
-    #[ignore = "shows a notification: only in an account made for tests"]
+    #[ignore = "shows notifications for a disposable app identity"]
     fn a_notice_arrives_and_replaces_the_one_before() {
-        const APP: &str = "dev.xxplorer.Test";
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let app = format!("dev.xxplorer.Test.{}.{}", std::process::id(), nonce);
         let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-        let key = wide(&format!(r"Software\Classes\AppUserModelId\{APP}"));
+        let key = wide(&format!(r"Software\Classes\AppUserModelId\{app}"));
         let (value, name) = (wide("DisplayName"), wide("xxplorer test"));
+        struct Fixture {
+            app: HSTRING,
+            key: Vec<u16>,
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = ToastNotificationManager::History()
+                    .and_then(|history| history.ClearWithId(&self.app));
+                // SAFETY: this is the test's unique, NUL-terminated registry key.
+                unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, self.key.as_ptr()) };
+            }
+        }
         // SAFETY: every string ends with a NUL, and the size is that of the last one.
         let made = unsafe {
             RegSetKeyValueW(
@@ -163,9 +180,13 @@ mod tests {
             )
         };
         assert_eq!(made, ERROR_SUCCESS);
+        let fixture = Fixture {
+            app: HSTRING::from(&app),
+            key,
+        };
         let arrived = || -> Vec<String> {
             let history = ToastNotificationManager::History().unwrap();
-            let list = history.GetHistoryWithId(&HSTRING::from(APP)).unwrap();
+            let list = history.GetHistoryWithId(&fixture.app).unwrap();
             let tags = (0..list.Size().unwrap()).map(|at| list.GetAt(at).unwrap().Tag().unwrap());
             let mut tags: Vec<String> = tags.map(|tag| tag.to_string()).collect();
             tags.sort();
@@ -182,15 +203,45 @@ mod tests {
             ("show".to_owned(), "Show".to_owned()),
             ("undo".to_owned(), "Undo".to_owned()),
         ];
-        let toasts = Toasts::new(APP, |_, _| {}).unwrap();
+        let toasts = Toasts::new(&app, |_, _| {}).unwrap();
         toasts.show("job-1", "Copied", "one.txt", &actions).unwrap();
         toasts.show("job-1", "Copied", "two.txt", &actions).unwrap();
         toasts.show("job-2", "Moved", "three.txt", &[]).unwrap();
         wait(&["job-1", "job-2"]);
+        let history = ToastNotificationManager::History()
+            .unwrap()
+            .GetHistoryWithId(&fixture.app)
+            .unwrap();
+        let job = (0..history.Size().unwrap())
+            .map(|at| history.GetAt(at).unwrap())
+            .find(|toast| toast.Tag().unwrap() == "job-1")
+            .unwrap();
+        let content = job.Content().unwrap();
+        let texts = content
+            .GetElementsByTagName(&HSTRING::from("text"))
+            .unwrap();
+        assert_eq!(texts.GetAt(1).unwrap().InnerText().unwrap(), "two.txt");
+        let buttons = content
+            .GetElementsByTagName(&HSTRING::from("action"))
+            .unwrap();
+        assert_eq!(buttons.Length().unwrap(), 2);
+        for (at, (key, title)) in actions.iter().enumerate() {
+            let button = buttons
+                .GetAt(at as u32)
+                .unwrap()
+                .cast::<XmlElement>()
+                .unwrap();
+            assert_eq!(
+                button.GetAttribute(&HSTRING::from("arguments")).unwrap(),
+                key.as_str()
+            );
+            assert_eq!(
+                button.GetAttribute(&HSTRING::from("content")).unwrap(),
+                title.as_str()
+            );
+        }
         // The next run starts without them.
-        let _next = Toasts::new(APP, |_, _| {}).unwrap();
+        let _next = Toasts::new(&app, |_, _| {}).unwrap();
         wait(&[]);
-        // SAFETY: the path ends with a NUL, and the key is this test's own.
-        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
     }
 }

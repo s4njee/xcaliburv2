@@ -10,6 +10,7 @@ pub mod copy;
 pub mod delete;
 pub mod disk_usage;
 mod edit;
+pub use edit::EDIT_PREVIOUS_NAME;
 mod enumeration;
 pub mod link_copy;
 pub mod links;
@@ -414,7 +415,6 @@ impl Directory {
         rename: &RenameRequest,
     ) -> io::Result<()> {
         self.check_directory()?;
-        // The request's replace flag is zero, except in `replace_from`.
         send_rename(source, rename, FileRenameInformation)
     }
 
@@ -874,9 +874,8 @@ fn send_rename(
     class: FILE_INFORMATION_CLASS,
 ) -> io::Result<()> {
     let mut io_status = IO_STATUS_BLOCK::default();
-    // SAFETY: both synchronous handles remain live. The aligned `rename` buffer matches
-    // FILE_RENAME_INFORMATION's layout, which both classes take, and contains the full counted
-    // name. The kernel receives a writable status block.
+    // SAFETY: both synchronous handles remain live. The aligned buffer has the layout shared by
+    // both rename classes, including the counted name. The kernel can write to the status block.
     let status = unsafe {
         NtSetInformationFile(
             source.0.as_raw_handle(),

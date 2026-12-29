@@ -11,10 +11,15 @@ use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED,
     SetKernelObjectSecurity, SetSecurityDescriptorControl,
 };
-use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC, WRITE_OWNER};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_DISPOSITION_INFO, FileDispositionInfo, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+};
 use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 
 use super::*;
+
+/// The exact original retained in a private edit stage during a two-rename replacement.
+pub const EDIT_PREVIOUS_NAME: &str = "previous";
 
 impl Directory {
     /// Open a staged file here to read and change it. Nobody else can meanwhile.
@@ -104,11 +109,11 @@ impl Directory {
     }
 
     /// Put the finished file `staged` from `stage` in the place of the file `name` here, if both
-    /// are still as they were. There is no moment without a file of that name.
+    /// are still as they were.
     ///
     /// The old file is held open, so that nobody writes to it between the check and the step.
-    /// FAT, exFAT and some shares can't replace a file that is open: there it is closed just
-    /// before.
+    /// FAT, exFAT and some shares need two renames. Keep the original in the private stage
+    /// until the new file has claimed its name without overwriting.
     pub fn replace_from(
         &self,
         stage: &Self,
@@ -143,15 +148,68 @@ impl Directory {
         )?);
         unchanged(&source, ready)?;
         self.check_directory()?;
+        unchanged(&self.open_entry(name)?, expected)?;
         rename.replace_if_exists = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
         match send_rename(&source, &rename, FileRenameInformationEx) {
             Err(error) if is_unknown_request(&error) => {
+                let original = MetadataHandle(self.relative(
+                    name,
+                    GENERIC_READ | ENTRY_ACCESS | DELETE,
+                    FILE_SHARE_READ,
+                    FILE_NON_DIRECTORY_FILE,
+                    FILE_OPEN,
+                    0,
+                )?);
+                unchanged(&original, expected)?;
                 drop(held);
-                rename.replace_if_exists = 1;
-                send_rename(&source, &rename, FileRenameInformation)
+                rename.replace_if_exists = 0;
+                self.publish_after_parking(stage, &original, &rename, || {
+                    self.rename_checked_handle(&source, &rename)
+                })
             }
             result => result,
         }
+    }
+
+    fn publish_after_parking(
+        &self,
+        stage: &Self,
+        original: &MetadataHandle,
+        restore: &RenameRequest,
+        install: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let parked_name = OsStr::new(EDIT_PREVIOUS_NAME);
+        let parked_path = stage.locator()?.join(parked_name);
+        let park = RenameRequest::new(stage.0.0.as_raw_handle(), parked_name)?;
+        stage.rename_checked_handle(original, &park)?;
+        if let Err(error) = stage.flush_namespace().and_then(|_| install()) {
+            if let Err(restore_error) = self.rename_checked_handle(original, restore) {
+                return Err(io::Error::other(format!(
+                    "The original is safe at {}. Publishing failed: {error}. Restoring its name failed: {restore_error}",
+                    parked_path.display()
+                )));
+            }
+            return Err(error);
+        }
+        self.flush_namespace()?;
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: this is the original's live DELETE handle, now in the private stage, and the
+        // new file has already been published. The structure has the FileDispositionInfo layout.
+        if unsafe {
+            SetFileInformationByHandle(
+                original.0.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const disposition).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::other(format!(
+                "The edit was installed. The original remains at {}",
+                parked_path.display()
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -192,5 +250,84 @@ fn descriptor(file: &File, part: u32) -> io::Result<Vec<u64>> {
             return Err(error);
         }
         record.resize(words, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_published_edit_releases_the_parked_copy() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(fixture.path())?;
+        let parent = Directory::open_verbatim(&root)?;
+        let stage = parent.create_stage(".xxpart-replace-success")?;
+        let name = OsStr::new("song");
+        let path = root.join(name);
+        std::fs::write(&path, b"original")?;
+        let original = MetadataHandle(parent.relative(
+            name,
+            GENERIC_READ | DELETE | ENTRY_ACCESS,
+            FILE_SHARE_READ,
+            FILE_NON_DIRECTORY_FILE,
+            FILE_OPEN,
+            0,
+        )?);
+        let restore = RenameRequest::new(parent.0.0.as_raw_handle(), name)?;
+        let new = OsStr::new("item");
+        let mut edited = stage.create_staged_file(new)?;
+        edited.write_all(b"edited")?;
+        edited.finish()?;
+        let ready = stage.open_entry(new)?.stamp()?;
+
+        parent.publish_after_parking(&stage, &original, &restore, || {
+            parent.publish_from(&stage, new, ready, name)
+        })?;
+        drop(original);
+        assert_eq!(std::fs::read(path)?, b"edited");
+        assert_eq!(std::fs::read_dir(stage.locator()?)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn publishing_after_parking_never_overwrites_a_new_destination() -> io::Result<()> {
+        for collision in [false, true] {
+            let fixture = tempfile::tempdir()?;
+            let root = std::fs::canonicalize(fixture.path())?;
+            let parent = Directory::open_verbatim(&root)?;
+            let stage = parent.create_stage(".xxpart-replace-test")?;
+            let name = OsStr::new("song");
+            let path = root.join(name);
+            std::fs::write(&path, b"original")?;
+            let original = MetadataHandle(parent.relative(
+                name,
+                GENERIC_READ | DELETE | ENTRY_ACCESS,
+                FILE_SHARE_READ,
+                FILE_NON_DIRECTORY_FILE,
+                FILE_OPEN,
+                0,
+            )?);
+            let restore = RenameRequest::new(parent.0.0.as_raw_handle(), name)?;
+            let result = parent.publish_after_parking(&stage, &original, &restore, || {
+                if collision {
+                    std::fs::write(&path, b"somebody else's file")?;
+                }
+                Err(io::Error::other("publication stopped"))
+            });
+            drop(original);
+            let error = result.unwrap_err();
+            let parked = stage.locator()?.join(EDIT_PREVIOUS_NAME);
+            if collision {
+                assert!(error.to_string().contains("The original is safe"));
+                assert_eq!(std::fs::read(parked)?, b"original");
+                assert_eq!(std::fs::read(&path)?, b"somebody else's file");
+            } else {
+                assert_eq!(error.to_string(), "publication stopped");
+                assert!(!parked.exists());
+                assert_eq!(std::fs::read(&path)?, b"original");
+            }
+        }
+        Ok(())
     }
 }

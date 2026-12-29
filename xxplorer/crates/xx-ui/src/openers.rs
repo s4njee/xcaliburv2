@@ -110,6 +110,11 @@ mod system {
         xx_sys::openers::default(file).map(opener)
     }
 
+    pub fn for_menu(file: &Path) -> (Vec<Opener>, Option<Opener>) {
+        let (apps, default) = xx_sys::openers::for_menu(file);
+        (apps.into_iter().map(opener).collect(), default.map(opener))
+    }
+
     pub fn picture(app: &Opener, _: &App) -> Option<PathBuf> {
         match xx_sys::openers::icon(&app.id)? {
             Icon::File(file) => Some(file),
@@ -198,19 +203,60 @@ pub fn assistant_picture(
 
 /// The apps for a file as `with:…` menu items.
 pub fn menu_items(file: &Path, mime: &str, cx: &App) -> Vec<MenuItem> {
+    #[cfg(windows)]
+    let (apps, default, unlisted_default) = {
+        if mime == xx_desktop::mime::DIRECTORY {
+            return Vec::new();
+        }
+        let (apps, default) = system::for_menu(file);
+        let unlisted_default = if default.is_none() {
+            xx_sys::openers::default_name(file)
+        } else {
+            None
+        };
+        (apps, default, unlisted_default)
+    };
+    #[cfg(not(windows))]
+    let (apps, default, unlisted_default) = (for_file(file, mime, cx), None, None);
+
+    application_items(apps, default, unlisted_default, |app| {
+        system::picture(app, cx)
+    })
+}
+
+fn application_items(
+    apps: Vec<Opener>,
+    default: Option<Opener>,
+    unlisted_default: Option<String>,
+    picture: impl Fn(&Opener) -> Option<PathBuf>,
+) -> Vec<MenuItem> {
     let mut seen = std::collections::HashSet::new();
-    for_file(file, mime, cx)
+    let default_id = default.as_ref().map(|app| app.id.clone());
+    let mut items: Vec<_> = default
         .into_iter()
+        .chain(apps)
         .filter(|app| seen.insert(app.name.clone()))
         .take(IN_MENU)
         .map(|app| {
-            let item = MenuItem::new(format!("with:{}", app.id), app.name.clone());
-            match system::picture(&app, cx) {
+            let label = if default_id.as_ref() == Some(&app.id) {
+                format!("{} (default)", app.name)
+            } else {
+                app.name.clone()
+            };
+            let item = MenuItem::new(format!("with:{}", app.id), label);
+            match picture(&app) {
                 Some(picture) => item.image(picture),
                 None => item,
             }
         })
-        .collect()
+        .collect();
+    if let Some(name) = unlisted_default {
+        items.insert(
+            0,
+            MenuItem::new("current-default-app", format!("{name} (default)")).disabled(true),
+        );
+    }
+    items
 }
 
 /// Open `files` with the app `id`. `failed` hears why they couldn't be.
@@ -271,5 +317,38 @@ pub fn open(
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_app_is_first_and_shown_once() {
+        let default = Opener {
+            id: "reader".into(),
+            name: "Reader".into(),
+        };
+        let alternative = Opener {
+            id: "editor".into(),
+            name: "Editor".into(),
+        };
+        let items = application_items(
+            vec![alternative.clone(), default.clone()],
+            Some(default),
+            None,
+            |_| Some(PathBuf::from("app.png")),
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].label, "Reader (default)");
+        assert_eq!(items[0].id, "with:reader");
+        assert!(items[0].image.is_some());
+        assert_eq!(items[1].label, "Editor");
+
+        let items = application_items(vec![alternative], None, Some("Reader".into()), |_| None);
+        assert_eq!(items[0].label, "Reader (default)");
+        assert!(items[0].disabled);
+        assert_eq!(items[1].id, "with:editor");
     }
 }

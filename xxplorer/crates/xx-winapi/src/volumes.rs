@@ -16,6 +16,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::SystemServices::FILE_READ_ONLY_VOLUME;
 
+mod winfsp;
+
 /// `DRIVE_REMOTE` of `GetDriveTypeW`.
 const REMOTE: u32 = 4;
 
@@ -105,6 +107,8 @@ pub enum DriveKind {
 pub struct DriveLetter {
     pub letter: char,
     pub kind: DriveKind,
+    /// WinFsp presents even some remote filesystems as fixed drives.
+    pub winfsp: bool,
     /// What is in it. None for an empty card reader, and for another computer's drive, which
     /// isn't asked.
     pub volume: Option<VolumeInfo>,
@@ -139,6 +143,7 @@ pub fn letters() -> u32 {
 /// The drives with a letter, in order. A slow drive is waited for.
 pub fn drive_letters() -> Vec<DriveLetter> {
     let mask = letters();
+    let winfsp = winfsp::drive_mask(mask);
     (0..26_u8)
         .filter(|bit| mask & (1 << bit) != 0)
         .filter_map(|bit| {
@@ -163,6 +168,7 @@ pub fn drive_letters() -> Vec<DriveLetter> {
             Some(DriveLetter {
                 letter,
                 kind,
+                winfsp: winfsp & (1 << bit) != 0,
                 volume,
                 closed,
             })
@@ -187,12 +193,12 @@ fn closed(error: &io::Error) -> Option<Closed> {
     }
 }
 
-fn volume_info(root: &[u16; 4]) -> io::Result<VolumeInfo> {
+pub(crate) fn volume_info(root: &[u16; 4]) -> io::Result<VolumeInfo> {
     let text = |wide: &[u16]| {
         let end = wide.iter().position(|&unit| unit == 0);
         String::from_utf16_lossy(&wide[..end.unwrap_or(wide.len())])
     };
-    let (mut label, mut filesystem, mut name) = ([0; 261], [0; 261], [0; 64]);
+    let (mut label, mut filesystem) = ([0; 261], [0; 261]);
     let (mut flags, mut before) = (0, 0);
     // SAFETY: `root` is NUL-terminated, every buffer is as long as it is said to be, and the
     // results that aren't wanted may be null. The error mode is this thread's, and is put back:
@@ -217,16 +223,44 @@ fn volume_info(root: &[u16; 4]) -> io::Result<VolumeInfo> {
     if let Some(error) = found {
         return Err(error);
     }
-    // SAFETY: as above.
-    let named = unsafe {
-        GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32)
-    };
     Ok(VolumeInfo {
         label: text(&label),
         filesystem: text(&filesystem),
         read_only: flags & FILE_READ_ONLY_VOLUME != 0,
-        name: (named != 0).then(|| text(&name)),
+        name: volume_name(root).ok(),
     })
+}
+
+/// The Mount Manager name also works for a volume whose filesystem Windows cannot read.
+pub fn volume_name_for_letter(letter: char) -> io::Result<String> {
+    if !letter.is_ascii_alphabetic() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid drive letter",
+        ));
+    }
+    volume_name(&[
+        letter.to_ascii_uppercase() as u16,
+        b':' as u16,
+        b'\\' as u16,
+        0,
+    ])
+}
+
+pub(crate) fn volume_name(root: &[u16; 4]) -> io::Result<String> {
+    let mut name = [0; 64];
+    // SAFETY: the root ends in NUL and the output buffer is as long as stated.
+    if unsafe {
+        GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let end = name
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(name.len());
+    Ok(String::from_utf16_lossy(&name[..end]))
 }
 
 #[cfg(test)]

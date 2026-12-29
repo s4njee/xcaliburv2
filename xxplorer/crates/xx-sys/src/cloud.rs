@@ -365,21 +365,29 @@ fn windows_status(path: &Path) -> Option<CloudStatus> {
     let facts = match xx_winapi::cloud::standing(path).ok()? {
         Some(standing) => {
             let missing = is_online_only(path, &meta);
+            let upload_error =
+                if meta.is_file() && !missing && !standing.in_sync && !standing.excluded {
+                    xx_winapi::cloud::provider_problem(path)
+                        .flatten()
+                        .map(str::to_owned)
+                } else {
+                    None
+                };
             CloudFacts {
                 missing,
                 download_requested: missing && standing.kept && !meta.is_dir(),
                 uploaded: Some(standing.in_sync),
                 excluded: standing.excluded,
+                upload_error,
                 ..CloudFacts::default()
             }
         }
         // A new file is the provider's only once it was uploaded.
-        None if meta.is_file() && xx_winapi::cloud::provider(path.parent()?).is_some() => {
-            CloudFacts {
-                uploaded: Some(false),
-                ..CloudFacts::default()
-            }
-        }
+        None if meta.is_file() => CloudFacts {
+            uploaded: Some(false),
+            upload_error: xx_winapi::cloud::provider_problem(path.parent()?)?.map(str::to_owned),
+            ..CloudFacts::default()
+        },
         None => return None,
     };
     Some(facts.status())
@@ -675,6 +683,54 @@ mod macos {
 mod tests {
     use super::*;
     use xx_core::cloud::{CloudState, pretend_status};
+
+    #[cfg(windows)]
+    #[test]
+    fn a_provider_problem_explains_pending_uploads_without_hydration() -> std::io::Result<()> {
+        use xx_winapi::test_cloud::{Cloud, ProviderReport};
+
+        let dir = tempfile::tempdir()?;
+        let root = xx_core::paths::canonicalize(dir.path())?;
+        let mut cloud = Cloud::new(&root)?;
+        let online = cloud.file("online.txt", b"remote data")?;
+        let changed = cloud.local_placeholder("changed.txt", b"edited data")?;
+        let pending = root.join("pending.txt");
+        std::fs::write(&pending, b"new data")?;
+        assert_eq!(status(&pending).unwrap().state, CloudState::WaitingToUpload);
+        assert_eq!(status(&changed).unwrap().state, CloudState::WaitingToUpload);
+
+        cloud.report_status(ProviderReport::ConnectivityLost)?;
+        let waiting = status(&pending).unwrap();
+        assert_eq!(waiting.state, CloudState::Problem);
+        assert_eq!(
+            waiting.problem.as_deref(),
+            Some("The cloud provider lost its connection")
+        );
+        assert_eq!(status(&changed).unwrap(), waiting);
+        assert_eq!(status(&online).unwrap().state, CloudState::OnlineOnly);
+
+        // The path API keeps the connectivity-loss report for the old connection.
+        cloud.disconnect()?;
+        cloud.connect()?;
+        assert_eq!(status(&pending).unwrap().state, CloudState::WaitingToUpload);
+        cloud.report_status(ProviderReport::Error)?;
+        let blocked = status(&pending).unwrap();
+        assert_eq!(blocked.state, CloudState::Problem);
+        assert_eq!(
+            blocked.problem.as_deref(),
+            Some("The cloud provider reports a sync error")
+        );
+        assert_eq!(status(&changed).unwrap(), blocked);
+
+        cloud.disconnect()?;
+        cloud.connect()?;
+        assert_eq!(status(&pending).unwrap().state, CloudState::WaitingToUpload);
+        assert_eq!(status(&changed).unwrap().state, CloudState::WaitingToUpload);
+        assert_eq!(status(&online).unwrap().state, CloudState::OnlineOnly);
+        assert_eq!(cloud.downloads(), 0);
+        assert_eq!(cloud.listings(), 0);
+        Ok(())
+    }
 
     #[test]
     fn ordinary_files_have_no_status() {

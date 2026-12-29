@@ -34,6 +34,8 @@ pub mod leases;
 pub mod ssh;
 pub mod stats;
 pub mod telemetry;
+#[cfg(windows)]
+mod windows;
 pub mod xsh;
 
 /// Overrides where hosts.toml is read from.

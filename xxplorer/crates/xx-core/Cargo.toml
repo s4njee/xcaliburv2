@@ -42,6 +42,9 @@ objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSBundle",
 rusqlite = { workspace = true, features = ["bundled"] }
 xx-winapi.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+xx-winapi = { workspace = true, features = ["test-cloud"] }
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]

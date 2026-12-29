@@ -20,7 +20,13 @@ tempfile.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
+percent-encoding.workspace = true
+quick-xml.workspace = true
 xx-winapi.workspace = true
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+xx-winapi = { workspace = true, features = ["test-cloud"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

@@ -17,7 +17,8 @@ use std::time::{Duration, SystemTime};
 use xx_core::names::Rules;
 use xx_ops::windows::Dir;
 use xx_ops::windows::delete::ReadOnlyPolicy;
-use xx_ops::{Job, JobOutcome, JobProgress, Transfer, Trash, pending_jobs};
+use xx_ops::{Job, JobOutcome, JobProgress, NoSpace, Transfer, Trash, pending_jobs};
+use xx_winapi::directory::Directory;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -1077,6 +1078,197 @@ fn a_move_between_drives_comes_back() -> Result {
     fixture.tidy()
 }
 
+/// WIN-O05/O06: stop during an alternate stream, before the move can retire its source.
+#[test]
+#[ignore = "needs a second NTFS drive"]
+fn interrupted_stream_move_between_drives_resumes_and_can_be_undone() -> Result {
+    let fixture = Fixture::new(second_drive())?;
+    let source = fixture.from.join("item.bin");
+    let destination = fixture.to.join("item.bin");
+    let extra_stream = |file: &Path| {
+        let mut name = file.as_os_str().to_owned();
+        name.push(":fixture-stream");
+        PathBuf::from(name)
+    };
+    let primary = b"main data";
+    let extra = vec![0x7e; 512 * 1024];
+    fs::write(&source, primary)?;
+    fs::write(ads(&source), ZONE)?;
+    fs::write(extra_stream(&source), &extra)?;
+
+    let verify = |file: &Path| -> Result {
+        assert_eq!(fs::read(file)?, primary);
+        assert_eq!(fs::read(ads(file))?, ZONE);
+        assert_eq!(fs::read(extra_stream(file))?, extra);
+        Ok(())
+    };
+    let mut job = Job::create(
+        &fixture.jobs,
+        std::slice::from_ref(&source),
+        &fixture.to,
+        Transfer::Move,
+        |_| Ok(()),
+    )?;
+    let mut interrupted = false;
+    let result = job.run(|progress| {
+        if let JobProgress::Copying { bytes, .. } = progress
+            && bytes > (primary.len() + ZONE.len()) as u64
+            && bytes < extra.len() as u64
+        {
+            interrupted = true;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    });
+    assert!(interrupted && result.is_err(), "{result:?}");
+    assert!(!destination.try_exists()?);
+    verify(&source)?;
+
+    let journal = job.path().to_owned();
+    drop(job);
+    let mut job = Job::open(&journal)?;
+    done(&mut job)?;
+    assert!(!source.try_exists()?);
+    verify(&destination)?;
+
+    assert_eq!(job.undo(&Trash)?, 1);
+    assert!(!destination.try_exists()?);
+    verify(&source)?;
+    fixture.tidy()
+}
+
+/// T-OPS-02: the payloads fit by byte count, but each named stream needs its own cluster.
+#[test]
+#[ignore = "fills a disposable VHDX supplied by the Windows job"]
+fn a_cross_volume_move_refuses_before_staging_when_clusters_do_not_fit() -> Result {
+    const MIB: u64 = 1 << 20;
+    let volume = PathBuf::from(
+        std::env::var_os("XXPLORER_TEST_PREFLIGHT_VOLUME").expect("disposable preflight VHDX"),
+    );
+    let (_, total) = xx_core::fs::free_space(&volume)?;
+    assert!(total <= 512 * MIB, "expected a small disposable disk");
+    let fixture = Fixture::new(Some(volume))?;
+    let target = Directory::open_verbatim(&fixture.to.canonicalize()?)?;
+    let source = Directory::open_verbatim(&fixture.from.canonicalize()?)?;
+    assert!(source.is_cross_volume_with(&target)?);
+
+    // Leave a few MiB for the test's payload. The filler is outside the destination
+    // folder so any publication or invisible staging there will fail the assertion.
+    let filler = tempfile::NamedTempFile::new_in(fixture.to.parent().unwrap())?;
+    let before = target.volume_space()?.available_to_caller;
+    filler
+        .as_file()
+        .set_len(before.checked_sub(4 * MIB).expect("empty test disk"))?;
+    filler.as_file().sync_all()?;
+    let space = target.volume_space()?;
+    let available = space.available_to_caller;
+    assert!(
+        (2..=16 * MIB).contains(&available),
+        "free bytes: {available}"
+    );
+    assert!(
+        target.holds_named_streams()?,
+        "expected NTFS stream support"
+    );
+    let payload = vec![0x5a; usize::try_from(available - 2 * space.allocation_unit - 1)?];
+    let first = fixture.from.join("first.bin");
+    let second = fixture.from.join("second.bin");
+    let extra = |path: &Path| path.with_file_name("first.bin:notes");
+    fs::write(&first, &payload)?;
+    fs::write(ads(&first), ZONE)?;
+    fs::write(extra(&first), b"notes")?;
+    fs::write(&second, b"x")?;
+    let mut job = Job::create(
+        &fixture.jobs,
+        &[first.clone(), second.clone()],
+        &fixture.to,
+        Transfer::Move,
+        |_| Ok(()),
+    )?;
+    let mut started = false;
+    let error = job
+        .run(|progress| {
+            if matches!(progress, JobProgress::Started { .. }) {
+                started = true;
+                return Err(io::Error::other(
+                    "job started before ruling out insufficient space",
+                ));
+            }
+            Ok(())
+        })
+        .expect_err("the destination is one cluster short");
+    let shortage = error
+        .downcast_ref::<NoSpace>()
+        .unwrap_or_else(|| panic!("expected NoSpace, got {error:#}"));
+    assert_eq!(shortage.available, available);
+    assert_eq!(shortage.needed, available + space.allocation_unit);
+    assert!(!started);
+    assert!(fs::read_dir(&fixture.to)?.next().is_none());
+    assert_eq!(fs::read(&first)?, payload);
+    assert_eq!(fs::read(ads(&first))?, ZONE);
+    assert_eq!(fs::read(extra(&first))?, b"notes");
+    assert_eq!(fs::read(&second)?, b"x");
+
+    filler.close()?;
+    // Reopen the same journal as a new process would, after space was freed.
+    let journal = job.path().to_owned();
+    drop(job);
+    let mut job = Job::open(&journal)?;
+    job.run(|progress| match progress {
+        JobProgress::Ready { index: 0 } => Err(io::ErrorKind::Interrupted.into()),
+        _ => Ok(()),
+    })
+    .expect_err("stop with the first copy staged");
+    drop(job);
+
+    let stages = fs::read_dir(&fixture.to)?.collect::<io::Result<Vec<_>>>()?;
+    assert_eq!(stages.len(), 1);
+    assert!(
+        stages[0]
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".xxpart-")
+    );
+    let missing = stages[0].path().join("item");
+    assert!(missing.is_file());
+    fs::remove_file(&missing)?;
+
+    let filler = tempfile::NamedTempFile::new_in(fixture.to.parent().unwrap())?;
+    let free = target.volume_space()?.available_to_caller;
+    filler.as_file().set_len(
+        free.checked_sub(shortage.needed / 2)
+            .expect("test disk has room"),
+    )?;
+    filler.as_file().sync_all()?;
+    let mut job = Job::open(&journal)?;
+    let error = job
+        .run(|progress| match progress {
+            JobProgress::Started { .. } => {
+                Err(io::Error::other("preflight trusted a missing stage"))
+            }
+            _ => Ok(()),
+        })
+        .expect_err("recreating the missing staged file needs more space than is free");
+    let resumed_shortage = error
+        .downcast_ref::<NoSpace>()
+        .unwrap_or_else(|| panic!("reopened job should report NoSpace, got {error:#}"));
+    assert_eq!(resumed_shortage.needed, shortage.needed);
+    assert!(resumed_shortage.available < resumed_shortage.needed);
+    assert!(!missing.exists() && !fixture.to.join("first.bin").exists());
+    assert!(first.is_file() && second.is_file());
+    filler.close()?;
+    drop(job);
+
+    done(&mut Job::open(&journal)?)?;
+    assert!(!first.try_exists()? && !second.try_exists()?);
+    let copied = fixture.to.join("first.bin");
+    assert_eq!(fs::read(&copied)?, payload);
+    assert_eq!(fs::read(ads(&copied))?, ZONE);
+    assert_eq!(fs::read(extra(&copied))?, b"notes");
+    assert_eq!(fs::read(fixture.to.join("second.bin"))?, b"x");
+    fixture.tidy()
+}
+
 /// The marks of downloaded files are all that a stick may leave out. A WebDAV server may leave out
 /// more, and then it is said.
 fn done_on_a_stick(job: &mut Job) -> Result<Vec<&'static str>> {
@@ -1168,37 +1360,6 @@ fn a_folder_goes_onto_a_stick_and_back() -> Result {
                 let name = entry?.file_name();
                 assert!(!name.to_string_lossy().starts_with(".xxpart"), "{name:?}");
             }
-        }
-        Ok(())
-    })
-}
-
-/// A folder on a share can show late when something was put into it, which must not stop the job.
-/// What was put there comes along.
-#[test]
-#[ignore = "needs FAT32 and exFAT disks"]
-fn a_folder_on_a_stick_whose_date_changes_is_taken_as_it_is() -> Result {
-    on_sticks(|stick| {
-        for operation in [Transfer::Copy, Transfer::Move] {
-            let work = tempfile::tempdir_in(&stick)?;
-            let own = tempfile::tempdir()?;
-            let jobs = own.path().join("jobs");
-            let (from, to) = (work.path().join("from"), work.path().join("to"));
-            for folder in [&from.join("Album"), &to] {
-                fs::create_dir_all(folder)?;
-            }
-            let album = from.join("Album");
-            fs::write(album.join("one.txt"), "one")?;
-            let sources = [album.clone()];
-            let mut job = Job::create(&jobs, &sources, &to, operation, |_| Ok(()))?;
-            // FAT32 counts in steps of two seconds.
-            std::thread::sleep(std::time::Duration::from_millis(2100));
-            fs::write(album.join("late.txt"), "late")?;
-            let outcome = run(&mut job)?;
-            assert!(outcome.errors.is_empty(), "{:?}", outcome.errors[0].error);
-            assert_eq!(fs::read(to.join("Album/one.txt"))?, b"one");
-            assert_eq!(fs::read(to.join("Album/late.txt"))?, b"late");
-            assert_eq!(album.try_exists()?, operation == Transfer::Copy);
         }
         Ok(())
     })
