@@ -8,7 +8,7 @@ $msi = Join-Path $env:RUNNER_TEMP 'winfsp.msi'
 Invoke-WebRequest 'https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi' -OutFile $msi
 $known = '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19'
 if ((Get-FileHash $msi).Hash -ne $known) { throw 'This is not the WinFsp that was looked at' }
-$setup = Start-Process msiexec -ArgumentList '/i', $msi, '/qn', '/norestart' -Wait -PassThru
+$setup = Start-Process msiexec -ArgumentList '/i', $msi, '/qn', '/norestart', 'ADDLOCAL=ALL' -Wait -PassThru
 if ($setup.ExitCode) { throw "WinFsp's setup ended with $($setup.ExitCode)" }
 
 $env:WSL_UTF8 = 1
