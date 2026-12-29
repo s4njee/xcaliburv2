@@ -23,7 +23,7 @@ if ($LASTEXITCODE) { throw 'No Linux to be had' }
 # The app looks nowhere else.
 $there = $env:USERPROFILE
 New-Item -ItemType Directory "$there\.ssh" -Force | Out-Null
-ssh-keygen -q -t ed25519 -N '""' -f "$there\.ssh\id_ed25519"
+ssh-keygen -q -t ed25519 -N '' -f "$there\.ssh\id_ed25519"
 if ($LASTEXITCODE) { throw 'No key' }
 $script = @'
 set -e
@@ -34,7 +34,7 @@ useradd -m -s /bin/bash xxsftp
 install -d -m 700 -o xxsftp -g xxsftp /home/xxsftp/.ssh
 install -d -o xxsftp -g xxsftp /srv/xxsftp
 install -d -o xxsftp -g xxsftp /srv/xxsftp/window
-echo "$1" > /home/xxsftp/.ssh/authorized_keys
+echo "$*" > /home/xxsftp/.ssh/authorized_keys
 printf 'Port 2222\nMaxStartups 100\nMaxSessions 100\nPasswordAuthentication no\n' > /etc/ssh/sshd_config.d/00-xx.conf
 systemctl disable -q --now ssh.socket 2>/dev/null || true
 systemctl enable -q ssh.service
