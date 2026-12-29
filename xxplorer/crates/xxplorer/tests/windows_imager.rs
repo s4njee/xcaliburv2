@@ -108,6 +108,25 @@ fn a_drive_is_saved_and_written_to_another() {
         options.unwrap()
     };
 
+    // An image never goes to the drive that it is on, by any name.
+    fs::write(r"E:\small.img", [1; 4096]).unwrap();
+    let subst = |arguments: &[&str]| {
+        assert!(
+            Command::new("subst")
+                .args(arguments)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    subst(&["I:", r"E:\"]);
+    let small = xx_image::inspect(Path::new(r"I:\small.img"));
+    let (may, _) = imager::drives_for(&imager::read_snapshot().unwrap(), small.as_ref().ok());
+    subst(&["I:", "/D"]);
+    assert!(small.is_ok());
+    let files: Vec<_> = may.iter().map(|t| t.block.loop_file.clone()).collect();
+    assert_eq!(files, [Some(to.0.clone())]);
+
     // A file that is open keeps the drive as it is.
     let mut open = fs::File::open(r"E:\hello.txt").unwrap();
     let refused = imager::save(&save, new(), &go, &quiet).unwrap_err();

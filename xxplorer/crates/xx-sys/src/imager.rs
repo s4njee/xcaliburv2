@@ -22,10 +22,9 @@ pub mod mac;
 #[cfg(windows)]
 pub mod windows;
 
-/// Whether images can be written here. The app offers nothing where they can't. On Linux it is
-/// and Windows it is
-/// off until someone has run it on a real desktop: `XXPLORER_IMAGER=1`, or the test folder,
-/// turns it on.
+/// Whether images can be written here. The app offers nothing where they can't. On Linux
+/// and Windows it is off until someone has run it on a real desktop: `XXPLORER_IMAGER=1`, or the
+/// test folder, turns it on.
 pub fn available() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(target_os = "macos")
@@ -164,12 +163,18 @@ pub fn allowed_loop_folder() -> Option<PathBuf> {
         .clone()
 }
 
+/// The drive that `path` is on, also when a link or a drive letter of `subst` leads there.
+fn holding(snapshot: &Snapshot, path: &std::path::Path) -> Option<String> {
+    let real = xx_core::paths::canonicalize(path);
+    targets::holding(snapshot, real.as_deref().unwrap_or(path))
+}
+
 /// The drives `image` may go to: every rule of plan-imager.md §4.1.
 pub fn drives_for(
     snapshot: &Snapshot,
     image: Option<&xx_image::Image>,
 ) -> (Vec<Target>, Vec<(PathBuf, targets::Refusal)>) {
-    let on = image.and_then(|i| targets::holding(snapshot, &i.path));
+    let on = image.and_then(|i| holding(snapshot, &i.path));
     targets::sort(
         snapshot,
         on.as_deref(),
@@ -241,7 +246,7 @@ pub fn flash(
     }
     let check = || -> Result<(Snapshot, Target), Failed> {
         let snapshot = read_snapshot().map_err(Failed::Untouched)?;
-        let on = targets::holding(&snapshot, &image.path);
+        let on = holding(&snapshot, &image.path);
         let target = targets::recheck(
             &job.drive,
             &snapshot,
@@ -304,7 +309,7 @@ pub fn save(
 ) -> Result<xx_image::Report, Failed> {
     let check = || -> Result<(Snapshot, Target), Failed> {
         let snapshot = read_snapshot().map_err(Failed::Untouched)?;
-        let on = targets::holding(&snapshot, &job.folder);
+        let on = holding(&snapshot, &job.folder);
         let target = targets::recheck(
             &job.drive,
             &snapshot,

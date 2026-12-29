@@ -38,8 +38,14 @@ jobs:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
         XXPLORER_TEST_ACCOUNT: '1'
       run: |
+        $failed = 0
         cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture an_image_is_written
-        exit $LASTEXITCODE
+        $failed += $LASTEXITCODE
+        $env:XXPLORER_IMAGER_ALLOW_LOOP = Join-Path $env:RUNNER_TEMP 'imager'
+        New-Item -ItemType Directory $env:XXPLORER_IMAGER_ALLOW_LOOP | Out-Null
+        cargo test --locked -p xxplorer --test windows_imager -- --ignored --nocapture --test-threads=1
+        $failed += $LASTEXITCODE
+        exit $failed
       shell: pwsh
     - name: Pictures
       if: success() || failure()

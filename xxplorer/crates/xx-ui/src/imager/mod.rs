@@ -1157,6 +1157,8 @@ impl FlashView {
         let bar = |label: &'static str, text: String, value: Option<f32>| {
             let bar = Bar::new(label, value.unwrap_or_default()).range(0., 1.);
             div()
+                // Every bar of mkit has the same ID, which screen readers need to differ.
+                .id(label)
                 .flex()
                 .flex_col()
                 .gap(px(6.))
