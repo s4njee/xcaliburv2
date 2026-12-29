@@ -220,7 +220,13 @@ Samba advertised NTFS with 1024-byte allocation units. The copy preserved
 `Zone.Identifier` byte for byte and reported dropped attributes. The independent
 `smb_volume_cannot_confirm_durability` test passed: the copy completed and both the
 namespace check and the copy outcome reported unconfirmed durability. The Windows
-SMB server run and CI archive remain pending.
+SMB server was checked in the 2026-12-29 Windows Shares job. Both the Windows and
+Samba probes passed close and reopen, no-replace create and rename, stable file
+identity, hard-link collision handling, interrupted-copy recovery, and a verified
+move back. Both reported unconfirmed namespace durability. Windows SMB preserved
+Mark of the Web byte for byte. The Samba CI share did not store the mark and the
+copy reported the loss. The job uploaded both TSV reports. [Windows Shares
+job](https://github.com/s4njee/xcaliburv2/actions/runs/52513015456/job/162463237478)
 
 The same Samba service also exported a separate 96 MiB test filesystem with strict
 allocation. `a_cross_volume_move_refuses_before_staging_when_clusters_do_not_fit`
