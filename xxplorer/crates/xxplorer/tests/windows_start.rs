@@ -1751,6 +1751,51 @@ fn an_sftp_folder_opens_as_a_drive() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// WIN-N07: a drive that a program makes with WinFsp, as rclone does. `XXPLORER_TEST_DRIVES` begins
+/// with one. It is in the sidebar with the servers, takes a copy, and has no Recycle Bin.
+#[test]
+#[ignore = "needs the drives of the SFTP job, and the machine's own desktop"]
+fn a_drive_that_a_program_makes_takes_files() {
+    let given = std::env::var("XXPLORER_TEST_DRIVES").expect("XXPLORER_TEST_DRIVES");
+    let drive = PathBuf::from(given.split(';').next().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    let there = drive.join("window");
+    fs::create_dir(&work).unwrap();
+    fs::create_dir(&there).unwrap();
+    fs::write(work.join("letter.txt"), "from here").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &work.display().to_string(), 1);
+    press_with_ctrl(b'A'.into());
+    press_with_ctrl(b'C'.into());
+
+    windows.open(&[&there]);
+    let shown = there.display().to_string();
+    windows.counts("the drive", &shown, 0);
+    mouse.wait(&format!("MEMFS ({}:)", &given[..1]), true);
+    press_with_ctrl(b'V'.into());
+    windows.counts("the copy", &shown, 1);
+    let copy = there.join("letter.txt");
+    assert_eq!(fs::read(&copy).unwrap(), b"from here");
+    picture("copied to a drive of a program");
+
+    press_with_ctrl(b'A'.into());
+    press(VK_DELETE);
+    thread::sleep(Duration::from_secs(3));
+    assert!(copy.exists(), "deleted without a question");
+    picture("deleting there");
+    press(VK_TAB);
+    press(VK_TAB);
+    press(VK_RETURN);
+    until("nothing left", 20, || (!copy.exists()).then_some(()));
+    windows.counts("the empty folder", &shown, 0);
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// A picture is converted in the Convert dialog, with the libvips that the user has. The original
 /// goes to the Recycle Bin and comes back with Undo.
 #[test]
