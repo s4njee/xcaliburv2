@@ -283,7 +283,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn preview_leaves_an_online_only_wal_undownloaded() {
+    fn preview_leaves_an_online_only_cloud_wal_undownloaded() {
         let source = tempfile::tempdir().unwrap();
         let original = source.path().join("ledger.sqlite");
         let writer = Connection::open(&original).unwrap();

@@ -123,7 +123,7 @@ fn renames(f: &Fixture) -> Result {
 }
 
 #[test]
-fn tagging_online_only_files_does_not_download_them() -> Result {
+fn tagging_online_only_cloud_files_does_not_download_them() -> Result {
     let f = &fixture()?;
     let want = ["Rechnung".to_owned(), "für Tee".to_owned()];
     for name in ["away.txt", "here.txt", "Album"] {

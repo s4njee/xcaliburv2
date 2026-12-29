@@ -638,7 +638,7 @@ fn search_matches_cloud_names_without_requesting_downloads() {
 
 #[cfg(windows)]
 #[test]
-fn searching_does_not_populate_online_only_folders() {
+fn searching_does_not_populate_online_only_cloud_folders() {
     let root = tempfile::tempdir().unwrap();
     let cloud = xx_winapi::test_cloud::Cloud::new(root.path()).unwrap();
     let online = cloud.unlisted_folder("report folder").unwrap();
