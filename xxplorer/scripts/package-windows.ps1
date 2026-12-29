@@ -2,7 +2,7 @@
 #
 #   scripts\package-windows.ps1 [-Output FOLDER] [-Version 0.1.0] [-NoBuild]
 #
-# It needs WiX 3 and the source from scripts/fetch-libarchive.sh. Nothing is signed (WIN-K02).
+# It needs WiX 3, the Windows SDK and the source from scripts/fetch-libarchive.sh. Nothing is signed (WIN-K02).
 param([string]$Output, [string]$Version, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -21,6 +21,29 @@ function Run {
     if ($LASTEXITCODE) { throw "$program failed ($LASTEXITCODE)" }
 }
 
+# Says in the program's manifest that it can use long paths (WIN-B08). GPUI brings the rest of the
+# manifest inside the program, so this is added to the finished file.
+function AllowLongPaths($program) {
+    Run $mt -nologo "-inputresource:$program;#1" -manifest "$root\xxplorer\packaging\windows\long-paths.manifest" `
+        "-outputresource:$program;#1"
+    $read = "$program.manifest"
+    Run $mt -nologo "-inputresource:$program;#1" "-out:$read"
+    $xml = [xml](Get-Content $read -Raw)
+    Remove-Item $read
+    foreach ($entry in @(
+            @('requestedExecutionLevel', 'level', 'asInvoker'),
+            @('supportedOS', 'Id', '{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}'),
+            @('assemblyIdentity', 'name', 'Microsoft.Windows.Common-Controls'),
+            @('dpiAwareness', '', 'PerMonitorV2'),
+            @('heapType', '', 'SegmentHeap'),
+            @('longPathAware', '', 'true'))) {
+        $name, $attribute, $value = $entry
+        $found = @($xml.SelectNodes("//*[local-name()='$name']") |
+            ForEach-Object { if ($attribute) { $_.GetAttribute($attribute) } else { $_.InnerText.Trim() } })
+        if ($found -notcontains $value) { throw "The manifest of $program lacks $name $value" }
+    }
+}
+
 # The C runtime is built in: a new PC may not have Microsoft's.
 $triple = 'x86_64-pc-windows-msvc'
 if (-not $NoBuild) {
@@ -28,6 +51,10 @@ if (-not $NoBuild) {
     Run cargo build --locked --release --manifest-path "$root\Cargo.toml" -p xxplorer `
         --bin xxplorer --bin xxplorer-thumbnailer --bin xxdu --target $triple --target-dir $target
 }
+
+$mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\mt.exe" |
+    Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1 -ExpandProperty FullName
+if (-not $mt) { throw 'mt.exe of the Windows SDK is missing' }
 
 $files = Join-Path ([IO.Path]::GetTempPath()) "xxplorer-package-$PID"
 New-Item -ItemType Directory $files, $Output -Force | Out-Null
@@ -39,6 +66,9 @@ try {
             throw "$program needs $($Matches[0]), which a new PC may not have"
         }
     }
+    # The thumbnailer has no window and no manifest.
+    AllowLongPaths "$files\xxplorer.exe"
+    AllowLongPaths "$files\xxdu.exe"
     foreach ($license in 'APACHE', 'MIT') {
         Copy-Item "$root\LICENSE-$license" "$files\LICENSE-$license.txt"
     }

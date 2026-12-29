@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, thread};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetPixel, ReleaseDC, SRCCOPY,
@@ -23,11 +23,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_SPACE, VK_TAB, mouse_event,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG,
-    SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SWP_NOACTIVATE, SendMessageTimeoutW,
-    SetCursorPos, SetForegroundWindow, SetWindowPos, SystemParametersInfoW, WM_CLOSE,
-    WM_SETTINGCHANGE,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, PostMessageW,
+    SMTO_ABORTIFHUNG, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SPIF_SENDCHANGE, SWP_NOACTIVATE,
+    SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos, SystemParametersInfoW,
+    WM_CLOSE, WM_SETTINGCHANGE,
 };
 use windows_sys::core::BOOL;
 use xx_core::session::SessionStore;
@@ -1751,6 +1751,52 @@ fn an_sftp_folder_opens_as_a_drive() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// WIN-N06: a computer that announces SMB and SFTP is under Network and in Connect via SFTP, where a
+/// click fills in its address. It goes when it leaves.
+#[test]
+#[ignore = "needs Python, opens a window and takes the keyboard and the mouse"]
+fn a_computer_nearby_is_shown_until_it_leaves() {
+    let name = "Xx made-up box";
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/announce-computer.py");
+    let mut other = Command::new("python")
+        .arg(script)
+        .arg(name)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let mut app = with_the_keyboard(&work);
+    let mouse = Mouse::new(&app);
+    mouse.wait(name, true);
+    picture("computer nearby");
+
+    let mut window = RECT::default();
+    // SAFETY: the app's window.
+    assert_ne!(unsafe { GetWindowRect(mouse.window, &mut window) }, 0);
+    mouse.menu_at((window.right - 200, window.bottom - 200));
+    mouse.click("Tools");
+    mouse.click("Connect via SFTP\u{2026}");
+    mouse.click(&format!("{name}, SFTP"));
+    until("its address", 20, || {
+        (mouse.reader.read(mouse.window).iter())
+            .find(|node| node.value.starts_with("sftp://") && node.value.ends_with(":2022"))
+            .map(|node| println!("{}", node.value))
+    });
+    picture("address filled in");
+    press(VK_ESCAPE);
+
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().success());
+    until("it is gone", 30, || {
+        mouse.find(name, true).is_none().then_some(())
+    });
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// WIN-N07: a drive that a program makes with WinFsp, as rclone does. `XXPLORER_TEST_DRIVES` begins
 /// with one. It is in the sidebar with the servers, takes a copy, and has no Recycle Bin.
 #[test]
@@ -1988,6 +2034,51 @@ fn names_in_every_script_are_drawn() {
     }
     let _app = with_the_keyboard(&folder);
     picture("names");
+}
+
+/// WIN-A01, WIN-A04: Compress, Extract Here and Convert are in the menu of files that they
+/// are for.
+#[test]
+#[ignore = "opens windows, types and takes the mouse"]
+fn the_menu_compresses_and_extracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    let letter = work.join("letter.txt");
+    fs::write(&letter, "dear reader").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    mouse.menu_at(mouse.wait("letter.txt", false));
+    picture("menu compress");
+    assert!(mouse.find("Convert", false).is_none());
+    mouse.click("Compress\u{2026}");
+    mouse.click("ZIP");
+    thread::sleep(Duration::from_millis(700));
+    picture("compress");
+    press(VK_RETURN);
+    windows.counts("the archive", &work.display().to_string(), 2);
+    let names = || -> Vec<String> {
+        let entries = fs::read_dir(&work).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.ends_with(".zip")).collect()
+    };
+    let [archive] = &names()[..] else {
+        panic!("{:?}", names());
+    };
+
+    fs::remove_file(&letter).unwrap();
+    windows.counts("the archive alone", &work.display().to_string(), 1);
+    mouse.menu_at(mouse.wait(archive, false));
+    picture("menu extract");
+    mouse.click("Extract Here");
+    until("the letter is back", 20, || {
+        (fs::read(&letter).ok()? == b"dear reader").then_some(())
+    });
+    picture("extracted from the menu");
+    assert!(app.0.try_wait().unwrap().is_none());
 }
 
 /// WIN-A05: Extract Here with the keyboard, and Undo.

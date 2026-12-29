@@ -40,6 +40,7 @@ mod rights;
 pub mod search_index;
 pub mod secrets;
 pub mod send_to;
+pub mod service_browse;
 pub mod shares;
 pub mod shell_icons;
 pub mod shell_item;
