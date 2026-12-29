@@ -35,6 +35,11 @@ fn unavailable<T>() -> Result<T> {
     })
 }
 
+#[cfg(windows)]
+pub use xx_winapi::drive_dialogs::{
+    Formatted, format as format_dialog, has_tools, tools as tools_dialog,
+};
+
 /// Drives by their letters, `E:`.
 #[cfg(windows)]
 mod windows {

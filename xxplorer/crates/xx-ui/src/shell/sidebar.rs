@@ -1173,9 +1173,9 @@ impl Shell {
                 }
                 // Format… (2026-12-03): removable drives udisks2 knows (diskutil on a Mac,
                 // MAC-D5); the dialog says why when one can't be formatted after all.
-                // Not on Windows yet (WIN-H06).
+                // Windows brings its own dialog, which doesn't take disk images (WIN-H06).
                 if self.attached
-                    && cfg!(not(windows))
+                    && (cfg!(not(windows)) || volume.mount_point.is_some() && !volume.image)
                     && volume.block.is_some()
                     && (volume.removable || volume.can_eject)
                     && (!volume.image || xx_sys::imager::allowed_loop_folder().is_some())
@@ -1504,6 +1504,9 @@ impl Shell {
             ("sb-flash", SidebarItem::Volume(volume)) => self.flash_volume(&volume, None, cx),
             ("sb-save-image", SidebarItem::Volume(volume)) => self.save_drive(&volume, window, cx),
             ("sb-format", SidebarItem::Volume(volume)) => {
+                #[cfg(windows)]
+                self.format_in_windows(volume, cx);
+                #[cfg(not(windows))]
                 self.prompt_format(volume.block, window, cx)
             }
             ("sb-import-photos", SidebarItem::Volume(volume)) => {

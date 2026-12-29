@@ -461,19 +461,59 @@ impl Shell {
 
     pub(super) fn remove_volume_now(&mut self, v: Volume, cx: &mut Context<Self>) {
         let mounts = going_with(&v, cx);
+        self.leave_first(mounts, cx, |this, cx| this.remove_left_volume(v, cx));
+    }
+
+    /// Take every window and terminal out of `mounts`, which they would keep busy, and go on.
+    fn leave_first(
+        &mut self,
+        mounts: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         super::network::leave_volumes(mounts.clone(), cx);
-        // A terminal's shell in it would keep it busy.
         let shells = crate::terminal_panel::leave(&mounts, cx);
         if shells.is_empty() {
-            self.remove_left_volume(v, cx);
+            then(self, cx);
             return;
         }
         let left = cx.background_spawn(async move { shells.wait() });
         cx.spawn(async move |this, cx| {
             left.await;
-            let _ = this.update(cx, |this, cx| this.remove_left_volume(v, cx));
+            let _ = this.update(cx, |this, cx| then(this, cx));
         })
         .detach();
+    }
+
+    /// Windows' own Format dialog (WIN-H06). It asks before it erases anything.
+    #[cfg(windows)]
+    pub(super) fn format_in_windows(&mut self, v: Volume, cx: &mut Context<Self>) {
+        use xx_sys::drives::Formatted;
+        let Some(mount) = v.mount_point.clone() else {
+            return;
+        };
+        let label = v.label.clone();
+        let mounts = vec![mount.clone()];
+        if crate::operations::running_on(&mounts, cx) > 0 {
+            self.status_notice(
+                format!("Couldn't format {label}: a job is still using it"),
+                cx,
+            );
+            return;
+        }
+        self.leave_first(mounts, cx, move |_, cx| {
+            let task = cx.background_spawn(async move { xx_sys::drives::format_dialog(&mount) });
+            cx.spawn(async move |this, cx| {
+                let text = match task.await {
+                    Ok(Formatted::Done) => format!("{label} was formatted"),
+                    Ok(Formatted::Cancelled) => return,
+                    Ok(Formatted::Refused) => format!("Windows can't format {label}"),
+                    Err(error) => format!("Couldn't format {label}: {error}"),
+                };
+                let _ = this.update(cx, |this, cx| this.status_notice(text, cx));
+            })
+            .detach();
+        });
     }
 
     fn remove_left_volume(&mut self, v: Volume, cx: &mut Context<Self>) {
