@@ -1024,7 +1024,7 @@ impl Shell {
                         "Repoint link"
                     },
                     Some(format!(
-                        "“{}” points to {}{}. Undo puts the link back as it was.",
+                        "“{}” points to {}{}. Undo puts it back as it was.",
                         link.file_name().unwrap_or_default().to_string_lossy(),
                         now.display(),
                         if gone { ", which is gone" } else { "" },
@@ -1809,7 +1809,11 @@ impl Shell {
                         {
                             this.load(folder.to_path_buf(), vec![link.clone()], cx);
                         }
-                        let text = format!("Repointed “{name}”");
+                        let text = if is_shortcut(&link) {
+                            format!("Changed where “{name}” leads")
+                        } else {
+                            format!("Repointed “{name}”")
+                        };
                         match last {
                             Some(last) => this.status_undoable(text, last, cx),
                             None => this.status_confirm(text, cx),

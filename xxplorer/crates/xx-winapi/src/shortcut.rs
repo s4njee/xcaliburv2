@@ -227,11 +227,17 @@ mod tests {
 
         // Another target, and back to a file. The rest of a shortcut stays.
         let mut old = fs::read(&links[1])?;
-        for (to, directory) in [(&there, false), (&folder.to_owned(), true), (&gone, false)] {
+        // Windows keeps the mark of a folder if the new target can't be found, so that isn't asked.
+        for (to, directory) in [
+            (&there, Some(false)),
+            (&folder.to_owned(), Some(true)),
+            (&gone, None),
+        ] {
             old = repoint(&old, to)?;
             fs::write(&links[1], &old)?;
             let found = targets(&links[1..2])?.remove(0).unwrap();
-            assert_eq!((&found.path, found.directory), (to, directory));
+            assert_eq!(&found.path, to);
+            assert!(directory.is_none_or(|directory| found.directory == directory));
         }
         assert!(repoint(b"not a shortcut", &there).is_err());
         Ok(())
