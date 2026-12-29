@@ -2,7 +2,7 @@
 #![cfg(windows)]
 
 use std::{ffi::OsStr, fs, io, path::Path, process::Command};
-use xx_ops::{Trash, windows::Dir};
+use xx_ops::{Trash, UndoHistory, windows::Dir};
 
 fn item(dir: &Path, name: &str) -> io::Result<()> {
     fs::write(dir.join(name), b"original payload")
@@ -311,5 +311,43 @@ fn explorer_puts_an_item_back_where_it_was() -> io::Result<()> {
     assert_eq!(back.len(), 1, "{output:?}");
     assert_eq!(fs::read(back[0].path())?, b"original payload");
     assert_eq!(back[0].file_name(), "from xxplorer 7f3a.txt");
+    Ok(())
+}
+
+/// Undo writes down each step on its own. What it couldn't write any more is seen as done, and a
+/// line that was cut off is left out.
+#[test]
+fn an_undo_that_was_cut_off_goes_on() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (work, jobs) = (dir.path().join("work"), dir.path().join("jobs"));
+    fs::create_dir(&work)?;
+    let files: Vec<_> = (0..12).map(|i| work.join(format!("{i}.txt"))).collect();
+    for file in &files {
+        fs::write(file, "x")?;
+    }
+    let (history, trash) = (UndoHistory::new(&jobs), Trash);
+    let (count, errors) = history.trash(&trash, &files);
+    assert!(count == 12 && errors.is_empty(), "{errors:?}");
+    let journal = fs::read_dir(&jobs)?
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.file_name().is_some_and(|name| name != "undo.lock"))
+        .unwrap();
+    let before = fs::read(&journal)?;
+    // Something is in the way of the seventh, so Undo gets as far as that.
+    fs::write(&files[6], "another")?;
+    assert!(history.undo(&trash).is_err());
+    assert!(!files[5].exists() && files[7].exists());
+    fs::remove_file(&files[6])?;
+    // As if only two of the five had been written down, and half of the third.
+    let mut cut = before;
+    cut.extend(b"\ndone 11;\ndone 10;\ndone");
+    fs::write(&journal, cut)?;
+    assert_eq!(history.last_operation().unwrap().unwrap().count, 10);
+    assert_eq!(history.undo(&trash).unwrap(), Some(10));
+    for file in &files {
+        assert_eq!(fs::read(file)?, b"x");
+    }
+    assert_eq!(fs::read_dir(&work)?.count(), 12);
+    assert!(history.last_operation().unwrap().is_none());
     Ok(())
 }

@@ -62,6 +62,7 @@ sevenz-rust2 = { workspace = true, features = ["bzip2", "compress", "deflate", "
 sha2.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_System_Com"] }
 xx-winapi = { workspace = true, features = ["test-cloud"] }
 
 [lints.rust]

@@ -16539,6 +16539,7 @@ dependencies = [
  "tar",
  "tempfile",
  "url",
+ "windows-sys 0.61.2",
  "xs-download",
  "xx-archive",
  "xx-core",
