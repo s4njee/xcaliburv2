@@ -1,13 +1,14 @@
-//! Copies through xs need a mounted server folder, and Windows has none yet: this has the types.
+//! Copies onto and off SFTP folders don't run through xs on Windows yet, only through SFTP: this
+//! has the types.
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
-pub struct Probe(Infallible);
+pub struct Probe;
 
 impl Probe {
     pub fn run(self) -> bool {
-        match self.0 {}
+        false
     }
 }
 

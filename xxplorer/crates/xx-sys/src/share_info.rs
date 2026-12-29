@@ -74,7 +74,6 @@ pub fn space(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// The user an address names (`smb://bob@nas/media` is bob).
-#[cfg_attr(windows, allow(dead_code))]
 fn user_of(address: &str) -> Option<String> {
     let url = url::Url::parse(address).ok()?;
     let user = percent_encoding::percent_decode_str(url.username()).decode_utf8_lossy();
@@ -306,18 +305,28 @@ pub fn folder_address(path: &Path, root: &Path, info: &ShareInfo) -> Option<Stri
     Some(out)
 }
 
-/// Windows' own paths to shares say what they are; nothing is looked up for them yet.
+/// Windows' own paths to shares say what they are. Only xxplorer's own SFTP folders, which are
+/// drives, need looking up.
 #[cfg(windows)]
 pub fn containing(
-    _: &Path,
-    _: &dyn Fn(&Path) -> Option<String>,
+    path: &Path,
+    own: &dyn Fn(&Path) -> Option<String>,
 ) -> Option<(std::path::PathBuf, ShareInfo)> {
-    None
+    let root = xx_winapi::volumes::root_of(path).ok()?;
+    let info = lookup(&root, own)?;
+    Some((root, info))
 }
 
 #[cfg(windows)]
-pub fn lookup(_: &Path, _: &dyn Fn(&Path) -> Option<String>) -> Option<ShareInfo> {
-    None
+pub fn lookup(path: &Path, own: &dyn Fn(&Path) -> Option<String>) -> Option<ShareInfo> {
+    let address = own(path)?;
+    Some(ShareInfo {
+        user: user_of(&address),
+        address: Some(address),
+        protocol: "SFTP",
+        version: None,
+        backend: Backend::Xxplorer,
+    })
 }
 
 /// [`of`] with this machine's mount table.

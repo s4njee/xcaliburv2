@@ -77,6 +77,8 @@ pub(crate) enum FileSystem {
     Fat,
     Exfat,
     Nfs,
+    /// xxplorer's own drives (WIN-N06).
+    Sftp,
     Other,
 }
 
@@ -308,9 +310,9 @@ impl MetadataHandle {
             } else {
                 basic.FileAttributes
             },
-            // NFS keeps none. Windows makes one up from the other dates, so reading a file is
-            // enough to change it.
-            created: if unnumbered || matches!(system, Ok(FileSystem::Nfs)) {
+            // NFS and SFTP keep none. One is made up from the other dates, so writing a file, or
+            // even reading it, is enough to change it.
+            created: if unnumbered || matches!(system, Ok(FileSystem::Nfs | FileSystem::Sftp)) {
                 NO_DATE
             } else {
                 basic.CreationTime
@@ -578,6 +580,8 @@ impl MetadataHandle {
             FileSystem::Fat
         } else if eq_ascii(name, b"NFS") {
             FileSystem::Nfs
+        } else if eq_ascii(name, b"SFTP") {
+            FileSystem::Sftp
         } else {
             FileSystem::Other
         };

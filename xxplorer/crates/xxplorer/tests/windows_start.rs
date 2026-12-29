@@ -1696,6 +1696,61 @@ fn a_file_is_tagged_and_found_by_its_tag() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// An SFTP folder opens as a drive (WIN-N06): the host key is shown first, a copy goes onto it as an
+/// ordinary job, and Disconnect takes it away. `XXPLORER_TEST_SFTP` begins with its address; the
+/// account's `.ssh` has the key.
+#[test]
+#[ignore = "needs a server and WinFsp, opens a window and takes the keyboard and the mouse"]
+fn an_sftp_folder_opens_as_a_drive() {
+    let given = std::env::var("XXPLORER_TEST_SFTP").expect("XXPLORER_TEST_SFTP");
+    let address = format!("{}/window", given.split(';').next().unwrap());
+    let host = url::Url::parse(&address).unwrap();
+    let host = host.host_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let work = xx_core::paths::canonicalize(dir.path())
+        .unwrap()
+        .join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("letter.txt"), "from here").unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&work, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &work.display().to_string(), 1);
+    press_with_ctrl(b'A'.into());
+    press_with_ctrl(b'C'.into());
+
+    windows.open(&[Path::new(&address)]);
+    mouse.wait("Trust and connect", false);
+    picture("host key");
+    mouse.click("Trust and connect");
+    let drive = until("the drive", 30, || {
+        let lines = windows.pipe.locations().ok()?;
+        let place = lines.first()?.split('\t').next()?;
+        (place.len() == 3).then(|| PathBuf::from(place))
+    });
+    mouse.wait(
+        &format!("{host} ({}:)", &drive.to_str().unwrap()[..1]),
+        true,
+    );
+    picture("sftp drive");
+    press_with_ctrl(b'V'.into());
+    let copy = drive.join("letter.txt");
+    until("the copy", 20, || {
+        (fs::read(&copy).ok()? == b"from here").then_some(())
+    });
+    windows.counts("the copy shows", &drive.display().to_string(), 1);
+    picture("copied to sftp");
+
+    mouse.click("Disconnect");
+    until("no drive", 20, || (!drive.exists()).then_some(()));
+    until("another folder", 10, || {
+        let lines = windows.pipe.locations().ok()?;
+        (!lines.first()?.starts_with(drive.to_str()?)).then_some(())
+    });
+    picture("disconnected");
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// A picture is converted in the Convert dialog, with the libvips that the user has. The original
 /// goes to the Recycle Bin and comes back with Undo.
 #[test]
