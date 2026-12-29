@@ -1,5 +1,5 @@
-//! Job-scoped password prompts. Only an explicit successful opt-in crosses
-//! into Secret Service. The engine remains responsible for checking secrets.
+//! Job-scoped password prompts. Only an explicitly saved, verified password
+//! reaches the platform credential store.
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,8 @@ use gpui::{
     prelude::*,
 };
 use xt_core::engine::{
-    job::{JobId, Status},
+    ErrorKind,
+    job::{JobId, JobResult, Status},
     questions::{Answer, QuestionId, QuestionKind, Secret},
 };
 
@@ -17,6 +18,7 @@ use crate::{
     browser::Browser,
     extract_ui::display_path,
     extract_view::{button, checkbox, footer, modal_frame, title_bar},
+    job_ui::JobOperation,
     keyring::{self, ArchiveKey},
     password_input::{Changed, PasswordInput, Submit},
     scale::px,
@@ -24,11 +26,18 @@ use crate::{
     widgets,
 };
 
+const STORE_UNAVAILABLE: &str = if cfg!(windows) {
+    "Windows Credential Manager is not available for this prompt."
+} else {
+    "The desktop keyring is not available for this prompt."
+};
+
 #[derive(Default)]
 pub(crate) struct PasswordFlow {
     prompt: Option<Prompt>,
     batch: Option<(PathBuf, Secret)>,
     inherited_archive: Option<PathBuf>,
+    skipped: bool,
     terminal_synced: bool,
     store: Vec<Save>,
     pub(crate) writing: bool,
@@ -70,6 +79,19 @@ impl PasswordFlow {
 
     pub(crate) fn is_prompting(&self) -> bool {
         self.prompt.is_some()
+    }
+
+    pub(crate) fn was_skipped(&self, result: &JobResult) -> bool {
+        self.skipped
+            && result.status == Status::Failed
+            && result.written.is_empty()
+            && result.failed.is_empty()
+            && result.error.as_ref().is_some_and(|error| {
+                matches!(
+                    error.kind,
+                    ErrorKind::PasswordRequired | ErrorKind::WrongPassword
+                )
+            })
     }
 
     pub(crate) fn clear_before_cancel(&mut self, cx: &mut Context<Browser>) {
@@ -126,7 +148,11 @@ impl Browser {
                 }
                 flow.inherited_archive = None;
                 let store = std::mem::take(&mut flow.store);
-                if self.use_keyring && success && !store.is_empty() {
+                if self.use_keyring
+                    && keyring::UNAVAILABLE.is_none()
+                    && success
+                    && !store.is_empty()
+                {
                     flow.writing = true;
                     stores.push((card.id, store));
                 }
@@ -154,6 +180,7 @@ impl Browser {
                 continue;
             }
             flow.clear_prompt(cx);
+            flow.skipped = false;
             // A subsequent question for the same archive may be for an
             // independently encrypted member. Persist only the last
             // explicitly chosen password that survives verification.
@@ -202,17 +229,16 @@ impl Browser {
                 managing: None,
                 _subscriptions: [change, submit],
             });
-            if self.use_keyring {
-                lookups.push((job, id, archive.clone(), *attempt == 1));
-            }
+            lookups.push((job, id, archive.clone(), *attempt == 1));
         }
+        let lookup_keyring = self.use_keyring && keyring::UNAVAILABLE.is_none() && !cfg!(test);
         for (job, id, archive, try_saved) in lookups {
             cx.spawn(async move |this, cx| {
-                let found = if cfg!(any(test, target_os = "macos")) {
-                    None
-                } else {
+                let found = if lookup_keyring {
                     cx.background_spawn(async move { keyring::lookup(&archive, try_saved).await })
                         .await
+                } else {
+                    None
                 };
                 let _ = this.update(cx, |this, cx| {
                     this.password_lookup_ready(job, id, found, cx)
@@ -235,8 +261,14 @@ impl Browser {
                     if let Some(card) = this.jobs.cards.iter_mut().find(|card| card.id == job) {
                         card.passwords.writing = false;
                         if !saved {
-                            card.error =
-                                Some("Could not save the password to the desktop keyring.".into());
+                            card.error = Some(
+                                if cfg!(windows) {
+                                    "Could not save the password in Windows Credential Manager."
+                                } else {
+                                    "Could not save the password to the desktop keyring."
+                                }
+                                .into(),
+                            );
                             this.notice = card.error.clone();
                         }
                         cx.notify();
@@ -254,9 +286,7 @@ impl Browser {
         found: Option<keyring::Lookup>,
         cx: &mut Context<Self>,
     ) {
-        if !self.use_keyring {
-            return;
-        }
+        let found = found.filter(|_| self.use_keyring && keyring::UNAVAILABLE.is_none());
         let Some(card) = self.jobs.cards.iter_mut().find(|card| card.id == job) else {
             return;
         };
@@ -397,6 +427,7 @@ impl Browser {
         prompt.field.update(cx, |field, cx| drop(field.take(cx)));
         let result = self.jobs.runner.answer(id, question, Answer::Skip);
         if let Some(card) = self.jobs.shown_mut() {
+            card.passwords.skipped = result.is_ok();
             if let Some(prompt) = &mut card.passwords.prompt {
                 prompt.answered = result.is_ok();
             }
@@ -408,7 +439,7 @@ impl Browser {
     }
 
     fn manage_passwords(&mut self, remove: bool, cx: &mut Context<Self>) {
-        if !self.use_keyring {
+        if !self.use_keyring || keyring::UNAVAILABLE.is_some() {
             return;
         }
         let Some(card) = self.jobs.shown_mut() else {
@@ -486,7 +517,7 @@ impl Browser {
         let frame = div().size_full().flex().flex_col().child(header);
         let content = if let Some(managing) = prompt.managing {
             let copy = match managing {
-                Management::Loading => "Checking the desktop keyring…".into(),
+                Management::Loading => "Checking for saved passwords…".into(),
                 Management::Count(0) => "No saved passwords for this archive.".into(),
                 Management::Count(1) => "One password is saved for this archive.".into(),
                 Management::Count(count) => {
@@ -519,19 +550,23 @@ impl Browser {
                     )),
             )
         } else {
+            let action = if matches!(card.operation, JobOperation::Test) {
+                "test"
+            } else {
+                "extract"
+            };
             let message = prompt.member.as_ref().map_or_else(
                 || format!("{name} is encrypted. Enter the archive password to continue."),
                 |entry| {
                     format!(
-                        "{name} is encrypted. Enter its password to extract {}.",
+                        "{name} is encrypted. Enter its password to {action} {}.",
                         archive_label(entry)
                     )
                 },
             );
             let ready = !prompt.answered;
             let keyring_ready = prompt.key.is_some() && ready;
-            let unavailable =
-                (!keyring_ready).then_some("The desktop keyring is not available for this prompt.");
+            let unavailable = (!keyring_ready).then_some(STORE_UNAVAILABLE);
             let shown = prompt.field.read(cx).revealed();
             let unlock_enabled = ready && !prompt.field.read(cx).is_empty();
             frame
@@ -642,7 +677,11 @@ impl Browser {
                                 ))
                                 .child(checkbox(
                                     "password-save",
-                                    "Save to keyring",
+                                    if cfg!(windows) {
+                                        "Save this password in Windows Credential Manager"
+                                    } else {
+                                        "Save to keyring"
+                                    },
                                     prompt.save,
                                     unavailable,
                                     p,
@@ -683,7 +722,7 @@ impl Browser {
                                     p,
                                 ),
                                 "Saved passwords…",
-                                "The desktop keyring is not available for this prompt.",
+                                STORE_UNAVAILABLE,
                             )
                             .into_any_element()
                         })

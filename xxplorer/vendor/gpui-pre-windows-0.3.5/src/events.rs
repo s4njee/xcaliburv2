@@ -802,6 +802,7 @@ impl WindowsWindowInner {
 
     fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
         let activated = wparam.loword() > 0;
+        self.state.last_activation.set(Some(activated));
 
         let events = self
             .state

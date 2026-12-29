@@ -16,10 +16,57 @@ use crate::progress::Phase;
 use crate::progress::Progress;
 use crate::tarball;
 use crate::{Error, ErrorKind};
+use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+// File-type bits in the archive headers, independent of the host C runtime's file types.
+pub(crate) const MODE_TYPE: u32 = 0o170000;
+pub(crate) const MODE_FILE: u32 = 0o100000;
+pub(crate) const MODE_DIR: u32 = 0o040000;
+pub(crate) const MODE_LINK: u32 = 0o120000;
+
+/// Recover the stored archive bytes of an internal path (see `platform::os_str`).
+pub(crate) fn member_bytes(name: &OsStr) -> Cow<'_, [u8]> {
+    #[cfg(unix)]
+    return Cow::Borrowed(name.as_encoded_bytes());
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        if let Some(text) = name.to_str() {
+            return Cow::Borrowed(text.as_bytes());
+        }
+        let mut bytes = Vec::new();
+        for unit in char::decode_utf16(name.encode_wide()) {
+            match unit {
+                Ok(c) => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                Err(e) if (0xdc80..=0xdcff).contains(&e.unpaired_surrogate()) => {
+                    bytes.push(e.unpaired_surrogate() as u8);
+                }
+                Err(_) => return Cow::Borrowed(name.as_encoded_bytes()),
+            }
+        }
+        Cow::Owned(bytes)
+    }
+}
+
+/// Write member separators in the portable archive spelling.
+pub(crate) fn stored_member_bytes(path: &Path) -> Cow<'_, [u8]> {
+    let bytes = member_bytes(path.as_os_str());
+    #[cfg(windows)]
+    if bytes.contains(&b'\\') {
+        return Cow::Owned(
+            bytes
+                .iter()
+                .map(|&c| if c == b'\\' { b'/' } else { c })
+                .collect(),
+        );
+    }
+    bytes
+}
 
 /// An archive format: a container, and for tar its compression filter.
 ///
@@ -593,7 +640,7 @@ pub fn visit(
     path: &Path,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
-    visit_impl(path, None, None, false, false, |_| true, visitor)
+    visit_impl(path, None, None, VisitMode::Contents, |_| true, visitor)
 }
 
 /// Visit members using the name bytes stored in the archive.
@@ -602,7 +649,7 @@ pub fn visit_stored(
     path: &Path,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
-    visit_impl(path, None, None, true, false, |_| true, visitor)
+    visit_impl(path, None, None, VisitMode::StoredNames, |_| true, visitor)
 }
 
 pub(crate) fn visit_with_progress(
@@ -627,8 +674,7 @@ pub(crate) fn visit_with_progress_hint(
         path,
         file,
         progress.is_active().then_some((progress, phase, hint)),
-        false,
-        false,
+        VisitMode::Contents,
         |_| true,
         visitor,
     )
@@ -646,8 +692,7 @@ pub(crate) fn visit_selected(
         progress
             .is_active()
             .then_some((progress, Phase::Reading, None)),
-        false,
-        false,
+        VisitMode::Contents,
         include,
         visitor,
     )
@@ -668,11 +713,39 @@ pub(crate) fn visit_past_damage(
         progress
             .is_active()
             .then_some((progress, Phase::Reading, None)),
-        false,
-        true,
+        VisitMode::Salvage,
         include,
         visitor,
     )
+}
+
+/// Walk every selected member and require the archive's structural end records.
+pub(crate) fn visit_integrity(
+    path: &Path,
+    file: Option<File>,
+    progress: &Progress,
+    keep_going: bool,
+    include: impl FnMut(&Entry) -> bool,
+    visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
+) -> Result<()> {
+    visit_impl(
+        path,
+        file,
+        progress
+            .is_active()
+            .then_some((progress, Phase::Reading, None)),
+        VisitMode::Integrity { keep_going },
+        include,
+        visitor,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum VisitMode {
+    Contents,
+    StoredNames,
+    Salvage,
+    Integrity { keep_going: bool },
 }
 
 /// An archive, opened for reading once.
@@ -742,7 +815,8 @@ impl Stream {
     /// Copy it to a temporary file that has no name.
     pub fn spool(mut self, progress: Option<(&Progress, Option<u64>)>) -> Result<File> {
         use std::io::Seek;
-        let mut spool = tempfile::tempfile().context("creating a temporary copy of the archive")?;
+        let mut spool = crate::platform::temporary_file()
+            .context("creating a temporary copy of the archive")?;
         match progress {
             Some((progress, hint)) => {
                 progress.begin(hint, Phase::Reading);
@@ -780,8 +854,7 @@ fn visit_impl(
     path: &Path,
     file: Option<File>,
     report: Option<(&Progress, Phase, Option<u64>)>,
-    stored_names: bool,
-    past_damage: bool,
+    mode: VisitMode,
     include: impl FnMut(&Entry) -> bool,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
@@ -819,15 +892,14 @@ fn visit_impl(
             Arc::new(age.seekable()?),
             format,
             report,
-            stored_names,
-            past_damage,
+            mode,
             include,
             visitor,
         );
     }
     let mut format = Format::detect(&prefix);
     if format == Format::Tar(Filter::None) && input.get_ref().metadata()?.is_file() {
-        use std::os::unix::fs::FileExt;
+        use crate::platform::FileReadAt as _;
         let len = input.get_ref().metadata()?.len();
         if read_only_disk(len, |at, buf| input.get_ref().read_at(buf, at))? {
             format = Format::ReadOnly;
@@ -865,16 +937,7 @@ fn visit_impl(
     if format == Format::SevenZip {
         source = behind_program(&source)?;
     }
-    visit_container(
-        path,
-        source,
-        format,
-        report,
-        stored_names,
-        past_damage,
-        include,
-        visitor,
-    )
+    visit_container(path, source, format, report, mode, include, visitor)
 }
 
 /// Visit the members of an archive that has to be read at any offset.
@@ -884,11 +947,22 @@ fn visit_container(
     source: Arc<dyn ArchiveSource>,
     format: Format,
     report: Option<(&Progress, Phase, Option<u64>)>,
-    stored_names: bool,
-    past_damage: bool,
+    mode: VisitMode,
     include: impl FnMut(&Entry) -> bool,
     visitor: impl FnMut(&Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
+    if format == Format::Zip && matches!(mode, VisitMode::Integrity { .. }) {
+        // Libarchive can read local ZIP records without seeing a complete central
+        // directory. That is useful for salvage, but cannot certify an archive.
+        let mut input = crate::browse::source::Cursor::whole(source.clone());
+        crate::browse::check_zip_end(&mut input, source.len())
+            .map_err(|error| error.in_archive(path))?;
+    }
+    let stored_names = matches!(mode, VisitMode::StoredNames);
+    let past_damage = matches!(
+        mode,
+        VisitMode::Integrity { keep_going: true } | VisitMode::Salvage
+    );
     let native = match format {
         Format::Tar(_) => unreachable!("tar is read as a stream"),
         Format::Zip => Container::Zip,

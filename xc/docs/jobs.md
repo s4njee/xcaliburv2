@@ -26,6 +26,7 @@ so a GUI can persist its queue or hand a job to a worker process:
 | `Compress { input, output, format, level, overwrite }` | Compresses one stream. | `Compressed { format }` |
 | `Decompress { input, output, overwrite }` | Decompresses one stream, detecting the codec. | `Decompressed { format }` |
 | `Edit { archive, add, add_as, remove, rename }` | Removes members, gives some new names and adds files, in this order. Tar, ZIP and 7z. | `Edited { format, entries }` |
+| `CheckedEdit` | Applies a verified edit against the file revision an archive browser opened. Build it with `CheckedEdit::new(&index, edit)`. | `Edited { format, entries }` |
 
 Options a request leaves out take their defaults: `false`, `0` or none. An
 input path of `-` is standard input. An output path of `-`, and
@@ -43,6 +44,11 @@ and attributes, and a ZIP keeps its comment, which `comment` changes. What the w
 such as user names and members' comments, is in `limitations`. An edit is refused for an archive that has
 a manifest or a password of its own, holds special files, or is in several volumes. For an archive with a
 manifest, use `xc add`, `rm` and `mv`.
+
+`CheckedEdit` compares the file it opens and the path it is about to replace with the
+browser's original file identity, size and timestamps. A mismatch returns
+`SourceChanged`. The edit always rereads and verifies its staged output before
+publication. On Windows, release browsing handles before starting the job.
 
 An archive inside age is changed inside it, and whoever could open it can open the new one. A manifest
 inside, padding and ASCII armour stay. A job opens age files with the keys of the thread that starts it
@@ -165,6 +171,21 @@ reported before archive publication.
 behavior against the selected writer. XZ accepts a dictionary size,
 experimental bzip3 accepts a block size, and seekable tar.zst accepts a
 compression-thread cap.
+
+For a split ZIP or 7z, set `CreateEncoding::volume_size` to the maximum
+bytes per part and use `OverwritePolicy::Refuse`. The archive path supplies
+the stem and format extension, for example `backup.7z`. The job writes
+`backup.7z.001` onward and records each part in `JobResult::written` in
+volume order. The destination must support xc's recovery journal. Existing
+parts are protected, and a retry recovers an interrupted publication before
+checking the destination. Call `Test` on the first volume to test the set.
+
+For a password-protected ZIP or 7z, set `CreateEncoding::encrypt_with_password`
+and pass a separate `questions::Secret` to `Engine::start_with_password`.
+The engine verifies the staged archive before publishing it. ZIP member
+names and metadata remain visible. 7z also encrypts the headers. A
+serialized request records the encryption choice and requires a password
+again when run.
 
 `CreateEncoding::reproducible` makes a tar or ZIP that is identical for the same names, contents and
 permissions, as `xc create --reproducible` does. `rar` names the RARLAB program for a RAR archive, and

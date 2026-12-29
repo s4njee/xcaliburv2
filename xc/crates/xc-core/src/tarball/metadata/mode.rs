@@ -1,5 +1,4 @@
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 
 const ALL: u32 = 0o7777;
 const SET_ID: u32 = 0o6000;
@@ -34,7 +33,7 @@ pub struct Mode {
 
 impl Mode {
     pub fn parse(input: &OsStr) -> Option<Self> {
-        let mut input = input.as_bytes();
+        let mut input = input.as_encoded_bytes();
         let mut changes = Vec::new();
         if input.first().is_some_and(u8::is_ascii_digit) {
             let digits = input.len();

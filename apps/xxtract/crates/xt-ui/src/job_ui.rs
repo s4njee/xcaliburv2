@@ -1,10 +1,11 @@
 //! Live archive jobs and their in-window progress and question surfaces.
 
+#[cfg(target_os = "linux")]
+use crate::desktop_jobs::{self, Tracker};
 use crate::{
     bb::{self, Button, Progress, ProgressStyle},
     browser::Browser,
-    desktop_jobs::{self, Tracker},
-    extract_ui::display_path,
+    extract_ui::{Prepared, display_path},
     extract_view::{action, button, caption, checkbox, footer, marked_title_bar, modal_frame},
     info_ui::{InfoPage, TestTarget},
     password_ui::PasswordFlow,
@@ -24,8 +25,11 @@ use std::{
 use xt_core::{
     engine::{
         job::{JobId, Limitation, Request, Status, Test},
-        questions::{Answer, Conflict, QuestionId, QuestionKind, Resolution, Scope},
+        questions::{
+            Action, Answer, Conflict, QuestionId, QuestionKind, Resolution, Scope, Secret,
+        },
     },
+    extraction::DestinationReservation,
     fmt,
     job_log::Recorder,
     jobs::{JobRunner, JobView, LogLine, LogTag, XcRunner},
@@ -35,6 +39,17 @@ use xt_core::{
         CreatedArchive, TrashBatch, TrashPolicy, TrashSource, extracted_everything_requested,
         safe_creation, safe_verification,
     },
+};
+
+pub(crate) const TRASH_DESTINATION: &str = if cfg!(windows) {
+    "the Recycle Bin"
+} else {
+    "Trash"
+};
+const MOVE_TO_TRASH: &str = if cfg!(windows) {
+    "Move to Recycle Bin"
+} else {
+    "Move to Trash"
 };
 
 #[derive(Default)]
@@ -51,13 +66,18 @@ enum JobTrash {
 pub(crate) enum CreateStep {
     #[default]
     None,
-    Verify(Option<TrashBatch>),
+    Verify(CreateVerification),
     Preparing,
     Testing(Option<VerifiedSources>),
     Verified,
     OfferTrash(VerifiedSources),
     MovingSources,
     SourcesMoved,
+}
+
+pub(crate) struct CreateVerification {
+    pub(crate) originals: Option<TrashBatch>,
+    pub(crate) already_verified: bool,
 }
 
 pub(crate) struct VerifiedSources {
@@ -71,6 +91,7 @@ pub(crate) enum JobOperation {
     Decompress,
     Create,
     Convert,
+    Edit,
     Test,
 }
 
@@ -83,7 +104,9 @@ impl JobOperation {
             }
             Request::Decompress(r) => (Self::Decompress, &r.input, &r.output),
             Request::Create(r) => (Self::Create, &r.archive, &r.archive),
+            Request::CreateMapped(r) => (Self::Create, &r.archive, &r.archive),
             Request::Convert(r) => (Self::Convert, &r.archive, &r.output),
+            Request::CheckedEdit(r) => (Self::Edit, &r.edit.archive, &r.edit.archive),
             Request::Test(r) => (Self::Test, &r.archive, &r.archive),
             _ => return None,
         })
@@ -95,16 +118,19 @@ impl JobOperation {
             Self::Decompress => "Decompressing",
             Self::Create => "Creating",
             Self::Convert => "Converting",
+            Self::Edit => "Editing",
             Self::Test => "Testing",
         }
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn noun(self) -> &'static str {
         match self {
             Self::Extract => "Extraction",
             Self::Decompress => "Decompression",
             Self::Create => "Archive creation",
             Self::Convert => "Conversion",
+            Self::Edit => "Archive edit",
             Self::Test => "Archive test",
         }
     }
@@ -115,6 +141,7 @@ impl JobOperation {
             Self::Decompress => "processed",
             Self::Create => "processed",
             Self::Convert => "processed",
+            Self::Edit => "processed",
             Self::Test => "checked",
         }
     }
@@ -125,6 +152,7 @@ impl JobOperation {
             Self::Decompress => "Decompression progress",
             Self::Create => "Archive creation progress",
             Self::Convert => "Conversion progress",
+            Self::Edit => "Archive edit progress",
             Self::Test => "Archive test progress",
         }
     }
@@ -173,10 +201,11 @@ pub(crate) struct JobCard {
     pub(crate) view: JobView,
     pub(crate) test_target: Option<TestTarget>,
     request: Arc<Request>,
-    operation: JobOperation,
+    pub(crate) operation: JobOperation,
     name: String,
     target: PathBuf,
-    folder: PathBuf,
+    pub(crate) folder: PathBuf,
+    reservation: Option<DestinationReservation>,
     archive: PathBuf,
     start: Instant,
     open_when_done: bool,
@@ -192,11 +221,29 @@ pub(crate) struct JobCard {
     trash: JobTrash,
     create_step: CreateStep,
     pub(crate) passwords: PasswordFlow,
+    #[cfg(target_os = "linux")]
     desktop: Option<Tracker>,
     estimate: Option<(u64, u64)>,
 }
 
 impl JobCard {
+    pub(crate) fn skipped_password(&self) -> bool {
+        self.view
+            .result
+            .as_deref()
+            .is_some_and(|result| self.passwords.was_skipped(result))
+    }
+
+    fn status_label(&self, status: Status) -> &'static str {
+        match status {
+            Status::Succeeded => "Complete",
+            Status::Partial => "Completed with errors",
+            Status::Cancelled => "Cancelled",
+            Status::Failed if self.skipped_password() => "Skipped",
+            Status::Failed => "Failed",
+        }
+    }
+
     fn mark_cancelling(&mut self, cx: &mut Context<Browser>) {
         self.stop_requested = true;
         self.passwords.clear_before_cancel(cx);
@@ -210,12 +257,27 @@ impl JobCard {
         self.view.status().is_none() || matches!(self.create_step, CreateStep::Preparing)
     }
 
+    #[cfg(windows)]
+    fn waiting_for_answer(&self) -> bool {
+        self.view.status().is_none() && !self.stop_requested && self.view.pending_question.is_some()
+    }
+
     fn offers_trash(&self) -> bool {
         matches!(self.trash, JobTrash::Ask(_))
             || matches!(self.create_step, CreateStep::OfferTrash(_))
     }
 
+    fn desktop_finishing(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.desktop.as_ref().is_some_and(Tracker::finishing)
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
     fn report_desktop_progress(&mut self) {
+        #[cfg(target_os = "linux")]
         if let Some(desktop) = &mut self.desktop {
             desktop.progress(|| {
                 let meter = &self.view.meter;
@@ -243,8 +305,7 @@ impl Jobs {
                 || matches!(card.trash, JobTrash::Moving)
                 || matches!(card.create_step, CreateStep::MovingSources)
                 || card.passwords.writing
-                || (card.view.status().is_some()
-                    && card.desktop.as_ref().is_some_and(Tracker::finishing))
+                || (card.view.status().is_some() && card.desktop_finishing())
         })
     }
 
@@ -266,12 +327,32 @@ impl Jobs {
 impl Browser {
     pub(crate) fn launch_extraction(
         &mut self,
-        launch: JobLaunch,
+        launch: Prepared<JobLaunch>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(message) = self.launch_job(launch, window, cx) {
+        if let Err(message) = self.launch_reserved_job(launch, window, cx) {
             self.extract_error(message, cx);
+        }
+    }
+
+    pub(crate) fn launch_reserved_job(
+        &mut self,
+        (launch, reservation): Prepared<JobLaunch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match self.start_card(launch, None, true, window, cx) {
+            Ok(id) => {
+                if let Some(card) = self.jobs.cards.iter_mut().find(|card| card.id == id) {
+                    card.reservation = reservation;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                release_reservation(reservation, cx);
+                Err(error)
+            }
         }
     }
 
@@ -281,23 +362,46 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.start_card(launch, true, window, cx).map(|_| ())
+        self.launch_job_with_password(launch, None, window, cx)
+    }
+
+    pub(crate) fn launch_job_with_password(
+        &mut self,
+        launch: JobLaunch,
+        password: Option<Secret>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.start_card(launch, password, true, window, cx)
+            .map(|_| ())
     }
 
     fn start_card(
         &mut self,
         launch: JobLaunch,
+        password: Option<Secret>,
         show: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<JobId, String> {
         let (operation, archive, target) =
             JobOperation::for_request(&launch.request).ok_or("Unsupported archive job")?;
-        let id = self
-            .jobs
-            .runner
-            .start(launch.request.clone())
-            .map_err(|error| UserMessage::for_error(archive, &error).body)?;
+        let first_volume = match &launch.request {
+            Request::CreateMapped(create) if create.encoding.volume_size.is_some() => {
+                Some(xt_core::engine::browse::volumes::piece_name(archive, 1))
+            }
+            _ => None,
+        };
+        let archive = first_volume.as_deref().unwrap_or(archive);
+        let target = first_volume.as_deref().unwrap_or(target);
+        let id = match password {
+            Some(password) => self
+                .jobs
+                .runner
+                .start_with_password(launch.request.clone(), password),
+            None => self.jobs.runner.start(launch.request.clone()),
+        }
+        .map_err(|error| UserMessage::for_error(archive, &error).body)?;
         if matches!(operation, JobOperation::Extract) {
             tracing::trace!(target: "xxtract::progress", job = id.0, "extraction started");
         }
@@ -329,6 +433,7 @@ impl Browser {
             view.record_log(output);
             (Some(path), Some(recorder))
         });
+        #[cfg(target_os = "linux")]
         let desktop = (!cfg!(test)).then(|| {
             let (tracker, events) = Tracker::spawn(
                 operation,
@@ -358,7 +463,7 @@ impl Browser {
                 || matches!(card.trash, JobTrash::Moving)
                 || matches!(card.create_step, CreateStep::MovingSources)
                 || card.passwords.writing
-                || card.desktop.as_ref().is_some_and(Tracker::finishing)
+                || card.desktop_finishing()
         });
         self.jobs.cards.push(JobCard {
             id,
@@ -369,6 +474,7 @@ impl Browser {
             name: launch.name,
             target,
             folder,
+            reservation: None,
             archive,
             start,
             open_when_done: launch.open_when_done,
@@ -386,6 +492,7 @@ impl Browser {
             }),
             create_step: launch.create_step,
             passwords: PasswordFlow::default(),
+            #[cfg(target_os = "linux")]
             desktop,
             estimate: launch.estimate,
         });
@@ -430,8 +537,12 @@ impl Browser {
         let mut trash = Vec::new();
         let mut verify = Vec::new();
         let mut test_reports = Vec::new();
+        let mut edited_archives = Vec::new();
+        #[cfg(windows)]
+        let standalone_batch = self.standalone_has_summary();
         for card in &mut self.jobs.cards {
             if card.view.status().is_some() {
+                #[cfg(target_os = "linux")]
                 if card
                     .desktop
                     .as_ref()
@@ -459,7 +570,14 @@ impl Browser {
                 let scroll = card.log_scroll.0.borrow();
                 scroll.base_handle.max_offset().y + scroll.base_handle.offset().y <= px(18.)
             };
+            #[cfg(windows)]
+            let was_waiting = card.waiting_for_answer();
             card.view.apply(updates, Instant::now());
+            #[cfg(windows)]
+            {
+                // Offscreen job overlays still need to update the browser's attention control.
+                browser_updated |= was_waiting != card.waiting_for_answer();
+            }
             if follow_log && !card.view.log().is_empty() {
                 card.log_scroll
                     .scroll_to_item(card.view.log().len() - 1, ScrollStrategy::Bottom);
@@ -469,15 +587,25 @@ impl Browser {
                 // Terminal jobs change the archive browser's notice and active count.
                 browser_updated = true;
                 let status = result.status;
+                if matches!(card.operation, JobOperation::Edit) {
+                    edited_archives.push(card.archive.clone());
+                }
+                if status != Status::Succeeded {
+                    release_reservation(card.reservation.take(), cx);
+                } else {
+                    card.reservation = None;
+                }
                 let followup = std::mem::take(&mut card.create_step);
                 // The result can already be in flight when the user asks to stop.
                 let continue_job = !card.stop_requested && !self.jobs.quit_after_cancel;
-                let will_verify = matches!(&followup, CreateStep::Verify(_))
+                #[cfg(any(target_os = "linux", windows))]
+                let will_verify = matches!(&followup, CreateStep::Verify(verification) if !verification.already_verified)
                     && status == Status::Succeeded
                     && continue_job;
                 if matches!(card.operation, JobOperation::Extract) {
                     tracing::trace!(target: "xxtract::progress", job = card.id.0, ?status, "extraction finished");
                 }
+                #[cfg(target_os = "linux")]
                 if let Some(desktop) = &card.desktop {
                     desktop.finish(match status {
                         Status::Succeeded if will_verify => desktop_jobs::Outcome::Continued,
@@ -486,6 +614,21 @@ impl Browser {
                         Status::Cancelled => desktop_jobs::Outcome::Cancelled,
                         Status::Failed => desktop_jobs::Outcome::Failed,
                     });
+                }
+                #[cfg(windows)]
+                if continue_job && !will_verify && !standalone_batch {
+                    use crate::desktop_jobs_windows::{self, ResultLocation};
+                    let location = if matches!(card.operation, JobOperation::Extract) {
+                        ResultLocation::Folder(card.folder.clone())
+                    } else {
+                        ResultLocation::Item(card.target.clone())
+                    };
+                    let operation = if matches!(&followup, CreateStep::Testing(_)) {
+                        JobOperation::Create
+                    } else {
+                        card.operation
+                    };
+                    desktop_jobs_windows::completed(operation.noun(), status, location, cx);
                 }
                 if let Some(recorder) = &mut card.recorder {
                     recorder.finish(card.request.clone(), result.clone());
@@ -499,18 +642,31 @@ impl Browser {
                     ));
                 }
                 card.confirm_cancel = false;
-                self.notice = Some(format!("{} · {}", card.name, status_label(status)));
+                self.notice = Some(format!("{} · {}", card.name, card.status_label(status)));
                 match followup {
-                    CreateStep::Verify(originals) if will_verify => {
-                        let (originals, note) = if originals.is_some() && !safe_creation(result) {
+                    CreateStep::Verify(verification)
+                        if status == Status::Succeeded && continue_job =>
+                    {
+                        let (originals, note) = if verification.originals.is_some()
+                            && !safe_creation(result)
+                        {
                             (None, Some("The originals were kept because creation reported warnings or skipped entries.".into()))
                         } else {
-                            (originals, None)
+                            (verification.originals, None)
                         };
-                        card.create_step = CreateStep::Preparing;
-                        self.notice = Some(format!("{} · Verifying", card.name));
-                        verify.push((card.id, card.archive.clone(), originals, note));
-                        continue;
+                        if verification.already_verified && originals.is_none() {
+                            card.create_step = CreateStep::Verified;
+                            card.error = note;
+                        } else {
+                            card.create_step = CreateStep::Preparing;
+                            self.notice = Some(format!("{} · Verifying", card.name));
+                            let verification = CreateVerification {
+                                originals,
+                                ..verification
+                            };
+                            verify.push((card.id, card.archive.clone(), verification, note));
+                            continue;
+                        }
                     }
                     CreateStep::Testing(originals) => {
                         if safe_verification(result) {
@@ -565,11 +721,14 @@ impl Browser {
         for (id, source) in trash {
             self.move_job_archive(id, source, window, cx);
         }
-        for (id, archive, originals, note) in verify {
-            self.prepare_create_test(id, archive, originals, note, window, cx);
+        for (id, archive, verification, note) in verify {
+            self.prepare_create_test(id, archive, verification, note, window, cx);
         }
         for (id, target, result, interrupted) in test_reports {
             self.record_archive_test(id, target, result, interrupted, cx);
+        }
+        for archive in edited_archives {
+            self.reload_edited_archive(&archive, cx);
         }
         self.sync_password_flows(window, cx);
         if hide {
@@ -582,6 +741,8 @@ impl Browser {
             self.overlay.update(cx, |_, cx| cx.notify());
         }
         let busy = self.jobs.busy() != 0 || self.jobs.saving();
+        #[cfg(windows)]
+        crate::desktop_jobs_windows::progress(window, self.taskbar_progress(), cx);
         if !busy {
             self.jobs.polling = false;
             if (self.jobs.quit_after_cancel || self.jobs.quit_after_save)
@@ -605,17 +766,45 @@ impl Browser {
         busy
     }
 
+    #[cfg(windows)]
+    pub(crate) fn taskbar_progress(&self) -> xx_winapi::taskbar::Progress {
+        use xx_winapi::taskbar::Progress;
+
+        let fraction = |card: &JobCard| {
+            card.view
+                .counts(card.estimate)
+                .percent()
+                .map(|value| f64::from(value) / 100.0)
+        };
+        if let Some(card) = self
+            .jobs
+            .cards
+            .iter()
+            .find(|card| card.waiting_for_answer())
+        {
+            return Progress::Paused(fraction(card).filter(|part| *part > 0.0));
+        }
+        let mut active = self.jobs.cards.iter().filter(|card| card.active());
+        match (active.next(), active.next()) {
+            (None, _) => Progress::None,
+            (Some(card), None) if card.view.status().is_none() => {
+                fraction(card).map_or(Progress::Unknown, Progress::Part)
+            }
+            _ => Progress::Unknown,
+        }
+    }
+
     fn prepare_create_test(
         &mut self,
         id: JobId,
         archive: PathBuf,
-        originals: Option<TrashBatch>,
+        verification: CreateVerification,
         mut note: Option<String>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
         cx.spawn_in(window, async move |this, cx| {
-            let guarded = if let Some(originals) = originals {
+            let guarded = if let Some(originals) = verification.originals {
                 let path = archive.clone();
                 match cx.background_spawn(async move { CreatedArchive::capture(&path) }).await {
                     Ok(archive) => Some(VerifiedSources { originals, archive }),
@@ -630,6 +819,12 @@ impl Browser {
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(parent) = this.jobs.cards.iter_mut().find(|card| card.id == id
                     && matches!(card.create_step, CreateStep::Preparing)) else { return };
+                if verification.already_verified {
+                    parent.create_step = guarded.map_or(CreateStep::Verified, CreateStep::OfferTrash);
+                    parent.error = note;
+                    cx.notify();
+                    return;
+                }
                 parent.create_step = CreateStep::None;
                 let show = Some(id) == this.jobs.shown;
                 let close_when_done = parent.close_when_done;
@@ -642,7 +837,7 @@ impl Browser {
                     trash: None,
                     create_step: CreateStep::Testing(guarded),
                 };
-                match this.start_card(launch, show, window, cx) {
+                match this.start_card(launch, None, show, window, cx) {
                     Ok(test_id) => {
                         if let Some(test) = this.jobs.cards.iter_mut().find(|card| card.id == test_id) {
                             test.close_when_done = close_when_done;
@@ -684,9 +879,15 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let (moved, outcome) = cx
                 .background_spawn(async move {
-                    guarded
-                        .originals
-                        .move_checked(&guarded.archive, trash_original)
+                    let originals = &guarded.originals;
+                    originals.move_checked(&guarded.archive, |path| {
+                        #[cfg(windows)]
+                        {
+                            recycle_checked(path, originals.checked_root(path)?)
+                        }
+                        #[cfg(not(windows))]
+                        trash_original(path)
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -700,13 +901,15 @@ impl Browser {
                 match outcome {
                     Ok(()) => {
                         card.create_step = CreateStep::SourcesMoved;
-                        this.notice = Some("Archive verified. Originals moved to Trash.".into());
+                        this.notice = Some(format!(
+                            "Archive verified. Originals moved to {TRASH_DESTINATION}."
+                        ));
                     }
                     Err(error) => {
                         card.create_step = CreateStep::None;
                         let lead = if any_moved {
                             format!(
-                                "Moved {} original item(s) to Trash before stopping.",
+                                "Moved {} original item(s) to {TRASH_DESTINATION} before stopping.",
                                 moved.len()
                             )
                         } else {
@@ -769,8 +972,10 @@ impl Browser {
                         drop(file);
                         crate::mac::trash(source.path())
                     };
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(target_os = "linux")]
                     let moved = ashpd::desktop::trash::trash_file(&file).await;
+                    #[cfg(windows)]
+                    let moved = recycle_checked(source.path(), file);
                     moved.map_err(|error| error.to_string())
                 })
                 .await;
@@ -781,13 +986,15 @@ impl Browser {
                 match moved {
                     Ok(()) => {
                         card.trash = JobTrash::Moved;
-                        this.notice = Some(format!("{} · Moved to Trash", card.name));
+                        this.notice = Some(format!("{} · Moved to {TRASH_DESTINATION}", card.name));
                         this.recent.remove(&path);
                         this.write_state();
                     }
                     Err(error) => {
                         card.trash = JobTrash::Off;
-                        card.error = Some(format!("Could not move the archive to Trash. {error}"));
+                        card.error = Some(format!(
+                            "Could not move the archive to {TRASH_DESTINATION}. {error}"
+                        ));
                         this.notice = card.error.clone();
                     }
                 }
@@ -869,6 +1076,20 @@ impl Browser {
     }
 
     pub(crate) fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.dismiss_explorer_setup(window, cx) {
+            return;
+        }
+        #[cfg(windows)]
+        if self.checksum_dialog.take().is_some() {
+            window.remove_window();
+            return;
+        }
+        if self.edit_dialog.take().is_some() {
+            self.restore_modal_focus(window, cx);
+            cx.notify();
+            return;
+        }
         if self.close_settings(false, window, cx) {
             return;
         }
@@ -910,7 +1131,7 @@ impl Browser {
             .jobs
             .cards
             .iter()
-            .find(|card| card.view.pending_question.is_some())
+            .find(|card| !card.stop_requested && card.view.pending_question.is_some())
             .or_else(|| self.jobs.cards.iter().rev().find(|card| card.active()))
             .or_else(|| {
                 self.jobs
@@ -1027,7 +1248,7 @@ impl Browser {
                 .p(px(16.))
                 .gap(px(12.))
                 .child(format!(
-                    "The archive passed verification. Move {} original {} to Trash?",
+                    "The archive passed verification. Move {} original {} to {TRASH_DESTINATION}?",
                     fmt::count(count as u64),
                     if count == 1 { "item" } else { "items" }
                 ))
@@ -1069,7 +1290,7 @@ impl Browser {
                         ))
                         .child(button(
                             "trash-move-originals",
-                            "Move to Trash",
+                            MOVE_TO_TRASH,
                             Button::Danger,
                             true,
                             p,
@@ -1081,7 +1302,7 @@ impl Browser {
                 modal_frame(
                     self,
                     "trash-after-verification",
-                    "Move verified originals to Trash?",
+                    format!("Move verified originals to {TRASH_DESTINATION}?"),
                     (580., 255.),
                     body,
                     p,
@@ -1097,7 +1318,9 @@ impl Browser {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child("Extraction finished. Move the original archive to Trash?")
+                .child(format!(
+                    "Extraction finished. Move the original archive to {TRASH_DESTINATION}?"
+                ))
                 .child(
                     div()
                         .text_color(p.text_secondary)
@@ -1120,7 +1343,7 @@ impl Browser {
                         ))
                         .child(button(
                             "trash-confirm",
-                            "Move to Trash",
+                            MOVE_TO_TRASH,
                             Button::Danger,
                             true,
                             p,
@@ -1132,7 +1355,7 @@ impl Browser {
                 modal_frame(
                     self,
                     "trash-after-extraction",
-                    "Move archive to Trash?",
+                    format!("Move archive to {TRASH_DESTINATION}?"),
                     (500., 220.),
                     body,
                     p,
@@ -1153,6 +1376,10 @@ impl Browser {
                 }
                 JobOperation::Convert => (
                     "Stop converting the archive?",
+                    "The original archive will be kept.",
+                ),
+                JobOperation::Edit => (
+                    "Stop editing the archive?",
                     "The original archive will be kept.",
                 ),
                 JobOperation::Test => (
@@ -1220,7 +1447,11 @@ impl Browser {
                 QuestionKind::Conflict(conflict) => self
                     .conflict_view(card, question.id, conflict, p, cx)
                     .into_any_element(),
-                QuestionKind::Confirmation { path, message, .. } => modal_frame(
+                QuestionKind::Confirmation {
+                    action: kind,
+                    path,
+                    message,
+                } => modal_frame(
                     self,
                     "engine-confirmation",
                     "Confirm operation",
@@ -1241,7 +1472,11 @@ impl Browser {
                                 .gap(px(8.))
                                 .child(button(
                                     "question-decline",
-                                    "Skip",
+                                    if matches!(kind, Action::ReplaceArchive) {
+                                        "Keep existing"
+                                    } else {
+                                        "Skip"
+                                    },
                                     Button::Default,
                                     true,
                                     p,
@@ -1252,7 +1487,11 @@ impl Browser {
                                 ))
                                 .child(button(
                                     "question-accept",
-                                    "Continue",
+                                    if matches!(kind, Action::ReplaceArchive) {
+                                        "Replace"
+                                    } else {
+                                        "Continue"
+                                    },
                                     Button::Primary,
                                     true,
                                     p,
@@ -1299,6 +1538,7 @@ impl Browser {
 
     fn progress_view(&self, card: &JobCard, p: Palette, cx: &Context<Self>) -> impl IntoElement {
         let preparing_verification = matches!(card.create_step, CreateStep::Preparing);
+        let skipped_password = card.skipped_password();
         let status = if preparing_verification {
             None
         } else {
@@ -1329,7 +1569,7 @@ impl Browser {
         ) {
             "Archive verified"
         } else {
-            status.map_or_else(|| meter.phase.label(), status_label)
+            status.map_or_else(|| meter.phase.label(), |status| card.status_label(status))
         };
         let phase_text: gpui::SharedString =
             if status == Some(Status::Succeeded) && card.test_target.is_some() {
@@ -1348,6 +1588,7 @@ impl Browser {
         };
         let progress = match status {
             Some(Status::Succeeded) => Progress::Complete,
+            Some(Status::Failed) if skipped_password => Progress::Stopped,
             Some(Status::Failed | Status::Partial) => Progress::Error,
             Some(Status::Cancelled) => Progress::Stopped,
             None => Progress::Active,
@@ -1398,6 +1639,9 @@ impl Browser {
             .gap(px(12.))
             .child(
                 div()
+                    .id("extract-job-phase")
+                    .role(Role::Status)
+                    .aria_label(phase_text.clone())
                     .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(phase_text),
@@ -1564,17 +1808,20 @@ impl Browser {
                         p,
                         cx,
                         move |_, _, cx| {
-                            if let Ok(url) = url::Url::from_file_path(&path) {
-                                cx.open_url(url.as_str());
-                            }
+                            open_path(&path, cx);
                         },
                     ))
                 })
             })
             .when_some(
-                card.view.result.as_ref().and_then(|r| r.error.as_ref()),
+                card.view
+                    .result
+                    .as_ref()
+                    .filter(|_| !skipped_password)
+                    .and_then(|r| r.error.as_ref()),
                 |d, error| {
                     let message = UserMessage::for_report(&card.archive, error);
+                    let explanation = format!("{} {}", message.body, message.action);
                     d.child(
                         div()
                             .id("extract-result-error")
@@ -1583,11 +1830,13 @@ impl Browser {
                             .child(message.body)
                             .when(status == Some(Status::Failed), |d| {
                                 d.role(gpui::Role::Alert)
+                                    .aria_label(explanation)
                                     .child(div().text_color(p.text_secondary).child(message.action))
                             }),
                     )
                 },
             )
+            .when(skipped_password, |d| d.child("Password entry skipped."))
             .when_some(card.error.as_ref(), |d, error| {
                 d.child(div().text_color(p.error_text).child(error.clone()))
             })
@@ -1605,16 +1854,18 @@ impl Browser {
                 },
             )
             .when(matches!(card.trash, JobTrash::Moving), |d| {
-                d.child("Moving the original archive to Trash…")
+                d.child(format!(
+                    "Moving the original archive to {TRASH_DESTINATION}…"
+                ))
             })
             .when(matches!(card.trash, JobTrash::Moved), |d| {
-                d.child("Original archive moved to Trash.")
+                d.child(format!("Original archive moved to {TRASH_DESTINATION}."))
             })
             .when(matches!(card.create_step, CreateStep::MovingSources), |d| {
-                d.child("Moving the originals to Trash…")
+                d.child(format!("Moving the originals to {TRASH_DESTINATION}…"))
             })
             .when(matches!(card.create_step, CreateStep::SourcesMoved), |d| {
-                d.child("Originals moved to Trash.")
+                d.child(format!("Originals moved to {TRASH_DESTINATION}."))
             });
         let footer_view = if status.is_some() {
             footer(p)
@@ -1660,15 +1911,18 @@ impl Browser {
                                         .and_then(|r| r.retry(&card.request))
                                 {
                                     this.launch_extraction(
-                                        JobLaunch {
-                                            request,
-                                            name: card.name.clone(),
-                                            open_when_done: card.open_when_done,
-                                            estimate: None,
-                                            preferences: None,
-                                            trash: None,
-                                            create_step: CreateStep::None,
-                                        },
+                                        (
+                                            JobLaunch {
+                                                request,
+                                                name: card.name.clone(),
+                                                open_when_done: card.open_when_done,
+                                                estimate: None,
+                                                preferences: None,
+                                                trash: None,
+                                                create_step: CreateStep::None,
+                                            },
+                                            None,
+                                        ),
                                         w,
                                         cx,
                                     );
@@ -1686,6 +1940,17 @@ impl Browser {
                         p,
                         cx,
                         |this, w, cx| this.continue_standalone(w, cx),
+                    ))
+                })
+                .when(self.standalone_has_summary(), |d| {
+                    d.child(button(
+                        "desktop-job-summary",
+                        "Batch results",
+                        Button::Default,
+                        true,
+                        p,
+                        cx,
+                        |this, window, cx| this.show_standalone_summary(window, cx),
                     ))
                 })
                 .when(
@@ -1811,7 +2076,11 @@ impl Browser {
                     cx,
                     |this, w, cx| this.dismiss_modal(w, cx),
                 ),
-                Some(progress_color(status, p)),
+                Some(if skipped_password {
+                    p.status_warn
+                } else {
+                    progress_color(status, p)
+                }),
                 p,
             ))
             .child(body)
@@ -1846,6 +2115,11 @@ impl Browser {
             .file_name()
             .map(std::path::Path::new)
             .unwrap_or(&conflict.keep_both_name);
+        let question = format!(
+            "The folder already has {}. Which one do you want to keep?",
+            display_path(file_name)
+        );
+        let keep_both = format!("Keep both saves the new one as {}", display_path(keep_name));
         let title_actions = div()
             .flex()
             .gap(px(6.))
@@ -1919,71 +2193,73 @@ impl Browser {
                 cx,
                 |this, _, cx| this.resolve_conflict(Resolution::Cancel, cx),
             ));
-        let content =
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(marked_title_bar(
-                    "Replace file?".into(),
-                    "Conflict",
-                    title_actions,
-                    Some(p.status_warn),
-                    p,
-                ))
-                .child(
-                    div()
-                        .id("extract-conflict-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .px(px(20.))
-                        .py(px(18.))
-                        .gap(px(14.))
-                        .child(div().text_size(px(13.)).text_color(p.text_secondary).child(
-                            format!(
-                                "The folder already has {}. Which one do you want to keep?",
-                                display_path(file_name)
-                            ),
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(12.))
-                                .child(file_card(conflict, &card.target, false, p))
-                                .child(file_card(conflict, &card.target, true, p)),
-                        )
-                        .child(checkbox(
-                            "extract-conflict-all",
-                            "Do this for the other conflicts",
-                            scope,
-                            None,
-                            p,
-                            cx,
-                            move |this, _, cx| {
-                                if let Some(card) = this.jobs.shown_mut() {
-                                    card.apply_all = if scope { None } else { Some(id) };
-                                    cx.notify();
-                                }
-                            },
-                        ))
-                        .when_some(card.error.as_ref(), |d, error| {
-                            d.child(div().text_color(p.error_text).child(error.clone()))
-                        })
-                        .child(div().flex_1())
-                        .child(choices)
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(p.text_dim)
-                                .child(format!(
-                                    "Keep both saves the new one as {}",
-                                    display_path(keep_name)
-                                )),
-                        ),
-                );
+        let content = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(marked_title_bar(
+                "Replace file?".into(),
+                "Conflict",
+                title_actions,
+                Some(p.status_warn),
+                p,
+            ))
+            .child(
+                div()
+                    .id("extract-conflict-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .px(px(20.))
+                    .py(px(18.))
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .id("conflict-question")
+                            .role(Role::Status)
+                            .aria_label(question.clone())
+                            .text_size(px(13.))
+                            .text_color(p.text_secondary)
+                            .child(question),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .child(file_card(conflict, &card.target, false, p))
+                            .child(file_card(conflict, &card.target, true, p)),
+                    )
+                    .child(checkbox(
+                        "extract-conflict-all",
+                        "Do this for the other conflicts",
+                        scope,
+                        None,
+                        p,
+                        cx,
+                        move |this, _, cx| {
+                            if let Some(card) = this.jobs.shown_mut() {
+                                card.apply_all = if scope { None } else { Some(id) };
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .when_some(card.error.as_ref(), |d, error| {
+                        d.child(div().text_color(p.error_text).child(error.clone()))
+                    })
+                    .child(div().flex_1())
+                    .child(choices)
+                    .child(
+                        div()
+                            .id("conflict-keep-both-name")
+                            .role(Role::Status)
+                            .aria_label(keep_both.clone())
+                            .text_size(px(11.))
+                            .text_color(p.text_dim)
+                            .child(keep_both),
+                    ),
+            );
         modal_frame(
             self,
             "extract-conflict-dialog",
@@ -2000,15 +2276,29 @@ impl Browser {
             return None;
         }
         let active = self.jobs.busy();
-        let label = if active == 0 {
-            "Jobs".into()
+        #[cfg(windows)]
+        let waiting = self.jobs.cards.iter().any(JobCard::waiting_for_answer);
+        #[cfg(not(windows))]
+        let waiting = false;
+        let (label, accessible_label) = if waiting {
+            ("Needs attention".into(), "Archive jobs need attention")
+        } else if active == 0 {
+            ("Jobs".into(), "Archive jobs")
         } else {
-            format!("{active} running")
+            (format!("{active} running"), "Archive jobs")
         };
         Some(
             widgets::focusable_button(
                 div()
                     .id("archive-jobs")
+                    .debug_selector(move || {
+                        if waiting {
+                            "archive-jobs-attention"
+                        } else {
+                            "archive-jobs"
+                        }
+                        .into()
+                    })
                     .h(px(18.))
                     .px(px(5.))
                     .flex()
@@ -2016,7 +2306,7 @@ impl Browser {
                     .rounded(px(p.radius_control))
                     .bg(p.bg_control)
                     .child(label),
-                "Archive jobs",
+                accessible_label,
                 p,
                 action(cx, |this, w, cx| this.show_jobs(w, cx)),
             )
@@ -2035,7 +2325,7 @@ fn trash_original(path: &Path) -> std::io::Result<()> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn trash_original(path: &Path) -> std::io::Result<()> {
     // GIO implements the Freedesktop Trash layout for files and directories.
     // Pass the path as a native argument and never fall back to deletion.
@@ -2053,6 +2343,27 @@ fn trash_original(path: &Path) -> std::io::Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         )))
     }
+}
+
+#[cfg(windows)]
+fn recycle_checked(path: &Path, checked: std::fs::File) -> std::io::Result<()> {
+    use std::{fs, io};
+    use xx_winapi::directory::{Directory, content::stamp_of};
+
+    let proof = stamp_of(&checked)?;
+    drop(checked);
+    let (parent, leaf) = path
+        .parent()
+        .zip(path.file_name())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Expected a filesystem item"))?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let directory = Directory::open_verbatim(&fs::canonicalize(parent)?)?;
+    directory.recycle_checked(leaf, proof)?;
+    Ok(())
 }
 
 fn log_row(line: &LogLine, p: Palette) -> Div {
@@ -2080,7 +2391,12 @@ fn log_row(line: &LogLine, p: Palette) -> Div {
         .child(div().min_w_0().flex_1().truncate().child(text))
 }
 
-fn file_card(conflict: &Conflict, target: &std::path::Path, incoming: bool, p: Palette) -> Div {
+fn file_card(
+    conflict: &Conflict,
+    target: &std::path::Path,
+    incoming: bool,
+    p: Palette,
+) -> impl IntoElement {
     let state = if incoming {
         conflict.incoming
     } else {
@@ -2107,7 +2423,32 @@ fn file_card(conflict: &Conflict, target: &std::path::Path, incoming: bool, p: P
         && state.modified.is_some()
         && state.modified == conflict.existing.modified
         && state.size != conflict.existing.size;
+    let location = if incoming {
+        "From the archive"
+    } else {
+        "In the folder"
+    };
+    let size = fmt::size(state.size);
+    let modified = state
+        .modified
+        .and_then(fmt::date)
+        .unwrap_or_else(|| fmt::UNKNOWN.into());
+    let accessible = format!(
+        "{location}, {size}{size_comparison}. Modified {modified}.{}",
+        if same_time {
+            " Same date, different size."
+        } else {
+            ""
+        }
+    );
+    let existing_path = (!incoming).then(|| display_path(&target.join(&conflict.path)));
     div()
+        .id(("conflict-file", usize::from(incoming)))
+        .role(Role::Group)
+        .aria_label(accessible)
+        .when_some(existing_path.as_ref(), |d, path| {
+            d.aria_description(path.clone())
+        })
         .flex_1()
         .min_w_0()
         .flex()
@@ -2151,31 +2492,19 @@ fn file_card(conflict: &Conflict, target: &std::path::Path, incoming: bool, p: P
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(
-                    caption(
-                        if incoming {
-                            "From the archive"
-                        } else {
-                            "In the folder"
-                        },
-                        p,
-                    )
-                    .when(incoming, |d| d.text_color(p.accent_text)),
-                )
+                .child(caption(location, p).when(incoming, |d| d.text_color(p.accent_text)))
                 .child(
                     div()
                         .flex()
-                        .child(fmt::size(state.size))
+                        .child(size)
                         .child(div().text_color(p.text_dim).child(size_comparison)),
                 )
-                .child(div().text_color(p.text_muted).child(format!(
-                        "Modified {}",
-                        state
-                            .modified
-                            .and_then(fmt::date)
-                            .unwrap_or_else(|| fmt::UNKNOWN.into())
-                    )))
-                .when(!incoming, |d| {
+                .child(
+                    div()
+                        .text_color(p.text_muted)
+                        .child(format!("Modified {modified}")),
+                )
+                .when_some(existing_path, |d, path| {
                     d.child(
                         div()
                             .text_size(px(11.))
@@ -2184,7 +2513,7 @@ fn file_card(conflict: &Conflict, target: &std::path::Path, incoming: bool, p: P
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(display_path(&target.join(&conflict.path))),
+                            .child(path),
                     )
                 })
                 .when(same_time, |d| {
@@ -2232,17 +2561,52 @@ fn duration(value: Duration) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn status_label(status: Status) -> &'static str {
-    match status {
-        Status::Succeeded => "Complete",
-        Status::Partial => "Completed with errors",
-        Status::Cancelled => "Cancelled",
-        Status::Failed => "Failed",
-    }
-}
-
 pub(crate) fn open_directory(path: &std::path::Path, cx: &mut gpui::App) {
+    #[cfg(windows)]
+    open_windows_path(path, cx);
+    #[cfg(not(windows))]
     if let Ok(url) = url::Url::from_directory_path(path) {
         cx.open_url(url.as_str());
     }
+}
+
+fn release_reservation(reservation: Option<DestinationReservation>, cx: &gpui::App) {
+    if let Some(reservation) = reservation {
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = reservation.release() {
+                    tracing::warn!(%error, "could not release an unused extraction folder");
+                }
+            })
+            .detach();
+    }
+}
+
+pub(crate) fn open_path(path: &Path, cx: &mut gpui::App) -> bool {
+    #[cfg(all(windows, not(test)))]
+    {
+        open_windows_path(path, cx);
+        true
+    }
+    #[cfg(any(not(windows), test))]
+    if let Ok(url) = url::Url::from_file_path(path) {
+        cx.open_url(url.as_str());
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn open_windows_path(path: &Path, cx: &mut gpui::App) {
+    let path = path.to_owned();
+    cx.background_executor()
+        .spawn(async move {
+            if let Err(error) =
+                std::path::absolute(&path).and_then(|path| xx_winapi::shell_item::open(&path))
+            {
+                tracing::debug!(%error, "could not open path in the Windows shell");
+            }
+        })
+        .detach();
 }

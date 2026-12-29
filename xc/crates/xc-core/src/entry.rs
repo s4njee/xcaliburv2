@@ -3,6 +3,7 @@ pub mod backup;
 mod extract;
 pub(crate) mod selinux;
 mod transaction;
+pub(crate) mod volume_output;
 mod writers;
 #[doc(hidden)]
 pub use extract::check_symlink;
@@ -14,11 +15,11 @@ use crate::Error;
 use crate::ErrorKind;
 use crate::diagnostics::{self, Warning};
 use crate::error::{Context, Result, ensure, fail, require};
+use crate::platform::{self, Metadata, MetadataExt};
 use filetime::FileTime;
 use std::ffi::OsStr;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -279,13 +280,7 @@ impl SourceFailure {
 
 impl Source {
     fn open_with_mode(&self, mode: atime::Mode) -> io::Result<File> {
-        let flags = libc::O_NONBLOCK
-            | if self.follow_symlinks {
-                0
-            } else {
-                libc::O_NOFOLLOW
-            };
-        mode.open(&self.disk, flags)
+        mode.open_file(&self.disk, self.follow_symlinks)
     }
 
     pub fn open(&self) -> Result<File> {
@@ -303,7 +298,7 @@ impl Source {
         let file = self
             .open_with_mode(times.mode)
             .map_err(SourceFailure::Open)?;
-        let opened = file.metadata().map_err(SourceFailure::Stat)?;
+        let opened = platform::file_metadata(&file).map_err(SourceFailure::Stat)?;
         if !times.check_snapshot(&self.metadata, &opened) {
             return Err(SourceFailure::Changed);
         }
@@ -316,7 +311,7 @@ impl Source {
         opened: &Metadata,
         times: &atime::Atime,
     ) -> std::result::Result<(), SourceFailure> {
-        let current = file.metadata().map_err(SourceFailure::Stat)?;
+        let current = platform::file_metadata(file).map_err(SourceFailure::Stat)?;
         if !unchanged_file(opened, &current) {
             return Err(SourceFailure::Changed);
         }
@@ -327,7 +322,7 @@ impl Source {
     }
 
     pub fn check_file(&self, file: &File) -> Result<()> {
-        let current = file.metadata()?;
+        let current = platform::file_metadata(file)?;
         require!(
             unchanged_file(&self.metadata, &current),
             ErrorKind::SourceChanged,
@@ -356,6 +351,23 @@ fn same_file_data(original: &Metadata, current: &Metadata) -> bool {
 }
 
 pub fn member_name(path: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    if path.is_absolute() {
+        if path.components().any(|part| part == Component::ParentDir) {
+            fail!(
+                ErrorKind::InvalidRequest,
+                "cannot archive {} with a parent component",
+                path.display()
+            );
+        }
+        // Disk and UNC prefixes locate the source. The archive starts at the selected item.
+        return path.file_name().map(PathBuf::from).ok_or_else(|| {
+            Error::invalid_request(format!(
+                "archive input {} needs a file or directory name",
+                path.display()
+            ))
+        });
+    }
     let mut clean = PathBuf::new();
     let keep_dot = path.starts_with(".");
     for component in path.components() {
@@ -483,7 +495,7 @@ pub(crate) fn walk_sources(
     outputs: &[&Path],
     settings: WalkSettings,
     visit: impl FnMut(WalkMember<'_>) -> Result<WalkDecision>,
-    accept_leaf: impl FnMut(&Path, usize, &fs::Metadata) -> bool,
+    accept_leaf: impl FnMut(&Path, usize, &Metadata) -> bool,
 ) -> Result<Vec<Source>> {
     source_walk(roots, outputs, settings, visit, accept_leaf, |_, _| {
         Ok(true)
@@ -496,7 +508,7 @@ pub fn source_walk<'a>(
     outputs: &'a [&'a Path],
     settings: WalkSettings,
     mut visit: impl FnMut(WalkMember<'_>) -> Result<WalkDecision> + 'a,
-    mut accept_leaf: impl FnMut(&Path, usize, &fs::Metadata) -> bool + 'a,
+    mut accept_leaf: impl FnMut(&Path, usize, &Metadata) -> bool + 'a,
     mut enter: impl FnMut(&Path, usize) -> Result<bool> + 'a,
 ) -> impl Iterator<Item = Result<Source>> + 'a {
     let mut pending: Vec<_> = roots
@@ -515,9 +527,9 @@ pub fn source_walk<'a>(
         .iter()
         .map(|path| {
             if settings.follow_symlinks {
-                fs::metadata(path)
+                platform::metadata(path)
             } else {
-                fs::symlink_metadata(path)
+                platform::symlink_metadata(path)
             }
             .ok()
         })
@@ -556,9 +568,9 @@ pub fn source_walk<'a>(
                 continue;
             }
             let metadata = (if settings.follow_symlinks {
-                fs::metadata(&disk)
+                platform::metadata(&disk)
             } else {
-                fs::symlink_metadata(&disk)
+                platform::symlink_metadata(&disk)
             })
             .with_context(|| format!("{}: Cannot stat", disk.display()))
             .map_err(|error| error.at_member(&path))?;
@@ -688,7 +700,7 @@ pub fn stripped(path: &Path, strip: usize) -> Result<Option<PathBuf>> {
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::Normal(name) => parts.push(name),
+            Component::Normal(name) if safe_component(name) => parts.push(name),
             _ => fail!(
                 ErrorKind::UnsafePath {
                     entry: path.to_owned()
@@ -702,6 +714,40 @@ pub fn stripped(path: &Path, strip: usize) -> Result<Option<PathBuf>> {
         return Ok(None);
     }
     Ok(Some(parts.into_iter().skip(strip).collect()))
+}
+
+pub(super) fn safe_component(name: &OsStr) -> bool {
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        true
+    }
+    #[cfg(windows)]
+    {
+        let bytes = name.as_encoded_bytes();
+        if bytes.ends_with(b".")
+            || bytes.ends_with(b" ")
+            || bytes.iter().any(|b| *b < 32 || b"<>:\"/\\|?*".contains(b))
+        {
+            return false;
+        }
+        let stem = bytes
+            .split(|b| *b == b'.')
+            .next()
+            .unwrap_or_default()
+            .trim_ascii_end();
+        let stem = stem.to_ascii_uppercase();
+        !matches!(
+            stem.as_slice(),
+            b"CON" | b"PRN" | b"AUX" | b"NUL" | b"CONIN$" | b"CONOUT$"
+        ) && !matches!(
+            stem.as_slice(),
+            [b'C', b'O', b'M', b'1'..=b'9']
+                | [b'L', b'P', b'T', b'1'..=b'9']
+                | [b'C', b'O', b'M', 0xc2, 0xb9 | 0xb2 | 0xb3]
+                | [b'L', b'P', b'T', 0xc2, 0xb9 | 0xb2 | 0xb3]
+        )
+    }
 }
 
 /// AppleDouble metadata that desktop ZIP extractors generally hide.

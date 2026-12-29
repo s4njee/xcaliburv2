@@ -2,14 +2,15 @@
 
 use super::check::Expected;
 use super::{
-    Convert, Edit, EntryReport, ErrorReport, Ledger, Limitation, Outcome, Selection, SourceMapping,
-    Stdout, archive_format, authenticate_archive, limits, sink,
+    CheckedEdit, Convert, Edit, EntryReport, ErrorReport, Ledger, Limitation, Outcome, Selection,
+    SourceMapping, Stdout, archive_format, authenticate_archive, limits, sink,
 };
 use crate::archive::{self, Format, MemberSink};
 use crate::browse::{ArchiveIndex, EntryId, EntryKind, OpenOptions};
 use crate::codec::Filter;
 use crate::entry::{self, Entry, Kind, Source, WalkDecision, WalkSettings};
 use crate::messages::Catalogued;
+use crate::platform;
 use crate::progress::{Phase, Progress};
 use crate::tarball::NewMember;
 use crate::{Error, Result};
@@ -18,7 +19,6 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 /// What a conversion did not carry over, because the new format or its writer has no place for it.
@@ -204,7 +204,7 @@ impl Convert {
         progress.phase(Phase::Scanning);
         crate::check_interrupt()?;
         let file = super::selection::source(&self.archive)?;
-        let before = file.metadata()?;
+        let before = platform::file_metadata(&file)?;
         authenticate_archive(&self.archive, &file, &Selection::default())?;
         let index = ArchiveIndex::open_file(&self.archive, file.try_clone()?, &OpenOptions::new())?;
         if index.is_empty() {
@@ -250,7 +250,7 @@ impl Convert {
                         },
                     )
                 })?;
-                unchanged(&before, &file.metadata()?)
+                unchanged(&before, &platform::file_metadata(&file)?)
             },
         )
         .map_err(|error| error.in_archive(&self.archive))?;
@@ -260,7 +260,7 @@ impl Convert {
     }
 }
 
-fn unchanged(before: &fs::Metadata, now: &fs::Metadata) -> Result<()> {
+fn unchanged(before: &platform::Metadata, now: &platform::Metadata) -> Result<()> {
     if !entry::unchanged_file(before, now) {
         return Err(Error::source_changed(
             "the archive changed while it was read",
@@ -330,7 +330,7 @@ pub fn clean_names(index: &ArchiveIndex) -> Result<BTreeSet<PathBuf>> {
             if index.format() == Format::Zip {
                 clean_name(Path::new(&item.name))
             } else {
-                clean_name(&PathBuf::from(std::ffi::OsString::from_vec(item.raw_name)))
+                clean_name(&PathBuf::from(crate::platform::os_string(&item.raw_name)))
             }
         })
         .collect()
@@ -462,6 +462,30 @@ fn moved(path: &Path, renames: &HashMap<PathBuf, PathBuf>) -> Option<PathBuf> {
     })
 }
 
+impl CheckedEdit {
+    /// Prepare a verified edit against the same file the index describes.
+    /// Release any browsing handles before running the request on Windows.
+    pub fn new(index: &ArchiveIndex, mut edit: Edit) -> Result<Self> {
+        check_editable(index)?;
+        edit.archive = index.path().to_owned();
+        edit.verify = true;
+        edit.validate()?;
+        Ok(Self {
+            edit,
+            original: index.edit_revision()?,
+        })
+    }
+
+    pub(super) fn validate(&self) -> Result<()> {
+        if !self.edit.verify {
+            return Err(Error::invalid_request(
+                "an edit of an open archive must be verified",
+            ));
+        }
+        self.edit.validate()
+    }
+}
+
 impl Edit {
     pub(super) fn validate(&self) -> Result<()> {
         if self.add.is_empty()
@@ -567,7 +591,12 @@ impl Edit {
         Ok(changes)
     }
 
-    pub(super) fn run(&self, progress: &Progress, ledger: &mut Ledger) -> Result<Outcome> {
+    pub(super) fn run(
+        &self,
+        original: Option<crate::browse::source::EditRevision>,
+        progress: &Progress,
+        ledger: &mut Ledger,
+    ) -> Result<Outcome> {
         progress.phase(Phase::Scanning);
         // Through a link, the file that it names is changed.
         let path = fs::canonicalize(&self.archive)
@@ -576,7 +605,14 @@ impl Edit {
             return Err(split());
         }
         let file = File::open(&path).map_err(|error| Error::io(error, "opening", &path))?;
-        let before = file.metadata()?;
+        let before = platform::file_metadata(&file)?;
+        if let Some(original) = original
+            && crate::browse::source::EditRevision::of(&file, &before)? != original
+        {
+            return Err(Error::source_changed(
+                "the archive changed since it was opened",
+            ));
+        }
         if !before.is_file() {
             return Err(Error::invalid_request(
                 "editing needs a regular archive file",
@@ -589,6 +625,7 @@ impl Edit {
         let format = index.format();
         check_editable(&index)?;
         refuse_manifest(&path, kept.is_none().then_some(&file), format)?;
+        let mark = crate::downloaded::Mark::read(&path, Some(&file))?;
         ledger.losses = limitations(&index, format);
         if let Some(comment) = &self.comment {
             if format != Format::Zip {
@@ -604,7 +641,18 @@ impl Edit {
         progress.start(None);
         let mut entries = 0;
         let mut approve = |dest: &Path| {
-            unchanged(&before, &fs::metadata(dest)?)?;
+            if let Some(original) = original {
+                let current =
+                    File::open(dest).map_err(|error| Error::io(error, "checking", dest))?;
+                let metadata = platform::file_metadata(&current)?;
+                if crate::browse::source::EditRevision::of(&current, &metadata)? != original {
+                    return Err(Error::source_changed(
+                        "the archive changed while the edit was prepared",
+                    ));
+                }
+            } else {
+                unchanged(&before, &platform::metadata(dest)?)?;
+            }
             Ok(true)
         };
         let expected = RefCell::new(Expected::new(self.verify));
@@ -612,8 +660,11 @@ impl Edit {
             crate::Sink::File(&path),
             &mut approve,
             Some(&before),
-            None,
+            mark.as_ref(),
             |output| {
+                // The read handles must be closed before the staged archive replaces the file.
+                // Windows can refuse replacement while any of these handles remain open.
+                let (file, index, kept) = (file, index, kept);
                 expected.borrow_mut().write(output, |expected, output| {
                     let mut encode = |output: &mut dyn Write| {
                         let mut output = progress.writer(output);
@@ -655,14 +706,18 @@ impl Edit {
 /// Check that an archive can be changed in place, with everything in it that is not to change.
 #[doc(hidden)]
 pub fn check_editable(index: &ArchiveIndex) -> Result<()> {
-    let format = index.format();
+    check_editable_info(&index.info())
+}
+
+/// Check edit support using facts already collected by an archive browser.
+pub fn check_editable_info(info: &crate::browse::ArchiveInfo) -> Result<()> {
+    let format = info.format;
     if !matches!(format, Format::Tar(_) | Format::Zip | Format::SevenZip) {
         return Err(Error::unsupported_format(
             "editing supports tar, ZIP and 7z",
         ));
     }
     format.check_create(None)?;
-    let info = index.info();
     if info.encrypted_headers || info.encrypted_entries > 0 {
         return Err(encrypted());
     }
@@ -692,7 +747,7 @@ pub fn encrypted() -> Error {
 }
 
 fn is_age(file: &File) -> Result<bool> {
-    use std::os::unix::fs::FileExt;
+    use crate::platform::FileReadAt;
     let mut magic = [0; 64];
     let n = file.read_at(&mut magic, 0)?;
     Ok(crate::envelope::is_age(&magic[..n]))

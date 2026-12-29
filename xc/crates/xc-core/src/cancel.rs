@@ -40,6 +40,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -171,6 +172,7 @@ pub fn check() -> io::Result<()> {
 
 /// Check cancellation even while a pipe is open but not producing input.
 #[doc(hidden)]
+#[cfg(unix)]
 pub fn read_interruptibly<R: io::Read + AsRawFd>(inner: R) -> impl io::Read {
     struct Input<R>(R);
     impl<R: io::Read + AsRawFd> io::Read for Input<R> {
@@ -205,10 +207,30 @@ pub fn read_interruptibly<R: io::Read + AsRawFd>(inner: R) -> impl io::Read {
     Input(inner)
 }
 
+/// Check cancellation before each read.
+#[doc(hidden)]
+#[cfg(windows)]
+pub fn read_interruptibly<R: io::Read>(inner: R) -> impl io::Read {
+    struct Input<R>(R);
+    impl<R: io::Read> io::Read for Input<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            check()?;
+            self.0.read(buf)
+        }
+    }
+    Input(inner)
+}
+
 /// An unbuffered stdin handle for checking cancellation before waiting.
 #[doc(hidden)]
 pub fn stdin() -> io::Result<impl io::Read> {
+    #[cfg(unix)]
     let fd = io::stdin().as_fd().try_clone_to_owned()?;
+    #[cfg(windows)]
+    let fd = {
+        use std::os::windows::io::AsHandle;
+        io::stdin().as_handle().try_clone_to_owned()?
+    };
     let ahead = std::mem::take(&mut *ahead());
     Ok(io::Cursor::new(ahead).chain(read_interruptibly(std::fs::File::from(fd))))
 }

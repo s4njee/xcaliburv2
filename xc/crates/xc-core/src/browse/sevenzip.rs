@@ -809,7 +809,7 @@ mod tests {
     fn names_follow_the_sizes_and_checksums() {
         use unicode_normalization::UnicodeNormalization;
 
-        use crate::browse::source::{FileSource, Identity};
+        use crate::browse::source::FileSource;
         use crate::job::{Create, Engine, Request};
 
         let temp = tempfile::tempdir().unwrap();
@@ -833,8 +833,7 @@ mod tests {
                 .into_outcome()
                 .unwrap();
             let file = std::fs::File::open(&archive).unwrap();
-            let identity = Identity::of(&file).unwrap();
-            let mut names = names(&FileSource { file, identity }).unwrap();
+            let mut names = names(&*FileSource::open(file).unwrap()).unwrap();
             for name in &mut names {
                 // They start with the path of the temporary folder.
                 let start = name.rfind("/s").unwrap() + 1;

@@ -100,7 +100,11 @@ fn real_create_list_extract_test() {
 
 #[test]
 fn finishing_extraction_can_be_cancelled_and_retried() {
-    use std::{io, os::unix::fs::MetadataExt, sync::Arc};
+    use std::{
+        io,
+        sync::Arc,
+        time::{Duration, UNIX_EPOCH},
+    };
     use xt_core::engine::{
         cancel::{self, CancelToken},
         job,
@@ -180,19 +184,17 @@ fn finishing_extraction_can_be_cancelled_and_retried() {
         }
         assert_eq!(folder.exists(), existing_links);
 
-        assert_eq!(
-            Engine::new().run(Request::Extract(extraction)).status,
-            Status::Succeeded
-        );
+        let retry = Engine::new().run(Request::Extract(extraction));
+        assert_eq!(retry.status, Status::Succeeded, "{:?}", retry.error);
         assert_eq!(fs::read(&member).unwrap(), contents);
-        assert_eq!(fs::metadata(&folder).unwrap().mtime(), restored_time as i64);
+        assert_eq!(
+            fs::metadata(&folder).unwrap().modified().unwrap(),
+            UNIX_EPOCH + Duration::from_secs(restored_time)
+        );
         if with_links {
-            for alias in [&link, &middle] {
-                assert_eq!(
-                    fs::metadata(&member).unwrap().ino(),
-                    fs::metadata(alias).unwrap().ino()
-                );
-            }
+            fs::write(&member, b"updated through a hardlink").unwrap();
+            assert_eq!(fs::read(&link).unwrap(), b"updated through a hardlink");
+            assert_eq!(fs::read(&middle).unwrap(), b"updated through a hardlink");
         }
     }
 }
@@ -471,11 +473,13 @@ fn sparse_tar_cancellation_keeps_the_existing_member_and_allows_retry() {
         token.is_cancelled(),
         "the second sparse extent was never read"
     );
-    assert!(result.unwrap_err().is_cancelled());
+    let error = result.expect_err("cancellation must stop the sparse extraction");
+    assert!(error.is_cancelled(), "{error:#}");
     assert_eq!(fs::read(&member).unwrap(), b"original");
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 1);
 
-    assert_eq!(Engine::new().run(request).status, Status::Succeeded);
+    let retry = Engine::new().run(request);
+    assert_eq!(retry.status, Status::Succeeded, "{:?}", retry.error);
     let mut restored = fs::File::open(&member).unwrap();
     assert_eq!(restored.metadata().unwrap().len(), logical_len);
     let mut byte = [0];

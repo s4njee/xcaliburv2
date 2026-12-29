@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const VERSION: &str = "3.8.10";
+const RAR_READER: &str = "libarchive/archive_read_support_format_rar.c";
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(xx_bundled_libarchive)");
@@ -57,6 +58,10 @@ fn main() {
         "cargo:rerun-if-changed={}",
         source.join("CMakeLists.txt").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        source.join(RAR_READER).display()
+    );
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let lib = if windows {
         build_for_windows(&source, &out)
@@ -84,7 +89,12 @@ fn build(source: &Path, out: &Path) -> PathBuf {
     let build = out.join("libarchive-build");
     let install = out.join("libarchive");
     let lib = install.join("lib");
-    if lib.join("libarchive.a").is_file() {
+    let mtime = |path: &Path| path.metadata().and_then(|metadata| metadata.modified());
+    if let (Ok(built), Ok(reader)) = (
+        mtime(&lib.join("libarchive.a")),
+        mtime(&source.join(RAR_READER)),
+    ) && built >= reader
+    {
         return lib;
     }
     let zstd_include = std::env::var("DEP_ZSTD_INCLUDE").expect("zstd-sys's headers");
@@ -172,6 +182,11 @@ fn build_for_windows(source: &Path, out: &Path) -> PathBuf {
         .arg("-B")
         .arg(&build)
         .arg("-DCMAKE_C_FLAGS=/DWIN32 /D_WINDOWS /DLZMA_API_STATIC")
+        // Prefer the Windows SDK backends even if CMake finds libraries from another toolchain.
+        .arg("-DENABLE_LIBXML2=OFF")
+        .arg("-DENABLE_ICONV=OFF")
+        // CMake keeps these header checks when the libraries are disabled in an existing build.
+        .args(["-U", "HAVE_LIBXML_XML*_H", "-U", "HAVE_LOCALCHARSET_H"])
         // Its own headers are fine without this, and a new compiler has new warnings.
         .arg("-DENABLE_WERROR=OFF")
         .arg(format!("-DZLIB_INCLUDE_DIR={}", set("DEP_Z_INCLUDE")))

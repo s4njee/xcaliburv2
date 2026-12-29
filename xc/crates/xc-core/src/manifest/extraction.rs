@@ -7,11 +7,11 @@ use crate::archive::Format;
 use crate::browse::source::FileSource;
 use crate::codec::Filter;
 use crate::entry::{self, Entry, EntryContent, FileOutput};
+use crate::platform::FileReadAt;
 use crate::stream::tap::{Tap, TapWriter};
 use crate::{Error, Result};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 pub(crate) struct ExtractionVerifier {

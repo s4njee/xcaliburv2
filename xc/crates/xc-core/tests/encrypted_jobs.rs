@@ -14,6 +14,149 @@ use xc_core::questions::{Answer, Options, QuestionKind, Secret};
 
 const PASSWORD: &[u8] = b"fixture password";
 
+#[test]
+fn whole_archive_test_asks_for_encrypted_zip_and_7z_passwords() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, bytes, password) in [
+        (
+            "locked-aes.zip",
+            include_bytes!("fixtures/winzip-aes256.zip").as_slice(),
+            b"password".as_slice(),
+        ),
+        (
+            "locked-zipcrypto.zip",
+            include_bytes!("fixtures/zipcrypto.zip").as_slice(),
+            b"12345678".as_slice(),
+        ),
+        (
+            "locked-headers.7z",
+            include_bytes!("fixtures/locked-headers.7z").as_slice(),
+            PASSWORD,
+        ),
+        (
+            "locked-data.7z",
+            include_bytes!("fixtures/locked-data.7z").as_slice(),
+            PASSWORD,
+        ),
+    ] {
+        let archive = dir.path().join(name);
+        fs::write(&archive, bytes).unwrap();
+        let request = Request::Test(job::Test { archive });
+        let engine = Engine::new();
+        let missing = engine.run(request.clone());
+        assert_eq!(
+            missing.error.unwrap().kind,
+            ErrorKind::PasswordRequired,
+            "{name}"
+        );
+        let test = engine.start(request.clone()).unwrap();
+        let mut attempts = Vec::new();
+        while let Some(event) = test.events().recv() {
+            if let Event::Question(question) = event {
+                let QuestionKind::Password { attempt, .. } = question.kind else {
+                    panic!("unexpected question while testing {name}");
+                };
+                attempts.push(attempt);
+                let password = Secret::new(if attempt == 1 {
+                    b"wrong fixture password"
+                } else {
+                    password
+                });
+                test.answer(question.id, Answer::Password { password })
+                    .unwrap();
+            }
+        }
+        let result = test.wait();
+        assert_eq!(attempts, [1, 2], "{name}");
+        assert!(result.succeeded(), "{name}: {:?}", result.error);
+        assert!(matches!(result.outcome, Some(job::Outcome::Tested { entries }) if entries > 0));
+        assert!(result.written.is_empty());
+
+        let skipped = engine.start(request).unwrap();
+        while let Some(event) = skipped.events().recv() {
+            if let Event::Question(question) = event {
+                skipped.answer(question.id, Answer::Skip).unwrap();
+            }
+        }
+        let skipped = skipped.wait();
+        assert_eq!(
+            skipped.error.unwrap().kind,
+            ErrorKind::PasswordRequired,
+            "{name}"
+        );
+        assert!(skipped.written.is_empty());
+    }
+}
+
+#[test]
+fn verified_create_with_a_password_preserves_the_intent_and_hides_7z_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("résumé.txt");
+    fs::write(&input, b"protected contents").unwrap();
+    for extension in ["zip", "7z"] {
+        let archive = dir.path().join(format!("created.{extension}"));
+        let mut create = CreateMapped {
+            archive: archive.clone(),
+            sources: vec![SourceMapping {
+                source: input.clone(),
+                member: input.file_name().unwrap().into(),
+            }],
+            excludes: vec![],
+            follow_symlinks: false,
+            one_file_system: false,
+            encoding: Default::default(),
+            overwrite: Default::default(),
+        };
+        create.encoding.encrypt_with_password = true;
+        let request = Request::CreateMapped(create);
+        let recorded = serde_json::to_vec(&request).unwrap();
+        let replayed = serde_json::from_slice::<Request>(&recorded).unwrap();
+        let engine = Engine::new();
+        let missing = engine.run(replayed);
+        assert_eq!(missing.error.unwrap().kind, ErrorKind::PasswordRequired);
+        assert!(!archive.exists());
+
+        let password = Secret::new("fixture káva 雪".as_bytes());
+        let job = engine
+            .start_with_password(request, password.clone(), Default::default())
+            .unwrap();
+        let mut verified = false;
+        while let Some(event) = job.events().recv() {
+            if matches!(event, Event::Phase(xc_core::progress::Phase::Verifying)) {
+                verified = true;
+            }
+        }
+        let result = job.wait();
+        assert!(result.succeeded(), "{:?}", result.error);
+        assert!(verified);
+        assert!(
+            !recorded
+                .windows(password.expose().len())
+                .any(|w| w == password.expose())
+        );
+
+        if extension == "7z" {
+            assert_eq!(
+                ArchiveIndex::open(&archive).unwrap_err().kind(),
+                &ErrorKind::PasswordRequired
+            );
+        } else {
+            let visible = ArchiveIndex::open(&archive).unwrap();
+            let member = visible.entries().next().unwrap();
+            assert_eq!(member.name, "résumé.txt");
+            assert!(member.encrypted);
+        }
+        let index =
+            ArchiveIndex::open_with(&archive, &OpenOptions::new().password(password).unwrap())
+                .unwrap();
+        assert_eq!(index.info().encrypted_headers, extension == "7z");
+        let member = index.entries().next().unwrap();
+        assert_eq!(member.name, "résumé.txt");
+        assert!(member.encrypted);
+        assert_eq!(index.preview(member.id, 64).unwrap(), b"protected contents");
+    }
+}
+
 fn fixture(dir: &Path) -> PathBuf {
     let file = dir.join("inside");
     let archive = dir.join("locked.zip");
@@ -343,6 +486,7 @@ fn writes_7z_archives_that_only_the_password_opens() {
     let text: String = (0..200_000).map(|n| format!("{n} zanzibar\n")).collect();
     fs::write(source.join("a"), &text).unwrap();
     fs::write(source.join("b/none"), "").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink("../a", source.join("b/zanzibar link")).unwrap();
     fs::write(source.join("c"), "short").unwrap();
     fs::write(source.join("d"), "").unwrap();
@@ -399,6 +543,7 @@ fn writes_7z_archives_that_only_the_password_opens() {
         assert_eq!(fs::metadata(root.join("b/none")).unwrap().len(), 0);
         assert_eq!(fs::metadata(root.join("d")).unwrap().len(), 0);
         assert!(root.join("b/empty folder").is_dir());
+        #[cfg(unix)]
         assert_eq!(
             fs::read_link(root.join("b/zanzibar link")).unwrap(),
             Path::new("../a")

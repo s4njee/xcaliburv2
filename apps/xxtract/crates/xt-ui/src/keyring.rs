@@ -10,6 +10,7 @@ use std::{
 use oo7::dbus::Service;
 use xt_core::engine::questions::Secret;
 
+pub(crate) const UNAVAILABLE: Option<&str> = None;
 const APP_ATTRIBUTE: (&str, &str) = ("application", crate::APP_ID);
 
 #[derive(Clone, Eq, PartialEq)]

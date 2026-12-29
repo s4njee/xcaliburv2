@@ -6,6 +6,7 @@ use super::store::{Builder, Store, Time, flag, kind};
 use super::zip;
 use super::{Facts, sevenzip};
 use crate::Error;
+use crate::archive::member_bytes;
 use crate::archive::{Container, Format};
 use crate::codec::Filter;
 use crate::codec::blocks::unbzip2;
@@ -14,7 +15,6 @@ use crate::error::Result;
 use crate::progress::Progress;
 use crate::tarball::reader as tar_reader;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -172,8 +172,8 @@ pub(super) fn zip_links(store: &mut Store, source: &Arc<dyn Source>) -> Result<(
         zip::Checked::new(decoder, &record)
             .read_to_end(&mut target)
             .map_err(|error| {
-                let name = std::ffi::OsStr::from_bytes(store.name(&record));
-                Error::from(error).at_member(Path::new(name))
+                let name = crate::platform::os_str(store.name(&record));
+                Error::from(error).at_member(Path::new(&*name))
             })?;
         let mut updated = record;
         store.set_link(&mut updated, &target)?;
@@ -265,9 +265,9 @@ fn scan_tar(
             Kind::Hardlink(target) => (kind::HARDLINK, Some(target)),
             Kind::Unsupported => (kind::OTHER, None),
         };
-        let mut record = builder.record(trim_slash(entry.path.as_os_str().as_bytes()), kind)?;
+        let mut record = builder.record(trim_slash(&member_bytes(entry.path.as_os_str())), kind)?;
         if let Some(target) = link {
-            builder.link(&mut record, target.as_os_str().as_bytes())?;
+            builder.link(&mut record, &member_bytes(target.as_os_str()))?;
         }
         record.size = if matches!(entry.kind, Kind::File) {
             entry.size
@@ -394,7 +394,7 @@ fn scan_native(
         let mut record = builder.record(trim_slash(scanned.name), kind)?;
         record.flags |= flag::UTF8;
         if let Some(target) = link {
-            builder.link(&mut record, target.as_os_str().as_bytes())?;
+            builder.link(&mut record, &member_bytes(target.as_os_str()))?;
         }
         if let Some(size) = scanned.size {
             record.size = size;

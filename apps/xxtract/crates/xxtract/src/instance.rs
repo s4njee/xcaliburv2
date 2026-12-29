@@ -1,6 +1,7 @@
 //! D-Bus activation and the single browse instance. Service structure modeled on
 //! xxplorer crates/xx-sys/src/dbus.rs @ c53afb29f2a7d11389812b5275e2858875dc9576.
 
+use crate::Open;
 use async_channel::{Receiver, Sender};
 use std::{
     collections::HashMap,
@@ -17,11 +18,6 @@ use zbus::{
 
 const OBJECT: &str = "/dev/xxtract/Xxtract";
 const INSTANCE: &str = "dev.xxtract.Xxtract.Instance";
-
-pub(crate) struct Open {
-    pub(crate) paths: Vec<PathBuf>,
-    pub(crate) activation: Option<String>,
-}
 
 pub(crate) enum LaunchRoute {
     Primary(Connection, Receiver<Open>),

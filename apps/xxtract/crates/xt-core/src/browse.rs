@@ -191,22 +191,113 @@ pub struct ArchiveSession {
     index: Arc<ArchiveIndex>,
     trash_source: TrashSource,
     single_top_directory: bool,
+    temporary: bool,
     pub info: ArchiveInfo,
     pub support: Support,
 }
 
 impl ArchiveSession {
+    /// Explain why this archive cannot be rewritten.
+    pub fn check_editable(&self) -> xc_core::Result<()> {
+        if self.temporary {
+            return Err(xc_core::Error::invalid_request(
+                "Extract the nested archive before editing it.",
+            ));
+        }
+        xc_core::job::check_editable_info(&self.info)
+    }
+
+    /// Prepare a rewrite against the revision represented by this session.
+    pub fn checked_edit(&self, edit: xc_core::job::Edit) -> xc_core::Result<xc_core::job::Request> {
+        self.check_editable()?;
+        xc_core::job::CheckedEdit::new(&self.index, edit).map(xc_core::job::Request::CheckedEdit)
+    }
+
+    /// The engine name of a row, including folders implied by descendant names.
+    pub fn edit_path(&self, id: NodeId) -> xc_core::Result<PathBuf> {
+        let tree = self.index.tree();
+        if id == tree.root() {
+            return Ok(PathBuf::new());
+        }
+        let mut current = id;
+        let mut below = 0;
+        loop {
+            let node = tree.node(current).ok_or_else(|| {
+                xc_core::Error::invalid_request("The selected archive member changed.")
+            })?;
+            if node.unsafe_name.is_some() {
+                return Err(xc_core::Error::invalid_request(
+                    "This archive member has an unsafe name.",
+                ));
+            }
+            if let Some(entry) = node.entry.and_then(|entry| self.index.entry(entry)) {
+                let raw = if self.info.format == xc_core::archive::Format::Zip {
+                    PathBuf::from(entry.name)
+                } else {
+                    self.member_path(&entry)
+                };
+                let mut path = xc_core::job::clean_name(&raw)?;
+                for _ in 0..below {
+                    path.pop();
+                }
+                return if path.as_os_str().is_empty() {
+                    Err(xc_core::Error::invalid_request(
+                        "The selected member has no usable name.",
+                    ))
+                } else {
+                    Ok(path)
+                };
+            }
+            current = tree.children(current).next().ok_or_else(|| {
+                xc_core::Error::invalid_request("The selected archive folder has no members.")
+            })?;
+            below += 1;
+        }
+    }
+
     /// Reads the archive and builds the engine directory tree. Call off the UI thread.
     pub fn open(path: &Path) -> xc_core::Result<Arc<Self>> {
+        Self::open_with_options(path, OpenOptions::default(), false)
+    }
+
+    pub fn open_with_password(
+        path: &Path,
+        password: xc_core::questions::Secret,
+    ) -> xc_core::Result<Arc<Self>> {
+        Self::open_with_options(path, OpenOptions::default().password(password)?, false)
+    }
+
+    /// Index the app-owned copy of a nested archive. The copy cannot be edited or recycled.
+    pub fn open_temporary(
+        path: &Path,
+        password: Option<xc_core::questions::Secret>,
+    ) -> xc_core::Result<Arc<Self>> {
+        let options = OpenOptions::default();
+        let options = match password {
+            Some(password) => options.password(password)?,
+            None => options,
+        };
+        Self::open_with_options(path, options, true)
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        self.temporary
+    }
+
+    fn open_with_options(
+        path: &Path,
+        options: OpenOptions,
+        temporary: bool,
+    ) -> xc_core::Result<Arc<Self>> {
         cancel::check()?;
-        let metadata = std::fs::metadata(path)?;
+        let (metadata, stamp) = crate::filesystem::path_stamp(path, true)?;
         if !metadata.is_file() {
             return Err(xc_core::Error::new(
                 xc_core::ErrorKind::NotAnArchive,
                 "expected a regular archive file",
             ));
         }
-        let mut index = ArchiveIndex::open_with(path, &OpenOptions::default())?;
+        let mut index = ArchiveIndex::open_with(path, &options)?;
         index.prepare_tree()?;
         let single_top_directory = {
             let tree = index.tree();
@@ -227,15 +318,16 @@ impl ArchiveSession {
         cancel::check()?;
         Ok(Arc::new(Self {
             index: Arc::new(index),
-            trash_source: TrashSource::new(info.path.clone(), &metadata),
+            trash_source: TrashSource::new(info.path.clone(), stamp),
             single_top_directory,
+            temporary,
             info,
             support,
         }))
     }
 
     pub fn trash_source(&self) -> Option<TrashSource> {
-        (!self.info.multi_volume).then(|| self.trash_source.clone())
+        (!self.temporary && !self.info.is_split()).then(|| self.trash_source.clone())
     }
 
     pub fn root(&self) -> NodeId {
@@ -253,10 +345,19 @@ impl ArchiveSession {
 
     /// The on-disk member name for engine operations, never a display string.
     pub fn raw_member(&self, entry: EntryId) -> Option<PathBuf> {
-        use std::os::unix::ffi::OsStringExt;
         self.index
             .entry(entry)
-            .map(|entry| std::ffi::OsString::from_vec(entry.raw_name).into())
+            .map(|entry| self.member_path(&entry))
+    }
+
+    fn member_path(&self, entry: &xc_core::browse::EntryInfo) -> PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            PathBuf::from(std::ffi::OsStr::from_bytes(&entry.raw_name))
+        }
+        #[cfg(windows)]
+        self.index.path_on_disk(entry)
     }
 
     pub(crate) fn check_identity(&self) -> xc_core::Result<()> {
@@ -276,7 +377,7 @@ impl ArchiveSession {
         selected: &std::collections::HashSet<NodeId>,
     ) -> xc_core::Result<crate::member_run::DragPlan> {
         use crate::member_run::{DRAG_ENTRIES, DRAG_LIMIT, DragPlan};
-        use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt, path::Component};
+        use std::{collections::HashMap, path::Component};
         use xc_core::{Error, cancel};
 
         let tree = self.index.tree();
@@ -325,7 +426,7 @@ impl ArchiveSession {
                             "Dragging encrypted items requires xc ENC-1.",
                         ));
                     }
-                    let name = Path::new(OsStr::from_bytes(&entry.raw_name));
+                    let name = self.member_path(&entry);
                     let mut raw_root = PathBuf::new();
                     let mut components = 0;
                     for part in name.components() {
@@ -350,6 +451,14 @@ impl ArchiveSession {
                     {
                         return Err(Error::invalid_request(
                             "The archive has ambiguous item names. Use Extract to…",
+                        ));
+                    }
+                    #[cfg(windows)]
+                    if name.as_os_str().as_encoded_bytes().contains(&b'\\') {
+                        // The archive tree splits on `/`, but Windows also splits on `\`.
+                        // A shell drag must never offer a parent the user did not select.
+                        return Err(Error::invalid_request(
+                            "This item uses Windows path separators in the archive. Use Extract to…",
                         ));
                     }
                     *path = Some(raw_root);
@@ -456,7 +565,6 @@ impl ArchiveSession {
         &self,
         ids: &std::collections::HashSet<NodeId>,
     ) -> xc_core::Result<Vec<PathBuf>> {
-        use std::os::unix::ffi::OsStringExt;
         self.check_identity()?;
         let tree = self.index.tree();
         let mut seen = std::collections::HashSet::new();
@@ -466,7 +574,7 @@ impl ArchiveSession {
             let mut node = tree.node_of(entry.id);
             while let Some(id) = node {
                 if ids.contains(&id) {
-                    let name = PathBuf::from(std::ffi::OsString::from_vec(entry.raw_name));
+                    let name = self.member_path(&entry);
                     if seen.insert(name.clone()) {
                         members.push(name);
                     }
@@ -610,15 +718,13 @@ impl ArchiveSession {
         &self,
         paths: &std::collections::HashSet<PathBuf>,
     ) -> std::collections::HashMap<PathBuf, Option<(EntryId, u64)>> {
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt;
         let mut result = std::collections::HashMap::new();
         if paths.is_empty() {
             return result;
         }
         for entry in self.index.entries() {
-            let key = Path::new(OsStr::from_bytes(&entry.raw_name));
-            if let Some(path) = paths.get(key) {
+            let key = self.member_path(&entry);
+            if let Some(path) = paths.get(&key) {
                 result
                     .entry(path.clone())
                     .and_modify(|hit| *hit = None)

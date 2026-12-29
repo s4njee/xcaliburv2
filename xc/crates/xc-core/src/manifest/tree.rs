@@ -5,10 +5,15 @@ use super::{
 };
 use crate::entry::{self, open_comparison_file, open_directory};
 use crate::error::{Error, Result};
+use crate::platform;
+#[cfg(windows)]
+use crate::platform::MetadataExt;
 use crate::progress::{Phase, Progress};
 use crate::stream::tap::TapWriter;
 use cap_std::ambient_authority;
-use cap_std::fs::{Dir, FileTypeExt, Metadata, MetadataExt, ReadDir};
+use cap_std::fs::{Dir, Metadata, ReadDir};
+#[cfg(unix)]
+use cap_std::fs::{FileTypeExt, MetadataExt};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufRead};
@@ -480,8 +485,12 @@ impl Scan<'_> {
             digests == &expected.digests
         } else {
             let mut file = open_comparison_file(parent, name)?;
-            let opened = file.metadata()?;
-            if stamp(&Metadata::from_just_metadata(opened.clone())) != key {
+            let opened = platform::file_metadata(&file)?;
+            #[cfg(unix)]
+            let opened_stamp = stamp(&Metadata::from_just_metadata(opened.clone()));
+            #[cfg(windows)]
+            let opened_stamp = stamp(&opened);
+            if opened_stamp != key {
                 return Err(Error::source_changed(
                     "file changed before it could be read",
                 ));
@@ -490,7 +499,7 @@ impl Scan<'_> {
                 TapWriter::new(io::sink(), self.hashing.start(expected.size, self.options)?);
             crate::copy(&mut self.progress.reader(&mut file), &mut tap)?;
             let (_, digests, _) = tap.finish();
-            if !entry::unchanged_file(&opened, &file.metadata()?)
+            if !entry::unchanged_file(&opened, &platform::file_metadata(&file)?)
                 || stamp(&parent.symlink_metadata(name)?) != key
             {
                 return Err(Error::source_changed("file changed during verification"));
@@ -593,16 +602,20 @@ fn matches_kind(kind: Kind, metadata: &Metadata) -> bool {
         Kind::File | Kind::Hardlink => actual.is_file(),
         Kind::Directory => actual.is_dir(),
         Kind::Symlink => actual.is_symlink(),
+        #[cfg(unix)]
         Kind::Fifo => actual.is_fifo(),
+        #[cfg(unix)]
         Kind::CharacterDevice => actual.is_char_device(),
+        #[cfg(unix)]
         Kind::BlockDevice => actual.is_block_device(),
+        #[cfg(windows)]
+        Kind::Fifo | Kind::CharacterDevice | Kind::BlockDevice => false,
         Kind::Other => {
-            !(actual.is_file()
-                || actual.is_dir()
-                || actual.is_symlink()
-                || actual.is_fifo()
-                || actual.is_char_device()
-                || actual.is_block_device())
+            let common = actual.is_file() || actual.is_dir() || actual.is_symlink();
+            #[cfg(unix)]
+            let common =
+                common || actual.is_fifo() || actual.is_char_device() || actual.is_block_device();
+            !common
         }
     }
 }
@@ -631,6 +644,7 @@ fn check_metadata(
             message,
         });
     };
+    #[cfg(unix)]
     if expected.kind != Kind::Symlink
         && let Some(mode) = expected.mode
         && mode != actual.mode() & 0o7777
@@ -643,6 +657,7 @@ fn check_metadata(
             ),
         );
     }
+    #[cfg(unix)]
     if let Some(uid) = expected.uid
         && uid != u64::from(actual.uid())
     {
@@ -651,6 +666,7 @@ fn check_metadata(
             format!("owner differs: expected {uid}, found {}", actual.uid()),
         );
     }
+    #[cfg(unix)]
     if let Some(gid) = expected.gid
         && gid != u64::from(actual.gid())
     {

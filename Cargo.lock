@@ -4115,8 +4115,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a9ca98fdcad06276de623c2f48ebd710f1e7724eebef2f2673c583e85dc8335"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -15307,6 +15305,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "bzip2",
+ "cap-primitives",
  "cap-std",
  "crc32fast",
  "deflate64",
@@ -15331,9 +15330,12 @@ dependencies = [
  "tar",
  "tempfile",
  "unicode-normalization",
+ "windows-sys 0.61.2",
  "x-config",
  "xattr",
  "xc-sevenz-rust2",
+ "xx-archive",
+ "xx-winapi",
  "xxhash-rust",
  "xz2",
  "zeroize",
@@ -16098,6 +16100,7 @@ dependencies = [
  "tar",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "windows-sys 0.61.2",
  "xc-core",
 ]
 
@@ -16109,6 +16112,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "blackbird",
+ "dunce",
  "futures-lite",
  "gpui-pre",
  "image",
@@ -16119,14 +16123,17 @@ dependencies = [
  "oo7",
  "raw-window-handle",
  "roxmltree 0.20.0",
+ "sha2 0.10.9",
  "tar",
  "tempfile",
  "tracing",
  "url",
  "wayland-client",
  "wayland-protocols",
+ "windows 0.62.2",
  "x-config",
  "xt-core",
+ "xx-winapi",
  "zbus 5.19.0",
 ]
 
@@ -16853,6 +16860,7 @@ name = "xxtract"
 version = "0.0.1"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "gpui-pre",
  "gpui-pre-platform",
  "tracing",
@@ -16860,6 +16868,8 @@ dependencies = [
  "url",
  "xt-core",
  "xt-ui",
+ "xx-core",
+ "xx-winapi",
  "zbus 5.19.0",
 ]
 

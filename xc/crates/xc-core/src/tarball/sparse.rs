@@ -3,12 +3,15 @@ use super::Style;
 use super::metadata::Fields;
 use crate::ErrorKind;
 use crate::error::{Context, Result, bail, ensure, require};
+use crate::platform::Metadata;
+#[cfg(unix)]
+use crate::platform::MetadataExt;
 use crate::stream::tap::Tap;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
 use tar::{EntryType, GnuExtSparseHeader, GnuSparseHeader, Header};
 
 const BLOCK: usize = 512;
@@ -46,7 +49,7 @@ impl SparseOptions {
         opened: &Metadata,
         size: u64,
     ) -> Result<Option<SparseMap>> {
-        if !self.enabled || size == 0 || opened.blocks().saturating_mul(512) >= size {
+        if !self.enabled || size == 0 || !potentially_sparse(opened, size) {
             return Ok(None);
         }
         let mut extents = match self.detection {
@@ -79,6 +82,18 @@ impl SparseOptions {
             extents,
         }))
     }
+}
+
+#[cfg(unix)]
+fn potentially_sparse(opened: &Metadata, size: u64) -> bool {
+    opened.blocks().saturating_mul(512) < size
+}
+
+#[cfg(windows)]
+fn potentially_sparse(opened: &Metadata, _: u64) -> bool {
+    use cap_std::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE;
+    opened.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0
 }
 
 fn push_extent(entries: &mut Vec<Extent>, offset: u64, length: u64) -> Result<()> {
@@ -116,6 +131,7 @@ fn is_apfs(file: &File) -> io::Result<bool> {
     Ok(name.iter().map(|&c| c as u8).take(5).eq(*b"apfs\0"))
 }
 
+#[cfg(unix)]
 fn seek_extents(file: &mut File, size: u64) -> Result<Option<Vec<Extent>>> {
     #[cfg(target_os = "macos")]
     if !is_apfs(file)? {
@@ -163,6 +179,11 @@ fn seek_extents(file: &mut File, size: u64) -> Result<Option<Vec<Extent>>> {
         position = end;
     }
     Ok(Some(entries))
+}
+
+#[cfg(windows)]
+fn seek_extents(_: &mut File, _: u64) -> Result<Option<Vec<Extent>>> {
+    Ok(None)
 }
 
 fn raw_extents(file: &mut File, size: u64) -> Result<Vec<Extent>> {

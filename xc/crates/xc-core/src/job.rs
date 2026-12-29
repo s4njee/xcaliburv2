@@ -68,6 +68,7 @@ use crate::diagnostics::Warning;
 use crate::downloaded::Mark;
 use crate::entry::{self, Destination, EntryContent, Extractor, Kind};
 use crate::error::Context;
+use crate::platform;
 use crate::progress::{self, Phase, Progress};
 use crate::progress::{Event, Observer};
 use crate::questions::{
@@ -107,8 +108,8 @@ pub use preflight::{
 };
 #[doc(hidden)]
 pub use rewrite::{
-    Changes, check_editable, clean_name, clean_names, conversion_losses, emit_member, encrypted,
-    kept_comment,
+    Changes, check_editable, check_editable_info, clean_name, clean_names, conversion_losses,
+    emit_member, encrypted, kept_comment,
 };
 pub use rewrite::{Loss, Renaming};
 #[doc(hidden)]
@@ -182,8 +183,15 @@ pub struct LeftOut {
 
 impl LeftOut {
     fn add(&mut self, entry: &entry::Entry, extras: entry::Extras, set_id: bool) {
-        let user = rustix::process::geteuid().as_raw();
-        self.owner += u64::from(extras.uid.is_some_and(|uid| uid != u64::from(user)));
+        #[cfg(unix)]
+        {
+            let user = rustix::process::geteuid().as_raw();
+            self.owner += u64::from(extras.uid.is_some_and(|uid| uid != u64::from(user)));
+        }
+        #[cfg(windows)]
+        {
+            self.owner += u64::from(extras.uid.is_some());
+        }
         self.attributes += u64::from(extras.attributes);
         // The mode of a link says nothing: a hard link has that of its file.
         self.special_permissions += u64::from(
@@ -260,6 +268,8 @@ pub enum Request {
     TestSelected(TestSelected),
     /// Change an archive's members.
     Edit(Edit),
+    /// Verify an edit and apply it only to the archive revision the caller opened.
+    CheckedEdit(CheckedEdit),
     /// Rewrite an archive in another format.
     Convert(Convert),
     /// Compress one stream.
@@ -486,6 +496,14 @@ pub struct Edit {
     /// Read the new archive back before it replaces the old one. See [`CreateEncoding::verify`].
     #[serde(default)]
     pub verify: bool,
+}
+
+/// An edit bound to the original file's identity and revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedEdit {
+    /// The changes to apply.
+    pub edit: Edit,
+    original: crate::browse::source::EditRevision,
 }
 
 /// Rewrite an archive in another format.
@@ -745,6 +763,7 @@ impl Request {
             Self::ExtractSelected(request) => request.validate(),
             Self::TestSelected(request) => request.selectors().map(drop),
             Self::Edit(edit) => edit.validate(),
+            Self::CheckedEdit(edit) => edit.validate(),
             Self::Open(_)
             | Self::List(_)
             | Self::Extract(_)
@@ -796,7 +815,8 @@ impl Request {
             | Self::Salvage(_)
             | Self::Test(_)
             | Self::TestSelected(_)
-            | Self::Edit(_) => false,
+            | Self::Edit(_)
+            | Self::CheckedEdit(_) => false,
         }
     }
 }
@@ -1123,7 +1143,7 @@ fn restore_selection(
         (
             archive_size(&request.archive, None),
             Mark::read(&request.archive, None)?,
-            identity(fs::metadata(&request.archive)),
+            identity(platform::metadata(&request.archive)),
         ),
         ledger,
         |visit| {
@@ -1166,7 +1186,7 @@ pub fn extract_raw_frontend(
     // EXT-4: the decoded size is known only once it is staged, so cap the staging itself.
     let compressed = file.metadata().ok().map(|m| m.len());
     let mark = Mark::read(&request.archive, Some(&file))?;
-    let identity = identity(file.metadata());
+    let identity = identity(platform::file_metadata(&file));
     let allowance = limits::Budget::stream_allowance(request.limits, compressed);
     let decode = Decompress {
         input: request.archive.clone(),
@@ -1458,7 +1478,8 @@ fn run_request(
             ledger.wrote(&decompress.output);
             Ok(Outcome::Decompressed { format })
         }
-        Request::Edit(edit) => edit.run(progress, ledger),
+        Request::Edit(edit) => edit.run(None, progress, ledger),
+        Request::CheckedEdit(edit) => edit.edit.run(Some(edit.original), progress, ledger),
     }
 }
 
@@ -1470,6 +1491,18 @@ fn test_members(
     progress: &Progress,
     ledger: &mut Ledger,
 ) -> Result<u64> {
+    let input = if selectors.is_all()
+        && crate::archive_secret::can_ask()
+        && archive != Path::new("-")
+        && fs::metadata(archive).is_ok_and(|meta| meta.is_file())
+    {
+        let file =
+            crate::browse::volumes::open(archive).map_err(|error| error.in_archive(archive))?;
+        authenticate_test_archive(archive, &file)?;
+        Some(file)
+    } else {
+        None
+    };
     let mut position = 0;
     let mut checked = 0;
     let mut first_error = None;
@@ -1529,6 +1562,7 @@ fn test_members(
     };
     let mut result = visit_test_source(
         archive,
+        input,
         progress,
         indexed_zip,
         |entry| {
@@ -1598,7 +1632,7 @@ fn test_members(
 }
 
 fn zip_file(path: &Path) -> Result<bool> {
-    use std::os::unix::fs::FileExt;
+    use crate::platform::FileReadAt;
     if path == Path::new("-") || !fs::metadata(path)?.is_file() {
         return Ok(false);
     }
@@ -1610,13 +1644,14 @@ fn zip_file(path: &Path) -> Result<bool> {
 
 fn visit_test_source(
     path: &Path,
+    file: Option<File>,
     progress: &Progress,
     indexed_zip: bool,
     include: impl FnMut(&entry::Entry) -> bool,
     visit: impl FnMut(&entry::Entry, &mut dyn EntryContent) -> Result<()>,
 ) -> Result<()> {
     if !indexed_zip {
-        return archive::visit_past_damage(path, None, progress, include, visit);
+        return archive::visit_integrity(path, file, progress, true, include, visit);
     }
 
     // ZIP entry IDs identify central-directory positions. Local headers
@@ -1819,7 +1854,8 @@ fn extract_into(
         (
             archive_bytes,
             mark,
-            file.as_ref().and_then(|file| identity(file.metadata())),
+            file.as_ref()
+                .and_then(|file| identity(platform::file_metadata(file))),
         ),
         ledger,
         |visit| {
@@ -1846,22 +1882,25 @@ fn extract_into(
 }
 
 /// The device and inode of an archive that is a file.
-fn identity(archive: io::Result<fs::Metadata>) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = archive.ok().filter(fs::Metadata::is_file)?;
+fn identity(archive: io::Result<platform::Metadata>) -> Option<(u64, u64)> {
+    use platform::MetadataExt;
+    let metadata = archive.ok().filter(platform::Metadata::is_file)?;
     Some((metadata.dev(), metadata.ino()))
 }
 
 fn is_zip(file: &File) -> Result<bool> {
-    use std::os::unix::fs::FileExt;
+    use crate::platform::FileReadAt;
     let mut prefix = [0; 8];
     let len = file.read_at(&mut prefix, 0)?;
     Ok(Format::detect(&prefix[..len]) == Format::Zip)
 }
 
-fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) -> Result<()> {
+fn authentication_index(
+    archive: &Path,
+    file: &File,
+) -> Result<Option<crate::browse::ArchiveIndex>> {
     use crate::browse::{ArchiveIndex, OpenOptions};
-    use std::os::unix::fs::FileExt;
+    use crate::platform::FileReadAt;
 
     let mut prefix = [0u8; 8];
     let len = file.read_at(&mut prefix, 0)?;
@@ -1872,15 +1911,45 @@ fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) 
     ) && !prefix.starts_with(b"MZ")
         && !prefix.starts_with(b"\x7fELF")
     {
-        return Ok(());
+        return Ok(None);
     }
-    let index = ArchiveIndex::open_file(archive, file.try_clone()?, &OpenOptions::new())?;
+    ArchiveIndex::open_file(archive, file.try_clone()?, &OpenOptions::new()).map(Some)
+}
+
+fn authenticate_archive(archive: &Path, file: &File, selection: &Selection<'_>) -> Result<()> {
+    if let Some(index) = authentication_index(archive, file)? {
+        authenticate_members(&index, |entry| selection.includes(&entry.path))?;
+    }
+    Ok(())
+}
+
+fn authenticate_test_archive(archive: &Path, file: &File) -> Result<()> {
+    match authentication_index(archive, file) {
+        Ok(Some(index)) => authenticate_members(&index, |_| true),
+        Err(error)
+            if error.is_cancelled()
+                || matches!(
+                    error.kind(),
+                    ErrorKind::PasswordRequired | ErrorKind::WrongPassword
+                ) =>
+        {
+            Err(error)
+        }
+        // Let the integrity reader report structural failures, including the member it reached.
+        _ => Ok(()),
+    }
+}
+
+fn authenticate_members(
+    index: &crate::browse::ArchiveIndex,
+    include: impl Fn(&entry::Entry) -> bool,
+) -> Result<()> {
     let ids = index
         .entries()
         .filter(|info| info.encrypted)
         .filter(|info| {
             let entry = index.extraction_entry(info);
-            matches!(entry.kind, Kind::File) && selection.includes(&entry.path)
+            matches!(entry.kind, Kind::File) && include(&entry)
         })
         .map(|info| info.id)
         .collect();
@@ -2210,7 +2279,10 @@ fn allow_set_id(entry: &entry::Entry, asker: Option<&Asker>) -> Result<bool> {
 
 /// Whether two paths in `root` are one regular file.
 fn same_file(root: &entry::Destination, one: &Path, other: &Path) -> bool {
+    #[cfg(unix)]
     use cap_std::fs::MetadataExt;
+    #[cfg(windows)]
+    use platform::MetadataExt;
     let file = |path| root.symlink_metadata(path).ok().filter(|m| m.is_file());
     file(one)
         .zip(file(other))
@@ -2219,7 +2291,10 @@ fn same_file(root: &entry::Destination, one: &Path, other: &Path) -> bool {
 
 /// Whether a folder has the time and permissions of `entry`, but for those the umask takes away.
 fn same_folder(there: &cap_std::fs::Metadata, entry: &entry::Entry) -> bool {
+    #[cfg(unix)]
     use cap_std::fs::MetadataExt;
+    #[cfg(windows)]
+    use platform::MetadataExt;
     let mode = there.mode();
     entry
         .mtime
@@ -2582,10 +2657,10 @@ fn compress_stream(
     };
     let original = file
         .as_ref()
-        .map(File::metadata)
+        .map(platform::file_metadata)
         .transpose()?
-        .filter(fs::Metadata::is_file);
-    let total = original.as_ref().map(fs::Metadata::len);
+        .filter(platform::Metadata::is_file);
+    let total = original.as_ref().map(platform::Metadata::len);
     progress.start(total);
     progress.file(
         if stdin {
@@ -2609,7 +2684,9 @@ fn compress_stream(
                             let size = meta.len();
                             let copied =
                                 crate::copy(&mut progress.reader((&mut *file).take(size)), writer)?;
-                            if copied != size || !entry::unchanged_file(meta, &file.metadata()?) {
+                            if copied != size
+                                || !entry::unchanged_file(meta, &platform::file_metadata(file)?)
+                            {
                                 return Err(Error::source_changed(
                                     "input changed while compressing",
                                 ));
@@ -2641,13 +2718,13 @@ fn decompress_stream(
     (allowance, ask): (Option<u64>, Option<&mut limits::StreamPrompt<'_>>),
 ) -> Result<Filter> {
     let metadata = match &file {
-        Some(file) => file.metadata().ok(),
-        None if request.input != Path::new("-") => fs::metadata(&request.input).ok(),
+        Some(file) => platform::file_metadata(file).ok(),
+        None if request.input != Path::new("-") => platform::metadata(&request.input).ok(),
         None => None,
     };
-    let metadata = metadata.filter(fs::Metadata::is_file);
+    let metadata = metadata.filter(platform::Metadata::is_file);
     let mark = Mark::read(&request.input, file.as_ref())?;
-    let total = metadata.as_ref().map(fs::Metadata::len);
+    let total = metadata.as_ref().map(platform::Metadata::len);
     progress.begin(total, Phase::Decompressing);
     progress.file(
         if request.input == Path::new("-") {

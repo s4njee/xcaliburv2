@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     bb,
-    browser::{Browser, Tab},
+    browser::{Browser, NestedArchive, Tab},
     extract_view::button,
     scale::px,
     theme::Palette,
@@ -69,6 +69,7 @@ pub(crate) struct Members {
     next: u64,
     opening: Option<Opening>,
     copies: Vec<MemberCopy>,
+    nested_bytes: u64,
     close_after: bool,
 }
 
@@ -93,6 +94,7 @@ impl Members {
             next: 0,
             opening: None,
             copies: Vec::new(),
+            nested_bytes: 0,
             close_after: false,
         }
     }
@@ -141,6 +143,14 @@ impl Browser {
     }
 
     pub(crate) fn open_current_member(&mut self, cx: &mut Context<Self>) {
+        self.prepare_member(false, cx);
+    }
+
+    pub(crate) fn open_member_or_nested_archive(&mut self, cx: &mut Context<Self>) {
+        self.prepare_member(true, cx);
+    }
+
+    fn prepare_member(&mut self, browse_archive: bool, cx: &mut Context<Self>) {
         if let Some(reason) = self.member_unavailable(false) {
             self.notice = Some(reason.into());
             cx.notify();
@@ -158,6 +168,34 @@ impl Browser {
         let entry = row.entry.expect("validated archive entry");
         let name = row.name.clone();
         let archive = session.info.path.clone();
+        let nested = (browse_archive
+            && xt_core::engine::archive::Format::from_path(std::path::Path::new(&row.name))
+                .is_some())
+        .then(|| {
+            let (depth, destination) = tab.nested.as_ref().map_or_else(
+                || (1, crate::extract_ui::archive_parent(&archive).to_owned()),
+                |parent| (parent.depth + 1, parent.destination.clone()),
+            );
+            NestedArchive { depth, destination }
+        });
+        if nested.as_ref().is_some_and(|nested| {
+            nested.depth > xt_core::engine::browse::OpenOptions::DEFAULT_MAX_DEPTH
+        }) {
+            self.notice =
+                Some("This archive is nested too deeply. Extract it to open it separately.".into());
+            cx.notify();
+            return;
+        }
+        let mut byte_limit = u64::from(self.temp_limits.open_mib) << 20;
+        if nested.is_some() {
+            byte_limit = byte_limit.saturating_sub(self.members.nested_bytes);
+            if row.size > byte_limit || byte_limit == 0 {
+                self.notice = Some("The nested archive exceeds the remaining temporary space limit. Use Extract to…".into());
+                cx.notify();
+                return;
+            }
+        }
+        let opening_archive = nested.is_some();
 
         self.members.next += 1;
         let id = self.members.next;
@@ -189,17 +227,29 @@ impl Browser {
             .workspace
             .get_or_insert_with(Workspace::shared)
             .clone();
-        let byte_limit = u64::from(self.temp_limits.open_mib) << 20;
         cx.spawn(async move |this, cx| {
             let cancel = token.clone();
             let copied = cx
                 .background_spawn(async move {
                     let run = workspace.run()?;
-                    run.copy(&session, entry, byte_limit, &cancel)
+                    let copy = run
+                        .copy(&session, entry, byte_limit, &cancel)
                         .map_err(|error| {
                             let message = UserMessage::for_error(&archive, &error);
                             format!("{} {}", message.body, message.action)
-                        })
+                        })?;
+                    #[cfg(windows)]
+                    if !opening_archive && may_run_code(copy.path()) {
+                        return Err("This file type can run code. Use Extract to…".into());
+                    }
+                    let bytes = if opening_archive {
+                        std::fs::metadata(copy.path())
+                            .map_err(|error| error.to_string())?
+                            .len()
+                    } else {
+                        0
+                    };
+                    Ok((copy, bytes))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -209,18 +259,22 @@ impl Browser {
                 let opening = this.members.opening.take().expect("matched the opening");
                 if !token.is_cancelled() {
                     match copied {
-                        Ok(copy) => match url::Url::from_file_path(copy.path()) {
-                            Ok(uri) => {
-                                cx.open_url(uri.as_str());
-                                this.members.copies.push(copy);
-                                this.notice =
-                                    Some(format!("Opened a temporary copy of {}", opening.label));
-                            }
-                            Err(()) => {
-                                this.notice =
-                                    Some("Could not hand the copied file to the desktop.".into())
-                            }
-                        },
+                        Ok((copy, bytes)) if let Some(nested) = nested => {
+                            let path = copy.path().to_owned();
+                            this.members.nested_bytes += bytes;
+                            // Keep the on-disk source available for jobs even if its tab closes.
+                            this.members.copies.push(copy);
+                            this.add_archive_tab(path, Some(nested), cx);
+                        }
+                        Ok((copy, _)) if crate::job_ui::open_path(copy.path(), cx) => {
+                            this.members.copies.push(copy);
+                            this.notice =
+                                Some(format!("Opened a temporary copy of {}", opening.label));
+                        }
+                        Ok(_) => {
+                            this.notice =
+                                Some("Could not hand the copied file to the desktop.".into());
+                        }
                         Err(error) => this.notice = Some(error),
                     }
                 } else {
@@ -343,4 +397,40 @@ impl Browser {
                 .into_any_element(),
         )
     }
+}
+
+#[cfg(windows)]
+fn may_run_code(path: &std::path::Path) -> bool {
+    use std::{
+        ffi::{OsStr, OsString},
+        os::windows::ffi::{OsStrExt, OsStringExt},
+    };
+    use windows::{Win32::UI::Shell::AssocIsDangerous, core::PCWSTR};
+
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let mut wide: Vec<u16> = name.encode_wide().collect();
+    let Some(dot) = wide.iter().rposition(|&unit| unit == u16::from(b'.')) else {
+        return false;
+    };
+    let extension = OsString::from_wide(&wide[dot..]);
+    // App Installer and ClickOnce packages may run code even on systems whose Shell
+    // does not classify their associations as unsafe.
+    if [
+        ".appinstaller",
+        ".appx",
+        ".appxbundle",
+        ".msix",
+        ".msixbundle",
+        ".application",
+    ]
+    .iter()
+    .any(|suffix| extension.eq_ignore_ascii_case(OsStr::new(suffix)))
+    {
+        return true;
+    }
+    wide.push(0);
+    // SAFETY: the temporary extension is NUL-terminated and lives through the read-only query.
+    unsafe { AssocIsDangerous(PCWSTR(wide[dot..].as_ptr())).as_bool() }
 }

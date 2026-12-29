@@ -14,6 +14,18 @@ use std::path::PathBuf;
 
 gpui::actions!(xt_ui, [FocusNext, FocusPrevious]);
 
+const WINDOW_DECORATIONS: WindowDecorations = if cfg!(windows) {
+    WindowDecorations::Server
+} else {
+    WindowDecorations::Client
+};
+
+const WINDOW_BACKGROUND: WindowBackgroundAppearance = if cfg!(windows) {
+    WindowBackgroundAppearance::Opaque
+} else {
+    WindowBackgroundAppearance::Transparent
+};
+
 /// On a Mac the window's own buttons sit in our title bar, or over the sidebar.
 fn browse_titlebar(title: &'static str, p: Palette) -> TitlebarOptions {
     TitlebarOptions {
@@ -77,8 +89,8 @@ pub fn open_window(
         ))),
         window_min_size: Some(size(gpui::px(760.), gpui::px(520.))),
         titlebar: Some(browse_titlebar(title, *cx.global::<Palette>())),
-        window_decorations: Some(WindowDecorations::Client),
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_decorations: Some(WINDOW_DECORATIONS),
+        window_background: WINDOW_BACKGROUND,
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };
@@ -113,8 +125,8 @@ pub fn open_desktop_window(
             appears_transparent: cfg!(target_os = "macos"),
             ..Default::default()
         }),
-        window_decorations: Some(WindowDecorations::Client),
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_decorations: Some(WINDOW_DECORATIONS),
+        window_background: WINDOW_BACKGROUND,
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };
@@ -148,9 +160,11 @@ impl MainWindow {
             && let Some(frame) = &self.browser
         {
             frame.browser.update(cx, |browser, cx| {
-                for path in paths {
-                    browser.open(path, cx);
+                #[cfg(windows)]
+                if paths.is_empty() {
+                    browser.offer_explorer_setup(window, cx);
                 }
+                browser.open_paths(paths, cx);
             });
             #[cfg(target_os = "linux")]
             crate::window_activation::raise(window, activation);
@@ -180,7 +194,13 @@ impl MainWindow {
         // Give unmodified Tab a dispatch path before the first button is focused.
         window.focus(&focus, cx);
         let browser = (!gallery).then(|| {
+            #[cfg(windows)]
+            let from_start = args.is_empty();
             let browser = cx.new(|cx| Browser::new(args, window, cx));
+            #[cfg(windows)]
+            if from_start {
+                browser.update(cx, |browser, cx| browser.offer_explorer_setup(window, cx));
+            }
             guard_close(&browser, window, cx);
             BrowserFrame::new(browser, cx)
         });
@@ -277,6 +297,9 @@ pub(crate) fn titlebar(window: &Window, parts: Option<TitleParts>, p: Palette) -
 
 /// Drag the window by a bar; a double click zooms it.
 fn drag_window(event: &MouseDownEvent, window: &mut Window, _: &mut App) {
+    if cfg!(windows) {
+        return;
+    }
     if event.click_count == 2 {
         window.zoom_window();
     } else if event.click_count == 1 {
@@ -365,7 +388,7 @@ fn window_controls(
     browser: Option<gpui::WeakEntity<Browser>>,
     p: Palette,
 ) -> Option<Div> {
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         return None;
     }
     let (maximize, glyph) = if window.is_maximized() {

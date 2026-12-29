@@ -4,10 +4,6 @@ use std::{
     ffi::{OsStr, OsString},
     fs::OpenOptions,
     io::{self, Read},
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::OpenOptionsExt,
-    },
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -19,7 +15,7 @@ use xc_core::{
     job::{Decompress, Request},
 };
 
-use crate::{archive_output, browse::ArchiveSession};
+use crate::{archive_output, browse::ArchiveSession, filesystem, native_path};
 
 #[derive(Clone)]
 pub enum OpenedSource {
@@ -92,10 +88,7 @@ impl CompressedStream {
         let Some(expected) = Filter::from_suffix(path) else {
             return Ok(None);
         };
-        let input = OpenOptions::new()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(path)?;
+        let input = filesystem::nonblocking(OpenOptions::new().read(true)).open(path)?;
         let meta = input.metadata()?;
         if !meta.is_file() {
             return Ok(None);
@@ -110,10 +103,10 @@ impl CompressedStream {
             return Ok(None);
         }
         let name = path.file_name().unwrap_or(OsStr::new("output"));
-        let bytes = name.as_bytes();
+        let bytes = name.as_encoded_bytes();
         let output_name = match bytes.iter().rposition(|byte| *byte == b'.') {
             Some(i) if i > 0 && !matches!(&bytes[..i], b"." | b"..") => {
-                OsString::from_vec(bytes[..i].to_vec())
+                native_path::prefix(name, i).to_owned()
             }
             _ => {
                 let mut output = name.to_owned();
@@ -160,6 +153,8 @@ impl CompressedStream {
 mod tests {
     use super::*;
     use crate::job_history::JobHistory;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStringExt;
     use std::{
         fs::{self, File},
         io::Write,
@@ -180,7 +175,12 @@ mod tests {
             if filter.check_available().is_err() {
                 continue;
             }
-            let mut name = OsString::from_vec(b"test\xff.txt.".to_vec());
+            #[cfg(unix)]
+            let expected = OsString::from_vec(b"test\xff.txt".to_vec());
+            #[cfg(windows)]
+            let expected = OsString::from("tést.txt");
+            let mut name = expected.clone();
+            name.push(".");
             name.push(extension);
             let input = tmp.path().join(name);
             let mut encoder = filter.encoder(File::create(&input).unwrap(), None).unwrap();
@@ -190,7 +190,7 @@ mod tests {
                 panic!("expected a {filter:?} stream");
             };
             let output = stream.output_in(tmp.path());
-            assert_eq!(output.file_name().unwrap().as_bytes(), b"test\xff.txt");
+            assert_eq!(output.file_name().unwrap(), expected);
             fs::write(&output, b"original").unwrap();
             assert_eq!(
                 Engine::new()

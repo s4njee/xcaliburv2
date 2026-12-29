@@ -1,8 +1,69 @@
 //! User-facing advice keyed by the engine's stable error codes.
 
-use std::path::Path;
+use std::{
+    fmt, io,
+    path::{Path, PathBuf},
+};
 
 use xc_core::{ErrorKind, ErrorReport};
+
+use crate::filesystem;
+
+/// Keep the destination and original I/O error available to the caller.
+pub fn destination_error(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        DestinationError {
+            path: path.to_owned(),
+            error,
+        },
+    )
+}
+
+#[derive(Debug)]
+struct DestinationError {
+    path: PathBuf,
+    error: io::Error,
+}
+
+const RECONNECT_SHARE: &str = "Reconnect to the share or choose another destination.";
+const CLOUD_DESTINATION: &str = "Reconnect your cloud storage or choose a local destination.";
+
+impl fmt::Display for DestinationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = crate::fmt::label(&self.path.to_string_lossy());
+        if filesystem::network_unavailable(self.error.raw_os_error()) {
+            return write!(f, "Could not reach destination “{path}”. {RECONNECT_SHARE}");
+        }
+        if filesystem::cloud_unavailable(self.error.raw_os_error()) {
+            return write!(
+                f,
+                "Could not reach the cloud destination “{path}”. {CLOUD_DESTINATION}"
+            );
+        }
+        match self.error.kind() {
+            io::ErrorKind::PermissionDenied => write!(
+                f,
+                "Access denied at destination “{path}”. Check that you can write there or choose another destination."
+            ),
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => write!(
+                f,
+                "Not enough space at destination “{path}”. Free up space or choose another destination."
+            ),
+            _ => write!(
+                f,
+                "Could not prepare destination “{path}”. {} Check the path or choose another destination.",
+                self.error
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DestinationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserMessage {
@@ -29,13 +90,52 @@ impl UserMessage {
                 code,
             };
         }
-        let missing = matches!(report.kind, ErrorKind::Io { os_error: Some(errno), .. }
-            if std::io::Error::from_raw_os_error(errno).kind() == std::io::ErrorKind::NotFound);
-        let (title, description, action) = if missing {
+        let os_error = match report.kind {
+            ErrorKind::Io { os_error, .. } => os_error,
+            _ => None,
+        };
+        let missing = os_error
+            .is_some_and(|code| filesystem::path_missing(&io::Error::from_raw_os_error(code)));
+        #[cfg(windows)]
+        let locked = {
+            use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+            matches!(
+                os_error.map(|code| code as u32),
+                Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+            )
+        };
+        #[cfg(not(windows))]
+        let locked = false;
+        let (title, description, action) = if locked {
+            (
+                "File in use",
+                "Another process is using the file.",
+                "Close the file in the other application or choose another destination, then retry.",
+            )
+        } else if filesystem::cloud_unavailable(os_error) {
+            (
+                "Cloud file unavailable",
+                "Windows could not reach the cloud storage provider. Make the file available offline in Explorer.",
+                "Retry after the provider reconnects or choose a local path.",
+            )
+        } else if filesystem::network_unavailable(os_error) {
+            (
+                "Network location unavailable",
+                "Windows could not reach the network location.",
+                "Reconnect to the share or choose another path.",
+            )
+        } else if missing {
             (
                 "File or folder not found",
                 "The file or folder xc tried to access no longer exists.",
                 "Refresh the archive or choose another path.",
+            )
+        } else if matches!(&report.kind, ErrorKind::UnsupportedMethod { method } if method == "RAR encryption")
+        {
+            (
+                "Encrypted RAR is unsupported",
+                "xxtract cannot decrypt this RAR archive.",
+                "Open it with an application that supports encrypted RAR archives.",
             )
         } else {
             copy(code).unwrap_or((
@@ -46,8 +146,27 @@ impl UserMessage {
         };
         let archive = report.archive.as_deref().unwrap_or(path);
         let archive = crate::fmt::label(&archive.to_string_lossy());
+        let description = if matches!(
+            report.kind,
+            ErrorKind::Truncated
+                | ErrorKind::NoSpace
+                | ErrorKind::PermissionDenied
+                | ErrorKind::Io { os_error: None, .. }
+        ) {
+            crate::fmt::label(&report.message)
+        } else {
+            description.to_owned()
+        };
         let mut body = format!("“{archive}” — {description}");
-        if let Some(member) = &report.member {
+        if let ErrorKind::Io {
+            path: Some(path), ..
+        } = &report.kind
+        {
+            body.push_str(&format!(
+                " File “{}”.",
+                crate::fmt::label(&path.to_string_lossy())
+            ));
+        } else if let Some(member) = &report.member {
             body.push_str(&format!(
                 " Member “{}”.",
                 crate::fmt::label(&member.to_string_lossy())
@@ -226,5 +345,111 @@ mod tests {
         let message = UserMessage::for_error(Path::new("/tmp/looks-like.zip"), &error);
         assert!(message.body.contains("/tmp/looks-like.zip"));
         assert_eq!(message.code, "not_an_archive");
+    }
+
+    #[test]
+    fn an_incomplete_archive_keeps_the_engine_reason() {
+        let archive = Path::new("example.7z.001");
+        let error = xc_core::Error::truncated("example.7z.002 is missing");
+        let message = UserMessage::for_error(archive, &error);
+        assert!(message.body.contains("example.7z.002 is missing"));
+    }
+
+    #[test]
+    fn a_denied_destination_retains_the_path_and_io_error_in_both_reports() {
+        let archive = Path::new("archive.tar");
+        let path = Path::new("example").join("blocked");
+        let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+        let error = destination_error(&path, denied());
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let context = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<DestinationError>()
+            .unwrap();
+        assert_eq!(context.path, path);
+        assert_eq!(context.error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("Check that you can write there"));
+
+        let error = xc_core::Error::io(denied(), "publishing", &path);
+        let message = UserMessage::for_error(archive, &error);
+        assert!(message.body.contains(&*path.to_string_lossy()));
+        assert!(message.action.contains("Check access"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_destination_errors_distinguish_missing_paths_and_unavailable_shares() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_BAD_NET_NAME, ERROR_BAD_NETPATH, ERROR_CONNECTION_UNAVAIL, ERROR_DISK_FULL,
+            ERROR_PATH_NOT_FOUND,
+        };
+
+        let archive = Path::new("archive.tar");
+        let path = Path::new(r"\\example\export\output");
+        for code in [
+            ERROR_BAD_NET_NAME,
+            ERROR_BAD_NETPATH,
+            ERROR_CONNECTION_UNAVAIL,
+        ] {
+            let error = || io::Error::from_raw_os_error(code as i32);
+            assert!(!filesystem::path_missing(&error()));
+            let contextual = destination_error(path, error());
+            assert!(contextual.to_string().contains(path.to_str().unwrap()));
+            assert!(contextual.to_string().contains("Reconnect to the share"));
+            let engine = xc_core::Error::io(error(), "publishing", path);
+            let message = UserMessage::for_error(archive, &engine);
+            assert_eq!(message.title, "Network location unavailable");
+            assert!(message.body.contains(path.to_str().unwrap()));
+        }
+        assert!(filesystem::path_missing(&io::Error::from_raw_os_error(
+            ERROR_PATH_NOT_FOUND as i32
+        )));
+        let full = destination_error(path, io::Error::from_raw_os_error(ERROR_DISK_FULL as i32));
+        assert!(full.to_string().contains("Free up space"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn offline_cloud_errors_name_the_path_and_explain_how_to_retry() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE, ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING,
+        };
+
+        let path = Path::new(r"C:\sync\Photos.zip");
+        for code in [
+            ERROR_CLOUD_FILE_NETWORK_UNAVAILABLE,
+            ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING,
+        ] {
+            let error = || io::Error::from_raw_os_error(code as i32);
+            assert!(!filesystem::path_missing(&error()));
+            let engine = xc_core::Error::io(error(), "opening", path);
+            let message = UserMessage::for_error(path, &engine);
+            assert_eq!(message.title, "Cloud file unavailable");
+            assert!(message.body.contains(path.to_str().unwrap()));
+            assert!(message.body.contains("available offline in Explorer"));
+
+            let destination = path.parent().unwrap();
+            let message = destination_error(destination, error()).to_string();
+            assert!(message.contains(destination.to_str().unwrap()));
+            assert!(message.contains(CLOUD_DESTINATION));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_sharing_violation_names_the_file_and_suggests_retry() {
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+        let archive = Path::new("archive.tar");
+        let destination = Path::new(r"C:\example\locked.txt");
+        let error = xc_core::Error::io(
+            std::io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32),
+            "publishing",
+            destination,
+        );
+        let message = UserMessage::for_error(archive, &error);
+        assert_eq!(message.title, "File in use");
+        assert!(message.body.contains(destination.to_str().unwrap()));
+        assert!(message.action.contains("retry"));
     }
 }

@@ -16,12 +16,24 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 xt-ui.workspace = true
 xt-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 async-channel.workspace = true
 url.workspace = true
 zbus = { workspace = true, features = ["async-io", "blocking-api"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-gpui_platform = { workspace = true, features = ["wayland", "x11"] }
-
 [target.'cfg(target_os = "macos")'.dependencies]
+async-channel.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit"] }
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+async-channel.workspace = true
+gpui_platform.workspace = true
+xx-core.workspace = true
+xx-winapi.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+# Use the same Windows resource compiler wrapper as GPUI.
+embed-resource = "=3.0.12"

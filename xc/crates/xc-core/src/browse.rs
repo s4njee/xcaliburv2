@@ -43,6 +43,8 @@ mod tree;
 pub mod volumes;
 mod zip;
 
+pub(crate) use zip::check_end as check_zip_end;
+
 pub use cache::{IndexCache, Testing};
 pub use complete::next_parts;
 pub use encoding::{Encoding, NameEncoding, with_name_encoding};
@@ -77,11 +79,8 @@ use std::thread;
 use store::{Record, Store, Time, flag, kind};
 
 pub(crate) fn embedded_manifest_range(file: &File) -> Result<Option<std::ops::Range<u64>>> {
-    let source = FileSource {
-        file: file.try_clone()?,
-        identity: Identity::of(file)?,
-    };
-    manifest_range(&source)
+    let source = FileSource::open(file.try_clone()?)?;
+    manifest_range(&*source)
 }
 
 /// Where the records of the manifest inside a seekable tar.zst are.
@@ -180,6 +179,13 @@ pub struct ArchiveInfo {
     /// [`IndexCache::testing`] notes it. None for one volume of several.
     #[serde(default)]
     pub tested: Option<i64>,
+}
+
+impl ArchiveInfo {
+    /// Whether the archive is made up of several files, including incomplete sets.
+    pub fn is_split(&self) -> bool {
+        self.volumes > 1 || self.multi_volume
+    }
 }
 
 fn one() -> u64 {
@@ -495,7 +501,7 @@ impl Default for OpenOptions {
         Self {
             progress: Progress::default(),
             cache: None,
-            max_depth: 8,
+            max_depth: Self::DEFAULT_MAX_DEPTH,
             max_spool: 8 << 30,
             password: None,
         }
@@ -513,6 +519,8 @@ impl std::fmt::Debug for OpenOptions {
 }
 
 impl OpenOptions {
+    /// Default number of nested archives beneath a top-level archive.
+    pub const DEFAULT_MAX_DEPTH: u32 = 8;
     /// Open with no progress reports and no cache.
     pub fn new() -> Self {
         Self::default()
@@ -649,6 +657,7 @@ pub struct ArchiveIndex {
     path: PathBuf,
     format: Format,
     source: Arc<dyn Source>,
+    edit_revision: Option<source::EditRevision>,
     store: Store,
     facts: Facts,
     cached: bool,
@@ -747,7 +756,7 @@ impl ArchiveIndex {
         } {
             return Ok(None);
         }
-        let source = Arc::new(FileSource { file, identity });
+        let source = Arc::new(FileSource::with_identity(file, identity)?);
         let mut index = Self::assemble(path.to_owned(), format, source, store, facts);
         index.cached = true;
         index.nesting = nested::Nesting::outermost(options);
@@ -763,22 +772,22 @@ impl ArchiveIndex {
     }
 
     fn build(path: &Path, file: File, options: &OpenOptions) -> Result<Self> {
-        let identity = Identity::of(&file)?;
-        if !file.metadata()?.is_file() {
+        let metadata = crate::platform::file_metadata(&file)?;
+        let identity = Identity::from_metadata(&metadata);
+        if !metadata.is_file() {
             return Err(Error::invalid_request(
                 "browsing needs a regular archive file",
             ));
         }
+        let edit_revision = source::EditRevision::of(&file, &metadata).ok();
         let progress = &options.progress;
         progress.begin(Some(identity.len), Phase::Scanning);
         // PQ1.2: an age file is browsed through its plaintext. PQ1.6, PQ5.3: its index, which
         // holds names and sizes, is never cached.
+        let mut source: Arc<dyn Source> = Arc::new(FileSource::with_identity(file, identity)?);
         let mut magic = [0u8; 8];
-        let encrypted = {
-            use std::os::unix::fs::FileExt;
-            let n = file.read_at(&mut magic, 0)?;
-            crate::envelope::is_age(&magic[..n])
-        };
+        let n = source.read_at(&mut magic, 0)?;
+        let encrypted = crate::envelope::is_age(&magic[..n]);
         let cache = options.validated_cache().filter(|_| !encrypted);
         let canonical = cache.and_then(|_| std::fs::canonicalize(path).ok());
         let key = cache.zip(canonical.as_deref());
@@ -787,7 +796,6 @@ impl ArchiveIndex {
             let canonical = std::fs::canonicalize(path).ok()?;
             cache.tested(&canonical, &identity)
         });
-        let mut source: Arc<dyn Source> = Arc::new(FileSource { file, identity });
         if encrypted {
             source = Arc::new(crate::envelope::AgeSource::open(source)?);
         }
@@ -807,6 +815,7 @@ impl ArchiveIndex {
         progress.external_input(identity.len);
         progress.finish();
         let mut index = Self::assemble(path.to_owned(), format, source, store, facts);
+        index.edit_revision = edit_revision.filter(|_| !encrypted);
         index.cached = was_cached;
         index.tested = tested;
         index.nesting = nested::Nesting::outermost(options);
@@ -952,6 +961,7 @@ impl ArchiveIndex {
             format,
             frames,
             source,
+            edit_revision: None,
             store,
             facts,
             cached: false,
@@ -972,6 +982,13 @@ impl ArchiveIndex {
         &self.path
     }
 
+    pub(crate) fn edit_revision(&self) -> Result<source::EditRevision> {
+        self.source.check()?;
+        self.edit_revision.ok_or_else(|| {
+            Error::invalid_request("editing needs a file revision from the open archive")
+        })
+    }
+
     /// The archive's format.
     pub fn format(&self) -> Format {
         self.format
@@ -986,7 +1003,7 @@ impl ArchiveIndex {
         let mut file = match self.source.duplicate_file()? {
             Some(file) => file,
             None => {
-                let mut spool = tempfile::tempfile()?;
+                let mut spool = crate::platform::temporary_file()?;
                 let mut input = source::Cursor::whole(self.source.clone());
                 let copied = crate::copy(&mut input, &mut spool)?;
                 self.source.check()?;
@@ -1535,6 +1552,7 @@ impl ArchiveIndex {
         area: &TempArea,
         budget: Option<&nested::Budget>,
     ) -> Result<(TempMember, u64)> {
+        #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt;
         let record = self
             .store
@@ -1549,10 +1567,11 @@ impl ArchiveIndex {
         let dir = session.slot()?;
         let copied = (|| -> Result<(PathBuf, u64)> {
             let path = dir.join(&name);
-            let file = File::options()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
+            let mut options = File::options();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let file = options
                 .open(&path)
                 .with_context(|| format!("creating {}", path.display()))?;
             if let Some(mark) = Mark::read(&self.path, None)? {
@@ -1633,6 +1652,7 @@ impl ArchiveIndex {
     /// # Example
     ///
     /// ```
+    /// # #[cfg(unix)]
     /// # fn main() -> xc_core::Result<()> {
     /// # let folder = tempfile::tempdir()?;
     /// # let path = folder.path().join("a.tar");
@@ -1652,6 +1672,8 @@ impl ArchiveIndex {
     /// assert!(index.name_encoding().overridden);
     /// # Ok(())
     /// # }
+    /// # #[cfg(not(unix))]
+    /// # fn main() {}
     /// ```
     pub fn set_name_encoding(&mut self, encoding: Option<Encoding>) {
         if self.chosen != encoding {
@@ -1802,10 +1824,7 @@ pub fn append_seekable_inside(
 }
 
 fn file_source(file: &File) -> Result<Arc<dyn Source>> {
-    Ok(Arc::new(FileSource {
-        file: file.try_clone()?,
-        identity: Identity::of(file)?,
-    }))
+    Ok(FileSource::open(file.try_clone()?)?)
 }
 
 fn copy_prefix(output: &mut impl std::io::Write, file: &File, length: u64) -> Result<()> {
@@ -2105,6 +2124,7 @@ mod tests {
                 format,
                 frames: None,
                 source,
+                edit_revision: None,
                 store,
                 facts,
                 cached: false,

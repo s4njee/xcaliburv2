@@ -8,7 +8,7 @@
 //! are set where the outermost archive is opened, and shared by every
 //! archive inside it.
 
-use super::source::{FileSource, Identity, Source, Window};
+use super::source::{FileSource, Source, Window};
 use super::store::flag;
 use super::{ArchiveIndex, EntryId, OpenOptions, TempArea, TempMember, read};
 use crate::error::{Context, Result};
@@ -244,8 +244,7 @@ impl ArchiveIndex {
             };
             let file = File::open(spool._copy.path())
                 .with_context(|| format!("opening {}", spool._copy.path().display()))?;
-            let identity = Identity::of(&file)?;
-            (Arc::new(FileSource { file, identity }), Some(spool))
+            (FileSource::open(file)?, Some(spool))
         };
         let mut index = ArchiveIndex::scan(path, source, &options.progress)?;
         index.nesting = Nesting {

@@ -6,7 +6,7 @@
 //! (which finds a self-extracting ZIP) and the trailers of DMG and VHD
 //! images, or the volume descriptor of an ISO 9660 image at 32 KiB.
 
-use super::source::{FileSource, Identity, Source, read_at_most};
+use super::source::{FileSource, Source, read_at_most};
 use crate::archive::Format;
 use crate::codec::Filter;
 use serde::{Deserialize, Serialize};
@@ -155,8 +155,7 @@ pub fn probe(path: impl AsRef<Path>) -> Option<FormatInfo> {
     if !file.metadata().ok()?.is_file() {
         return None;
     }
-    let identity = Identity::of(&file).ok()?;
-    probe_source(&FileSource { file, identity }, path)
+    probe_source(&*FileSource::open(file).ok()?, path)
 }
 
 fn is_tar_header(block: &[u8]) -> bool {

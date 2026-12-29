@@ -7,13 +7,13 @@ use crate::browse::source::{Cursor as SourceReader, FileSource, seven_zip_start}
 use crate::codec::Filter;
 use crate::entry::{Entry, Kind as EntryKind};
 use crate::error::{Context, Result};
+use crate::platform::FileReadAt;
 use crate::progress::{Phase, Progress};
 use crate::stream::tap::{Tap, TapReader, TapWriter};
 use crate::{Error, ErrorKind, tarball};
 use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -195,7 +195,7 @@ fn scan_stream(
     let mut reader = progress.reader(input);
     if format == Some(Format::Tar(Filter::Zstd)) {
         // The terminal index locates the embedded manifest and its digested prefix.
-        let mut staged = tempfile::tempfile()?;
+        let mut staged = crate::platform::temporary_file()?;
         crate::copy(&mut reader, &mut staged)?;
         staged.rewind()?;
         return scan_file(staged, &Progress::default(), options, records);
@@ -258,7 +258,8 @@ fn scan(
             )
         }
         format => {
-            let mut staged = ArchiveWriter::with_algorithms(tempfile::tempfile()?, algorithms);
+            let mut staged =
+                ArchiveWriter::with_algorithms(crate::platform::temporary_file()?, algorithms);
             crate::copy(&mut input, &mut staged)?;
             let (mut file, archive) = staged.finish();
             file.rewind()?;
@@ -501,8 +502,8 @@ pub(super) fn visit_native_members(
                     .as_ref()
                     .and_then(|index| index.entry(crate::browse::EntryId(ordinal)))
                 {
-                    use std::os::unix::ffi::OsStrExt;
-                    let path = entry.path.as_os_str().as_bytes();
+                    let bytes = super::path_bytes(entry.path.as_os_str());
+                    let path = bytes.as_ref();
                     let path = if member.kind == Kind::Directory {
                         path.strip_suffix(b"/").unwrap_or(path)
                     } else {

@@ -28,12 +28,14 @@ pub use crate::manifest::Timestamp;
 
 use crate::entry::{self, Source};
 use crate::error::{Context, Error, Result};
+use crate::platform::{self, Metadata, MetadataExt};
 use crate::tarball::{Attributes, member};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::ops::Range;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 /// What a member is.
@@ -64,6 +66,29 @@ pub enum MemberKind {
         /// The number that its driver gave it.
         minor: u32,
     },
+}
+
+#[cfg(windows)]
+fn special_file(_: &Metadata) -> Option<MemberKind> {
+    None
+}
+
+#[cfg(unix)]
+fn special_file(metadata: &Metadata) -> Option<MemberKind> {
+    let kind = metadata.file_type();
+    if kind.is_fifo() {
+        return Some(MemberKind::Fifo);
+    }
+    if kind.is_char_device() || kind.is_block_device() {
+        let number = metadata.rdev() as libc::dev_t;
+        let (major, minor) = (libc::major(number) as u32, libc::minor(number) as u32);
+        return Some(if kind.is_char_device() {
+            MemberKind::CharacterDevice { major, minor }
+        } else {
+            MemberKind::BlockDevice { major, minor }
+        });
+    }
+    None
 }
 
 /// Which file on disk something is.
@@ -218,7 +243,7 @@ impl MemberMeta {
     /// # }
     /// ```
     pub fn read(disk: &Path, path: impl Into<PathBuf>, keep: Keep) -> Result<Self> {
-        let metadata = std::fs::symlink_metadata(disk)
+        let metadata = platform::symlink_metadata(disk)
             .with_context(|| format!("{}: Cannot stat", disk.display()))?;
         let mut meta = Self::of(disk, path.into(), &metadata)?;
         meta.read_attributes(disk, None, &metadata, keep)?;
@@ -228,31 +253,21 @@ impl MemberMeta {
     /// What `metadata` says, and where a link leads.
     pub(crate) fn of(disk: &Path, path: PathBuf, metadata: &Metadata) -> Result<Self> {
         let kind = metadata.file_type();
-        let device = || {
-            let number = metadata.rdev() as libc::dev_t;
-            (libc::major(number) as u32, libc::minor(number) as u32)
-        };
-        let kind = if kind.is_file() {
-            MemberKind::File
-        } else if kind.is_dir() {
-            MemberKind::Directory
-        } else if kind.is_symlink() {
+        let kind = if kind.is_symlink() {
             let target = std::fs::read_link(disk)
                 .with_context(|| format!("{}: Cannot readlink", disk.display()))?;
             MemberKind::Symlink(target)
-        } else if kind.is_fifo() {
-            MemberKind::Fifo
-        } else if kind.is_char_device() {
-            let (major, minor) = device();
-            MemberKind::CharacterDevice { major, minor }
-        } else if kind.is_block_device() {
-            let (major, minor) = device();
-            MemberKind::BlockDevice { major, minor }
+        } else if kind.is_file() {
+            MemberKind::File
+        } else if kind.is_dir() {
+            MemberKind::Directory
         } else {
-            return Err(Error::new(
-                crate::ErrorKind::UnsupportedFormat,
-                format!("unsupported file type: {}", disk.display()),
-            ));
+            special_file(metadata).ok_or_else(|| {
+                Error::new(
+                    crate::ErrorKind::UnsupportedFormat,
+                    format!("unsupported file type: {}", disk.display()),
+                )
+            })?
         };
         let (user, group) = member::names(metadata.uid(), metadata.gid());
         Ok(Self {
@@ -270,6 +285,8 @@ impl MemberMeta {
             accessed: Some(time(metadata.atime(), metadata.atime_nsec())),
             changed: Some(time(metadata.ctime(), metadata.ctime_nsec())),
             created: metadata.created().ok().map(|time| {
+                #[cfg(windows)]
+                let time = time.into_std();
                 let time = filetime::FileTime::from_system_time(time);
                 stamp(time)
             }),
@@ -429,11 +446,9 @@ pub(crate) fn file_time(time: Timestamp) -> filetime::FileTime {
 mod text {
     use super::{Deserialize, Deserializer};
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
 
     pub fn encode(bytes: &[u8]) -> String {
-        crate::manifest::encode_path(OsStr::from_bytes(bytes))
+        crate::manifest::encode_path(&crate::platform::os_str(bytes))
     }
 
     pub fn decode<'de, D: Deserializer<'de>>(text: &str) -> Result<Vec<u8>, D::Error> {
@@ -450,15 +465,15 @@ mod text {
 
 mod path {
     use super::{Deserializer, Path, PathBuf, Serializer, text};
-    use std::ffi::OsString;
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
     pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&text::encode(path.as_os_str().as_bytes()))
+        serializer.serialize_str(&text::encode(&crate::archive::member_bytes(
+            path.as_os_str(),
+        )))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
-        Ok(OsString::from_vec(text::read(deserializer)?).into())
+        Ok(crate::platform::os_string(&text::read(deserializer)?).into())
     }
 }
 

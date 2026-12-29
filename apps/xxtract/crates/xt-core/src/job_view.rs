@@ -284,13 +284,20 @@ fn display_path(path: &Path) -> String {
     escaped
 }
 
-pub(crate) fn warning_text(warning: &Warning) -> String {
+/// Describe an engine warning for job logs and result summaries.
+pub fn warning_text(warning: &Warning) -> String {
     match warning {
         Warning::ArchiveContainsItself { path } => {
             format!("Skipped the output archive: {}", display_path(path))
         }
         Warning::OtherFilesystem { path } => {
             format!("Skipped a different filesystem: {}", display_path(path))
+        }
+        Warning::AttributeNotStored { path, name, reason } if name == "Zone.Identifier" => {
+            format!(
+                "Could not preserve Mark of the Web on {}. {reason}",
+                display_path(path)
+            )
         }
         Warning::AttributeNotStored { path, name, reason } => {
             format!("Left {name} out of {}: {reason}", display_path(path))

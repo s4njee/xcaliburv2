@@ -21,14 +21,21 @@ fn wide(text: &str) -> io::Result<Vec<u16>> {
 
 /// Keep `secret` as `name`, instead of the one there. Credential Manager lists the name.
 pub fn keep(name: &str, secret: &[u8]) -> io::Result<()> {
+    keep_tagged(name, "xxplorer", "", secret)
+}
+
+/// Store a credential with an application label and a non-secret version tag.
+pub fn keep_tagged(name: &str, user: &str, tag: &str, secret: &[u8]) -> io::Result<()> {
     if secret.len() > LONGEST {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut target = wide(name)?;
-    let mut user = wide("xxplorer")?;
+    let mut user = wide(user)?;
+    let mut comment = wide(tag)?;
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: target.as_mut_ptr(),
+        Comment: comment.as_mut_ptr(),
         CredentialBlobSize: secret.len() as u32,
         // Windows only reads it.
         CredentialBlob: secret.as_ptr().cast_mut(),
@@ -46,6 +53,32 @@ pub fn keep(name: &str, secret: &[u8]) -> io::Result<()> {
 
 /// The secret kept as `name`.
 pub fn find(name: &str) -> io::Result<Option<Vec<u8>>> {
+    read(name, |_, bytes| bytes.to_vec())
+}
+
+/// Read a secret only when the stored version tag matches.
+pub fn find_tagged(name: &str, tag: &str) -> io::Result<Option<Vec<u8>>> {
+    let tag = wide(tag)?;
+    read(name, |credential, bytes| {
+        let comment = credential.Comment;
+        // SAFETY: Credential Manager returns a NUL-terminated comment when present.
+        // A mismatch or the expected trailing NUL stops the comparison.
+        let matches = !comment.is_null()
+            && tag
+                .iter()
+                .enumerate()
+                .all(|(index, value)| unsafe { comment.add(index).read() == *value });
+        matches.then(|| bytes.to_vec())
+    })
+    .map(Option::flatten)
+}
+
+/// Check whether a credential exists without copying its secret.
+pub fn exists(name: &str) -> io::Result<bool> {
+    read(name, |_, _| ()).map(|found| found.is_some())
+}
+
+fn read<T>(name: &str, inspect: impl FnOnce(&CREDENTIALW, &[u8]) -> T) -> io::Result<Option<T>> {
     let target = wide(name)?;
     let mut found: *mut CREDENTIALW = null_mut();
     // SAFETY: a NUL-terminated name. What is found is as long as it says, and it is copied, wiped
@@ -58,13 +91,17 @@ pub fn find(name: &str) -> io::Result<Option<Vec<u8>>> {
             (*found).CredentialBlob,
             (*found).CredentialBlobSize as usize,
         );
-        let mut secret = Vec::with_capacity(length);
+        let bytes = if length == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(at, length)
+        };
+        let value = inspect(&*found, bytes);
         for index in 0..length {
-            secret.push(*at.add(index));
             at.add(index).write_volatile(0);
         }
         CredFree(found.cast());
-        Ok(Some(secret))
+        Ok(Some(value))
     }
 }
 

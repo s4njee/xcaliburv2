@@ -15,6 +15,8 @@ pub(crate) struct Changed;
 pub(crate) struct Submit;
 
 pub(crate) struct PasswordInput {
+    label: &'static str,
+    id: &'static str,
     secret: Secret,
     selection: Range<usize>,
     anchor: usize,
@@ -28,7 +30,13 @@ impl EventEmitter<Submit> for PasswordInput {}
 
 impl PasswordInput {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        Self::labeled("Password", "password-input", cx)
+    }
+
+    pub(crate) fn labeled(label: &'static str, id: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
+            label,
+            id,
             secret: Secret::new(Vec::new()),
             selection: 0..0,
             anchor: 0,
@@ -44,6 +52,10 @@ impl PasswordInput {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.secret.expose().is_empty()
+    }
+
+    pub(crate) fn secret(&self) -> &Secret {
+        &self.secret
     }
 
     pub(crate) fn take(&mut self, cx: &mut Context<Self>) -> Secret {
@@ -294,6 +306,7 @@ impl Render for PasswordInput {
         let p = *cx.global::<Palette>();
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
+        let id = self.id;
         let input = cx.entity();
         let text = self.text();
         let display = |segment: &str| {
@@ -315,14 +328,14 @@ impl Render for PasswordInput {
                 div()
                     .text_size(px(11.))
                     .text_color(p.text_muted)
-                    .child("PASSWORD"),
+                    .child(self.label),
             )
             .child(
                 div()
-                    .id("password-input")
-                    .debug_selector(|| "password-input".into())
+                    .id(id)
+                    .debug_selector(move || id.into())
                     .role(Role::PasswordInput)
-                    .aria_label("Password")
+                    .aria_label(self.label)
                     .track_focus(&focus)
                     .relative()
                     .flex()

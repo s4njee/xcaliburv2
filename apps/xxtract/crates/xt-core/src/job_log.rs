@@ -7,7 +7,6 @@ use crate::{
 use std::{
     fs::{self, OpenOptions},
     io::{self, BufWriter, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -53,11 +52,9 @@ pub fn record(directory: &Path, job: u64) -> (PathBuf, Sender<LogLine>, Recorder
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&target)?;
+            let file =
+                crate::filesystem::private_file(OpenOptions::new().create_new(true).write(true))
+                    .open(&target)?;
             let mut file = BufWriter::new(file);
             for line in receiver {
                 let tag = match line.tag {

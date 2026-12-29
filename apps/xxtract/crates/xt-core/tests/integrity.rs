@@ -49,3 +49,41 @@ fn a_damaged_member_gets_one_row() {
         Some("second.txt".as_ref())
     );
 }
+
+#[test]
+fn test_requires_the_zip_directory_end_even_with_intact_members() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("first.txt");
+    let archive = temp.path().join("renamed.download");
+    fs::write(&source, b"intact member").unwrap();
+    let engine = Engine::new();
+    engine
+        .run(Request::Create(Create {
+            archive: archive.clone(),
+            sources: vec![source],
+            format: Some(Format::Zip),
+            level: Some(0),
+            overwrite: false,
+        }))
+        .into_outcome()
+        .unwrap();
+    let test = || {
+        Request::Test(Test {
+            archive: archive.clone(),
+        })
+    };
+    assert!(engine.run(test()).succeeded());
+
+    let mut bytes = fs::read(&archive).unwrap();
+    let end = bytes
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")
+        .unwrap();
+    bytes.truncate(end);
+    fs::write(&archive, bytes).unwrap();
+    let error = engine
+        .run(test())
+        .error
+        .expect("a truncated ZIP must fail Test");
+    assert_eq!(error.kind, xc_core::ErrorKind::Truncated);
+}

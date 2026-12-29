@@ -13,28 +13,36 @@ todo = "warn"
 [dependencies]
 blackbird.workspace = true
 x-config.workspace = true
-ashpd = { workspace = true, features = ["async-io", "file_chooser", "trash"] }
-async-channel.workspace = true
-async-io.workspace = true
-futures-lite.workspace = true
 url.workspace = true
 gpui.workspace = true
 image.workspace = true
 mkit = { workspace = true, features = ["button", "checkbox", "select", "segmented-control", "text-field", "text-area", "progress", "dialog", "tabs", "menu-bar", "dropdown-menu", "context-menu", "tooltip", "key-hint", "radio-group", "split-pane", "inline-alert", "toast"] }
-oo7 = { workspace = true, features = ["async-std", "native_crypto"] }
 tracing.workspace = true
 xt-core.workspace = true
-zbus = { workspace = true, features = ["async-io"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { workspace = true, features = ["async-io", "file_chooser", "trash"] }
+async-channel.workspace = true
+async-io.workspace = true
+futures-lite.workspace = true
+oo7 = { workspace = true, features = ["async-std", "native_crypto"] }
 raw-window-handle.workspace = true
 wayland-client = { workspace = true, features = ["system"] }
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
+zbus = { workspace = true, features = ["async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+async-channel.workspace = true
 objc2.workspace = true
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSPasteboard", "NSPasteboardItem", "NSResponder"] }
 objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSNotification", "NSString", "NSURL", "NSUserDefaults", "NSValue"] }
+
+[target.'cfg(windows)'.dependencies]
+dunce = "=1.0.5"
+raw-window-handle.workspace = true
+sha2.workspace = true
+windows = { version = "=0.62.2", default-features = false, features = ["Win32_System_Com", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+xx-winapi.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

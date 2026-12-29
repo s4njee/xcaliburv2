@@ -1,6 +1,47 @@
 //! Map the Add and Convert controls to the levels the engine advertises.
 
-use xc_core::capabilities::Levels;
+use xc_core::{
+    capabilities::{Levels, Support},
+    error::Error,
+    job::CreateEncoding,
+};
+
+/// The compression choices a profile can carry between Add dialogs.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompressionTuning {
+    pub method: Option<String>,
+    pub dictionary_bytes: Option<u32>,
+    pub threads: Option<usize>,
+}
+
+impl CompressionTuning {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn encoding(
+        &self,
+        support: &Support,
+        preset: CompressionPreset,
+    ) -> xc_core::Result<CreateEncoding> {
+        let levels = support.create_levels_for(self.method.as_deref());
+        let level = preset.level(levels);
+        if level.is_none() && (levels.is_some() || preset != CompressionPreset::Normal) {
+            return Err(Error::invalid_request(
+                "This format and method do not offer the selected compression level.",
+            ));
+        }
+        let mut encoding = CreateEncoding::default();
+        encoding.format = Some(support.format);
+        encoding.level = level;
+        encoding.method = self.method.clone();
+        encoding.dictionary_bytes = self.dictionary_bytes;
+        encoding.threads = self.threads;
+        encoding.validate_for(support.format)?;
+        Ok(encoding)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]

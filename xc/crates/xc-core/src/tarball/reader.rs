@@ -6,9 +6,7 @@ use crate::error::{Context, Result, bail, ensure, require};
 use crate::{Error, ErrorKind};
 use filetime::FileTime;
 use std::cell::Cell;
-use std::ffi::OsStr;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Take, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use tar::{EntryType, GnuExtSparseHeader, GnuSparseHeader, Header};
 
@@ -24,6 +22,10 @@ macro_rules! intact {
 const BLOCK: u64 = 512;
 pub(super) const MAX_EXTENSION: u64 = 16 * 1024 * 1024;
 const MAX_EXTENTS: usize = 1_000_000;
+
+fn header_path(header: &Header) -> PathBuf {
+    crate::platform::os_string(&header.path_bytes()).into()
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Pax(Vec<(Vec<u8>, Vec<u8>)>);
@@ -506,7 +508,7 @@ pub(crate) fn member_at(input: impl Read, offset: u64) -> Result<Option<FoundMem
                 number(b"GNU.volume.offset")?,
             ) {
                 (Some(name), Some(remaining), Some(offset)) => Some(volume::Continuation {
-                    name: OsStr::from_bytes(name).into(),
+                    name: crate::platform::os_string(name).into(),
                     remaining,
                     offset,
                 }),
@@ -885,9 +887,8 @@ fn walk<T: Read>(
                         entry: None,
                         offset: Some(input.position.saturating_sub(512)),
                     });
-                    if let Ok(path) = header.path()
-                        && !path.as_os_str().is_empty()
-                    {
+                    let path = header_path(&header);
+                    if !path.as_os_str().is_empty() {
                         error = error.at_member(&path);
                     }
                     return Err(error);
@@ -963,7 +964,7 @@ fn walk<T: Read>(
                         "global PAX header interrupts a member's extensions"
                     );
                     let entry = Entry {
-                        path: PathBuf::from(OsStr::from_bytes(label.unwrap_or_default())),
+                        path: PathBuf::from(crate::platform::os_string(label.unwrap_or_default())),
                         kind: Kind::Unsupported,
                         size: 0,
                         mode: 0,
@@ -1083,18 +1084,16 @@ fn walk<T: Read>(
         }
         let local_name = long_name.take();
         let local_link = long_link.take();
-        let wire_path = tracking
-            .map(|_| {
-                local
-                    .member_path()
-                    .or_else(|| global.member_path())
-                    .or(local_name.as_deref())
-                    .map_or_else(
-                        || header.path().map(|name| name.into_owned()),
-                        |name| Ok(PathBuf::from(OsStr::from_bytes(name))),
-                    )
-            })
-            .transpose()?;
+        let wire_path = tracking.map(|_| {
+            local
+                .member_path()
+                .or_else(|| global.member_path())
+                .or(local_name.as_deref())
+                .map_or_else(
+                    || header_path(&header),
+                    |name| crate::platform::os_string(name).into(),
+                )
+        });
         let mut pax = if let Some(policy) = cli_pax.filter(|_| !label) {
             let mut fields = policy.read_overrides(false).cloned().collect::<Vec<_>>();
             fields.extend(global.0.iter().cloned());
@@ -1128,9 +1127,9 @@ fn walk<T: Read>(
             .transpose()?
             .unwrap_or(header_size);
         let path = pax.member_path().or(local_name.as_deref()).map_or_else(
-            || effective.path().map(|path| path.into_owned()),
-            |path| Ok(PathBuf::from(OsStr::from_bytes(path))),
-        )?;
+            || header_path(&effective),
+            |path| crate::platform::os_string(path).into(),
+        );
         intact!(
             label || !path.as_os_str().is_empty(),
             "tar member with an empty name"
@@ -1141,16 +1140,11 @@ fn walk<T: Read>(
             EntryType::Directory => Kind::Directory,
             _ if dumpdir => Kind::Directory,
             EntryType::Symlink | EntryType::Link => {
+                let header_link = effective.link_name_bytes();
                 let target = get(b"linkpath")
                     .or(local_link.as_deref())
-                    .map_or_else(
-                        || {
-                            effective
-                                .link_name()
-                                .map(|link| link.map(|path| path.into_owned()))
-                        },
-                        |link| Ok(Some(PathBuf::from(OsStr::from_bytes(link)))),
-                    )?
+                    .or(header_link.as_deref())
+                    .map(|link| PathBuf::from(crate::platform::os_string(link)))
                     .ok_or_else(|| Error::corrupt("missing tar link target"))?;
                 if ty.is_symlink() {
                     Kind::Symlink(target)
@@ -1357,14 +1351,12 @@ pub(crate) fn salvage(
         let base = input.position;
         let resync = |header: &Header, next: u64, first: bool| {
             let at = base + next - BLOCK;
-            let name = header.path().ok().map(|path| path.into_owned());
+            let name = header_path(header);
             let size = header.entry_size().ok().and_then(padded);
             let magic = header.as_bytes()[257..262] == *b"ustar";
-            let (Some(size), Some(name), true) = (
-                size,
-                name.filter(|name| !name.as_os_str().is_empty()),
-                magic,
-            ) else {
+            let (Some(size), Some(name), true) =
+                (size, (!name.as_os_str().is_empty()).then_some(name), magic)
+            else {
                 if first {
                     state.loss.set(Loss::Possible);
                     lost(at, None, Error::corrupt("a header is damaged"));

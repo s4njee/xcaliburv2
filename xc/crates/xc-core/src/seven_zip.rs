@@ -1,6 +1,7 @@
 //! Writes 7z archives: one solid block of LZMA2, compressed on several threads, and AES-256 with a
 //! password. libarchive compresses on one thread and can't encrypt.
 
+use crate::archive::{MODE_DIR, MODE_FILE, MODE_LINK, stored_member_bytes};
 use crate::archive_secret::{self, ZipEncryption};
 use crate::codec::blocks;
 use crate::entry::Kind;
@@ -9,7 +10,6 @@ use crate::progress::{Phase, Progress};
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, Password};
 use std::io::{self, Read, Seek, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 const DEFAULT_LEVEL: u32 = 6;
@@ -126,7 +126,8 @@ fn write(
             return Ok(());
         }
         let member = crate::entry::stripped(&entry.path, 0)?.context("missing archive member")?;
-        let Some(name) = member.to_str() else {
+        let bytes = stored_member_bytes(&member);
+        let Ok(name) = std::str::from_utf8(&bytes) else {
             fail!(
                 ErrorKind::UnsupportedFormat,
                 "{} is not UTF-8, which 7z needs names to be",
@@ -151,16 +152,16 @@ fn write(
                     entry.path.display()
                 );
                 progress.file_done();
-                libc::S_IFREG
+                MODE_FILE
             }
             Kind::Directory => {
                 made.windows_attributes = DIRECTORY;
-                libc::S_IFDIR
+                MODE_DIR
             }
             // The target is the contents.
             Kind::Symlink(target) => {
-                contents(&mut made, &mut target.as_os_str().as_bytes(), output)?;
-                libc::S_IFLNK
+                contents(&mut made, &mut stored_member_bytes(target).as_ref(), output)?;
+                MODE_LINK
             }
             _ => fail!(
                 ErrorKind::UnsupportedFormat,
@@ -171,7 +172,7 @@ fn write(
         if entry.mode & 0o222 == 0 {
             made.windows_attributes |= READ_ONLY;
         }
-        let mode = kind as u32 | entry.mode & 0o7777;
+        let mode = kind | entry.mode & 0o7777;
         made.windows_attributes |= UNIX_MODE | mode << 16;
         if let Some(steps) = entry.mtime.and_then(|time| {
             let seconds = u64::try_from(time.unix_seconds().checked_add(EPOCH)?).ok()?;

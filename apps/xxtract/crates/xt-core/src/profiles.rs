@@ -4,15 +4,18 @@
 use std::{
     fs::{self, OpenOptions},
     io,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
-use rustix::fs::{FlockOperation, OFlags, flock};
 use serde::{Deserialize, Serialize};
 use xc_core::{archive::Format, capabilities::Support};
 
-use crate::{caps::unavailable_reason, compression::CompressionPreset, state::save_file};
+use crate::{
+    caps::unavailable_reason,
+    compression::{CompressionPreset, CompressionTuning},
+    filesystem,
+    state::save_file,
+};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +23,8 @@ pub struct Profile {
     pub name: String,
     pub format: Format,
     pub level: CompressionPreset,
+    #[serde(default, skip_serializing_if = "CompressionTuning::is_default")]
+    pub tuning: CompressionTuning,
     pub verify: bool,
     pub offer_trash: bool,
 }
@@ -35,6 +40,7 @@ impl Profile {
             name: name.into(),
             format,
             level,
+            tuning: CompressionTuning::default(),
             verify: true,
             offer_trash: false,
         })
@@ -47,10 +53,8 @@ impl Profile {
         if let Some(reason) = unavailable_reason(&support.create) {
             return Some(reason);
         }
-        if support.levels.is_some() && self.level.level(support.levels).is_none()
-            || support.levels.is_none() && self.level != CompressionPreset::Normal
-        {
-            return Some("This format does not offer the saved compression level.".into());
+        if let Err(error) = self.tuning.encoding(support, self.level) {
+            return Some(error.to_string());
         }
         if self.offer_trash && !self.verify {
             return Some("Moving originals requires a successful archive test.".into());
@@ -101,14 +105,12 @@ pub fn save_new(path: &Path, mut profile: Profile) -> io::Result<Vec<Profile>> {
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    let lock = filesystem::nofollow(filesystem::private_file(&mut options))
         .open(path.with_extension("lock"))?;
-    flock(&lock, FlockOperation::LockExclusive)?;
+    filesystem::regular_file(&lock)?;
+    lock.lock()?;
     let mut data = read(path)?;
     let builtins = Profile::builtins();
     if builtins

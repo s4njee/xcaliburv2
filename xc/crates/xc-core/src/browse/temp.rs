@@ -8,7 +8,7 @@
 
 use crate::error::{Context, Result};
 use std::fs::{self, File};
-use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,9 +52,16 @@ impl TempArea {
         }
     }
 
-    /// The usual place: `$XDG_RUNTIME_DIR/xc`, or `xc-<uid>` in the
-    /// system's temporary directory.
+    /// The usual place: `$XDG_RUNTIME_DIR/xc`, or `xc-<uid>` in the system's temporary
+    /// directory on Unix. `%LOCALAPPDATA%\xc\Temp` on Windows.
     pub fn default_location() -> PathBuf {
+        #[cfg(windows)]
+        return std::env::var_os("LOCALAPPDATA")
+            .filter(|dir| Path::new(dir).is_absolute())
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+            .join("xc")
+            .join("Temp");
+        #[cfg(unix)]
         match std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| Path::new(dir).is_absolute()) {
             Some(runtime) => Path::new(&runtime).join("xc"),
             // SAFETY: getuid cannot fail and touches no memory.
@@ -100,15 +107,20 @@ pub(crate) struct Session {
 /// Take `file`'s exclusive lock without waiting. False when another open
 /// file holds it.
 fn try_lock(file: &File) -> bool {
-    // SAFETY: flock only reads the descriptor, which `file` keeps open.
-    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+    file.try_lock().is_ok()
+}
+
+fn private_directory(recursive: bool) -> fs::DirBuilder {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
 }
 
 impl Session {
     fn start(root: &Path) -> Result<Self> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
+        private_directory(true)
             .create(root)
             .with_context(|| format!("creating {}", root.display()))?;
         sweep(root);
@@ -117,13 +129,13 @@ impl Session {
             .tempdir_in(root)
             .with_context(|| format!("creating a session in {}", root.display()))?
             .keep();
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(dir.join(LOCK))?;
+        let mut options = File::options();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let lock = options.open(dir.join(LOCK))?;
         if !try_lock(&lock) {
+            drop(lock);
             let _ = fs::remove_dir_all(&dir);
             return Err(crate::Error::invalid_request(
                 "could not lock a new temporary session",
@@ -140,8 +152,7 @@ impl Session {
     pub fn slot(self: &Arc<Self>) -> Result<PathBuf> {
         let n = self.next.fetch_add(1, Ordering::Relaxed);
         let dir = self.dir.join(n.to_string());
-        fs::DirBuilder::new()
-            .mode(0o700)
+        private_directory(false)
             .create(&dir)
             .with_context(|| format!("creating {}", dir.display()))?;
         Ok(dir)
@@ -163,6 +174,20 @@ fn sweep(root: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         if !name.to_string_lossy().starts_with(SESSION_PREFIX) {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() || kind.is_symlink() {
+            continue;
+        }
+        #[cfg(windows)]
+        if entry.metadata().is_ok_and(|metadata| {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        }) {
             continue;
         }
         let dir = entry.path();
@@ -228,6 +253,18 @@ pub(crate) fn file_name(name: &str) -> String {
         .chars()
         .map(|c| if c.is_control() || c == '\\' { '_' } else { c })
         .collect();
+    #[cfg(windows)]
+    let clean = {
+        let clean = clean.replace(['<', '>', ':', '"', '|', '?', '*'], "_");
+        let clean = clean.trim_end_matches(['.', ' ']);
+        if clean.encode_utf16().count() >= 255 {
+            "member".into()
+        } else if crate::entry::safe_component(clean.as_ref()) {
+            clean.to_owned()
+        } else {
+            format!("_{clean}")
+        }
+    };
     match clean.as_str() {
         "" | "." | ".." => "member".into(),
         _ => clean,

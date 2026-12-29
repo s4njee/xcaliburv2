@@ -17,11 +17,10 @@ use super::store::{NONE, Record, Store, kind};
 use crate::archive::Format;
 use crate::codec::Filter;
 use crate::error::{Context, Result};
+use crate::platform::FileReadAt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufWriter, Read, Seek, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -91,7 +90,7 @@ impl IndexCache {
     }
 
     fn file(&self, archive: &Path, extension: &str) -> PathBuf {
-        let hash = fnv(archive.as_os_str().as_bytes());
+        let hash = fnv(archive.as_os_str().as_encoded_bytes());
         self.dir.join(format!("{hash:016x}.{extension}"))
     }
 
@@ -165,7 +164,7 @@ impl IndexCache {
         archive: &Path,
         identity: &Identity,
     ) -> Option<(Format, Store, Facts)> {
-        let mut file = fs::File::open(self.file_for(archive)).ok()?;
+        let mut file = open_index(&self.file_for(archive)).ok()?;
         let size = file.metadata().ok()?.len();
         let index = read(&mut file, size, archive, identity).ok().flatten()?;
         used(&file);
@@ -181,7 +180,7 @@ impl IndexCache {
         identity: &Identity,
         names: &[&[u8]],
     ) -> Option<(Format, Store, Facts)> {
-        let file = fs::File::open(self.file_for(archive)).ok()?;
+        let file = open_index(&self.file_for(archive)).ok()?;
         let found = find(&file, archive, identity, names).ok().flatten()?;
         used(&file);
         Some(found)
@@ -195,7 +194,7 @@ impl IndexCache {
         identity: &Identity,
         typed: &[u8],
     ) -> Option<(Format, BTreeSet<Vec<u8>>)> {
-        let file = fs::File::open(self.file_for(archive)).ok()?;
+        let file = open_index(&self.file_for(archive)).ok()?;
         let found = next_parts(&file, archive, identity, typed).ok().flatten()?;
         used(&file);
         Some(found)
@@ -277,6 +276,24 @@ fn mark_of(identity: &Identity) -> Vec<u8> {
 }
 
 /// Note that a file of the cache was used, for [`IndexCache::prune`].
+fn open_index(path: &Path) -> io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Foundation::GENERIC_READ;
+        use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES;
+
+        // Windows needs explicit permission to refresh the LRU timestamp on an open file.
+        if let Ok(file) = fs::File::options()
+            .access_mode(GENERIC_READ | FILE_WRITE_ATTRIBUTES)
+            .open(path)
+        {
+            return Ok(file);
+        }
+    }
+    fs::File::open(path)
+}
+
 fn used(file: &fs::File) {
     let _ = file.set_modified(std::time::SystemTime::now());
 }
@@ -337,7 +354,7 @@ fn write(
     out.write_all(MAGIC)?;
     out.write_all(&VERSION.to_le_bytes())?;
     out.write_all(&ORDER.to_ne_bytes())?;
-    put_bytes(out, Some(archive.as_os_str().as_bytes()))?;
+    put_bytes(out, Some(archive.as_os_str().as_encoded_bytes()))?;
     for value in identity.numbers() {
         out.write_all(&value.to_le_bytes())?;
     }
@@ -609,7 +626,7 @@ fn head(
     {
         return Ok(None);
     }
-    if get_bytes(input)?.as_deref() != Some(archive.as_os_str().as_bytes()) {
+    if get_bytes(input)?.as_deref() != Some(archive.as_os_str().as_encoded_bytes()) {
         return Ok(None);
     }
     let stored = [(); 5].map(|()| get_u64(input));
@@ -747,7 +764,7 @@ mod tests {
         }
         let path = |name: &str| cache.file_for(&dir.path().canonicalize().unwrap().join(name));
         let age = |name: &str, hours: u64| {
-            let file = fs::File::open(path(name)).unwrap();
+            let file = open_index(&path(name)).unwrap();
             let time = SystemTime::now() - Duration::from_secs(hours * 3600);
             file.set_modified(time).unwrap();
         };

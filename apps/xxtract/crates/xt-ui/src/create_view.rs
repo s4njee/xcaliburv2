@@ -243,7 +243,7 @@ impl Browser {
                 div()
                     .flex()
                     .gap(px(24.))
-                    .child(self.create_controls(d, p))
+                    .child(self.create_controls(d, p, cx))
                     .child(self.create_options(d, p, cx)),
             )
             .child(
@@ -295,7 +295,7 @@ impl Browser {
             .py(px(18.))
             .child(match d.page {
                 AddPage::General => body.into_any_element(),
-                _ => self.create_extra_page(d.page, p, cx),
+                _ => self.create_extra_page(d, p, cx),
             })
             .when_some(
                 d.error.as_deref().or(d.profile_error.as_deref()),
@@ -310,12 +310,13 @@ impl Browser {
                     )
                 },
             );
+        let password_error = d.password_error(cx);
         let reason = if d.checking {
             "Checking the archive path."
         } else if d.sources.is_empty() {
             "Add files or folders first."
         } else {
-            "Choose an archive path and a writable format."
+            password_error.unwrap_or("Choose an archive path and a writable format.")
         };
         let foot = footer(p)
             .child(div().text_color(p.text_dim).child("Profile"))
@@ -358,7 +359,7 @@ impl Browser {
                     this.dismiss_modal(w, cx);
                 },
             ))
-            .child(if d.can_create() {
+            .child(if d.can_create() && password_error.is_none() {
                 button(
                     "create-submit",
                     "Create archive",
@@ -439,11 +440,17 @@ impl Browser {
     }
 
     fn archive_levels(&self, d: &CreateDialog, p: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let levels = d.support().and_then(|s| s.levels);
+        let levels = d
+            .support()
+            .and_then(|s| s.create_levels_for(d.tuning.method.as_deref()));
         segments("Compression level", p).children(CompressionPreset::ALL.into_iter().map(
             |preset| {
                 let reason = if levels.is_none() {
                     Some("This format has no compression level.".into())
+                } else if levels.is_some_and(|levels| levels.max == 0)
+                    && preset != CompressionPreset::Store
+                {
+                    Some("The selected method stores files without compression.".into())
                 } else if preset.level(levels).is_none() {
                     Some("This format does not offer level zero.".into())
                 } else {
@@ -462,11 +469,20 @@ impl Browser {
         ))
     }
 
-    fn create_controls(&self, d: &CreateDialog, p: Palette) -> Div {
+    fn create_controls(&self, d: &CreateDialog, p: Palette, cx: &Context<Self>) -> Div {
         let support = d.support();
-        let method = support
-            .map(|support| support.methods.join(", "))
-            .filter(|s| !s.is_empty());
+        let method = d.tuning.method.as_deref().unwrap_or_else(|| {
+            match support.map(|support| support.methods.as_slice()) {
+                Some([only]) => only.as_str(),
+                Some([]) => "Stored",
+                _ => "Auto",
+            }
+        });
+        let dictionary = d
+            .tuning
+            .dictionary_bytes
+            .map(|bytes| fmt::size(u64::from(bytes)));
+        let threads = d.tuning.threads.map(|count| count.to_string());
         let solid = support.map_or("—", |support| {
             if support.solid == Solid::Always {
                 "Solid"
@@ -477,13 +493,13 @@ impl Browser {
         let fields = [
             (
                 "Method",
-                method.as_deref().unwrap_or("None"),
-                "Choosing methods requires xc CRT-1.",
+                method,
+                "See Advanced for the format's compression methods.",
             ),
             (
                 "Dictionary",
-                "Engine default",
-                "Choosing a dictionary requires xc CRT-1.",
+                dictionary.as_deref().unwrap_or("Engine default"),
+                "See Advanced for dictionary memory settings.",
             ),
             (
                 "Word size",
@@ -493,17 +509,17 @@ impl Browser {
             (
                 "Solid block",
                 solid,
-                "Choosing solid block parameters requires xc CRT-1.",
+                "The archive format determines solid mode.",
             ),
             (
                 "CPU threads",
-                "Engine default",
-                "Choosing CPU threads requires xc CRT-3.",
+                threads.as_deref().unwrap_or("Engine default"),
+                "See Advanced for the CPU thread limit.",
             ),
             (
                 "Split into volumes",
                 "Don't split",
-                "Split archives require xc FMT-1.",
+                "This format cannot create numbered volumes.",
             ),
             (
                 "Update mode",
@@ -527,10 +543,26 @@ impl Browser {
                     .flex()
                     .gap(px(12.))
                     .children(pair.iter().map(|&(label, value, reason)| {
-                        section(label, p)
-                            .flex_1()
-                            .min_w_0()
-                            .child(disabled_value(label, value, reason, p))
+                        let field = section(label, p).flex_1().min_w_0();
+                        if label == "Split into volumes"
+                            && support.is_some_and(|support| support.create_volumes())
+                        {
+                            field
+                                .child(
+                                    div()
+                                        .id("create-volume-select")
+                                        .debug_selector(|| "create-volume-select".into())
+                                        .child(d.volume_select.clone()),
+                                )
+                                .children((d.split_choice(cx) == Some("custom")).then(|| {
+                                    div()
+                                        .id("create-volume-custom")
+                                        .debug_selector(|| "create-volume-custom".into())
+                                        .child(d.volume_custom.clone())
+                                }))
+                        } else {
+                            field.child(disabled_value(label, value, reason, p))
+                        }
                     }))
             }))
     }
@@ -540,6 +572,11 @@ impl Browser {
         let has = |what| {
             d.support()
                 .is_some_and(|s| s.write_metadata.contains(&what))
+        };
+        let trash_reason = if d.split_choice(cx).is_some() {
+            Some("Keep the originals when creating a split archive.")
+        } else {
+            (!d.will_verify()).then_some("Enable testing before moving originals.")
         };
         let options = [
             (
@@ -588,8 +625,12 @@ impl Browser {
                     .child(checkbox(
                         "create-test-after",
                         "Test archive after compressing",
-                        d.verify_after && d.can_test(),
-                        (!d.can_test()).then_some("xc cannot test this format in this build."),
+                        d.will_verify(),
+                        if d.encryption.is_some() {
+                            Some("Encrypted archives are verified before publication.")
+                        } else {
+                            (!d.can_test()).then_some("xc cannot test this format in this build.")
+                        },
                         p,
                         cx,
                         |this, _, cx| this.toggle_verify_after(cx),
@@ -599,10 +640,13 @@ impl Browser {
                     }))
                     .child(checkbox(
                         "create-trash-sources",
-                        "Move originals to Trash when done",
-                        d.verify_after && d.can_test() && d.trash_originals,
-                        (!(d.verify_after && d.can_test()))
-                            .then_some("Enable testing before moving originals to Trash."),
+                        if cfg!(windows) {
+                            "Move originals to the Recycle Bin when done"
+                        } else {
+                            "Move originals to Trash when done"
+                        },
+                        trash_reason.is_none() && d.trash_originals,
+                        trash_reason,
                         p,
                         cx,
                         |this, _, cx| this.toggle_create_trash(cx),
@@ -648,7 +692,7 @@ pub(crate) fn segments(label: &'static str, p: Palette) -> gpui::Stateful<Div> {
 
 pub(crate) fn segment<F>(
     group: &'static str,
-    label: &'static str,
+    label: impl Into<gpui::SharedString>,
     selected: bool,
     reason: Option<String>,
     p: Palette,
@@ -658,9 +702,11 @@ pub(crate) fn segment<F>(
 where
     F: Fn(&mut Browser, &mut gpui::Window, &mut Context<Browser>) + 'static,
 {
+    let label = label.into();
+    let selector = format!("{group}-{label}");
     let control = div()
-        .id(gpui::SharedString::from(format!("{group}-{label}")))
-        .debug_selector(move || format!("{group}-{label}"))
+        .id(gpui::SharedString::from(selector.clone()))
+        .debug_selector(move || selector.clone())
         .h(px(23.))
         .px(px(7.))
         .flex()
@@ -674,7 +720,7 @@ where
             p.text_secondary
         })
         .when(selected, |d| d.bg(chrome::selected(p)))
-        .child(label);
+        .child(label.clone());
     if let Some(reason) = reason {
         widgets::tip(
             reason.clone(),

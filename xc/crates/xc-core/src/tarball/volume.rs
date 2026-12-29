@@ -2,9 +2,7 @@
 use super::{Pax, Style, pax_bytes, reader};
 use crate::error::{Context, Result, bail, ensure};
 use std::cell::{Cell, RefCell};
-use std::ffi::OsStr;
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tar::{EntryType, Header};
@@ -345,17 +343,17 @@ fn matching_body_name(found: &Path, expected: &Path, format: Style, dumpdir: boo
         || dumpdir && {
             // GNU tar can drop the trailing slash from a dumpdir's continuation
             // even though the member header still has it.
-            let found = found.as_os_str().as_bytes();
-            let expected = expected.as_os_str().as_bytes();
-            found.strip_suffix(b"/").unwrap_or(found)
-                == expected.strip_suffix(b"/").unwrap_or(expected)
+            let found = crate::archive::stored_member_bytes(found);
+            let expected = crate::archive::stored_member_bytes(expected);
+            found.strip_suffix(b"/").unwrap_or(&found)
+                == expected.strip_suffix(b"/").unwrap_or(&expected)
         }
 }
 
 fn matching_name(found: &Path, expected: &Path, format: Style) -> bool {
-    let found = found.as_os_str().as_bytes();
-    let expected = expected.as_os_str().as_bytes();
-    found == expected || format == Style::Gnu && found.len() == 100 && expected.starts_with(found)
+    let found = crate::archive::stored_member_bytes(found);
+    let expected = crate::archive::stored_member_bytes(expected);
+    found == expected || format == Style::Gnu && found.len() == 100 && expected.starts_with(&found)
 }
 
 fn append_header(out: &mut Vec<u8>, header: &mut Header) {
@@ -387,7 +385,7 @@ impl Label {
         name.map(|bytes| {
             ensure!(!bytes.contains(&0), "NUL in a volume label");
             Ok(Self {
-                name: OsStr::from_bytes(bytes).to_os_string(),
+                name: crate::platform::os_string(bytes),
                 mtime: reader::header_timestamp(header)
                     .map_or(0, |time| time.unix_seconds().max(0) as u64),
             })
@@ -407,19 +405,19 @@ pub fn encode(
     match style {
         Style::Gnu => {
             if let Some(label) = label {
-                let name = label.name.as_os_str().as_bytes();
+                let name = crate::archive::member_bytes(&label.name);
                 let mut header = Header::new_old();
                 ensure!(
                     name.len() < header.as_old().name.len(),
                     "volume label exceeds the header name field"
                 );
-                header.as_old_mut().name[..name.len()].copy_from_slice(name);
+                header.as_old_mut().name[..name.len()].copy_from_slice(&name);
                 header.set_entry_type(EntryType::new(b'V'));
                 header.set_mtime(label.mtime);
                 append_header(&mut out, &mut header);
             }
             let Some(part) = part else { return Ok(out) };
-            let name = part.name.as_os_str().as_bytes();
+            let name = crate::archive::stored_member_bytes(&part.name);
             // GNU tar's continuation record does not carry the old GNU magic.
             let mut header = Header::new_gnu();
             let n = name.len().min(100);
@@ -441,14 +439,14 @@ pub fn encode(
             if let Some(label) = label {
                 fields.push((
                     b"GNU.volume.label".to_vec(),
-                    label.name.as_os_str().as_bytes().to_vec(),
+                    crate::archive::member_bytes(&label.name).into_owned(),
                 ));
             }
             if let Some(part) = part {
                 fields.extend([
                     (
                         b"GNU.volume.filename".to_vec(),
-                        part.name.as_os_str().as_bytes().to_vec(),
+                        crate::archive::stored_member_bytes(&part.name).into_owned(),
                     ),
                     (
                         b"GNU.volume.size".to_vec(),
@@ -602,7 +600,7 @@ impl FirstBlock {
 }
 
 fn name_from(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(OsStr::from_bytes(bytes))
+    PathBuf::from(crate::platform::os_string(bytes))
 }
 
 fn read_header(input: &mut dyn Read) -> Result<Header> {

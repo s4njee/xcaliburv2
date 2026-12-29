@@ -14,6 +14,10 @@ fn main() {
 
 #[cfg(feature = "libarchive")]
 fn link_archive() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // The xx-archive crate supplies the Windows static library and its native dependencies.
+        return;
+    }
     if !cfg!(feature = "vendored-libarchive") || cfg!(feature = "system-libarchive") {
         println!("cargo:rustc-link-lib=dylib=archive");
         return;

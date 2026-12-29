@@ -1,4 +1,4 @@
-//! On-disk desktop preferences and recents, with byte-preserving Unix paths.
+//! On-disk desktop preferences and recents, preserving native filenames.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -32,6 +32,7 @@ pub struct Settings {
     pub default_view: ViewMode,
     pub extract: ExtractPreferences,
     pub temp: TempLimits,
+    #[cfg_attr(windows, serde(rename = "use_windows_credential_manager"))]
     pub use_keyring: bool,
 }
 
@@ -48,7 +49,7 @@ impl Default for Settings {
             default_view: ViewMode::Details,
             extract: ExtractPreferences::default(),
             temp: TempLimits::default(),
-            use_keyring: true,
+            use_keyring: !cfg!(windows),
         }
     }
 }
@@ -245,20 +246,36 @@ impl Store {
     }
 
     pub fn discover() -> Option<Self> {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute());
-        let xdg = |key, fallback| {
-            env::var_os(key)
+        #[cfg(windows)]
+        {
+            let folder = |key| {
+                env::var_os(key)
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join("xxtract"))
+            };
+            Some(Self {
+                config: folder("APPDATA")?,
+                state: folder("LOCALAPPDATA")?,
+            })
+        }
+        #[cfg(unix)]
+        {
+            let home = env::var_os("HOME")
                 .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .or_else(|| home.as_ref().map(|path| path.join(fallback)))
-                .map(|path| path.join("xxtract"))
-        };
-        Some(Self {
-            config: xdg("XDG_CONFIG_HOME", ".config")?,
-            state: xdg("XDG_STATE_HOME", ".local/state")?,
-        })
+                .filter(|path| path.is_absolute());
+            let xdg = |key, fallback| {
+                env::var_os(key)
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .or_else(|| home.as_ref().map(|path| path.join(fallback)))
+                    .map(|path| path.join("xxtract"))
+            };
+            Some(Self {
+                config: xdg("XDG_CONFIG_HOME", ".config")?,
+                state: xdg("XDG_STATE_HOME", ".local/state")?,
+            })
+        }
     }
 
     /// Off-thread only. Missing files create defaults. A malformed file is reported
@@ -321,23 +338,38 @@ pub(crate) fn save_file<T: Serialize>(path: &Path, value: &T) -> io::Result<()> 
 
 mod path_bytes {
     use super::*;
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use crate::native_path;
 
     pub fn serialize<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
-        path.as_os_str().as_bytes().serialize(serializer)
+        native_path::encode(path.as_os_str()).serialize(serializer)
     }
 
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<PathBuf, D::Error> {
-        Vec::<u8>::deserialize(deserializer).map(|bytes| std::ffi::OsString::from_vec(bytes).into())
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        native_path::decode(bytes)
+            .map(PathBuf::from)
+            .ok_or_else(|| serde::de::Error::custom("invalid native filename"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::ffi::OsStringExt;
+
+    fn raw_name() -> std::ffi::OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(b"photos\xff.tar".to_vec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xd800, b'.'.into(), b'z'.into()])
+        }
+    }
 
     #[test]
     fn settings_load_older_files_and_persist_extraction_limits() {
@@ -347,20 +379,26 @@ mod tests {
             state: dir.path().join("state"),
         };
         fs::create_dir(&store.config).unwrap();
-        fs::write(store.config.join("settings.toml"), "reopen_tabs = true\n").unwrap();
+        fs::write(
+            store.config.join("settings.toml"),
+            "reopen_tabs = true\nuse_keyring = true\n",
+        )
+        .unwrap();
         let (mut data, errors) = store.load();
         assert!(errors.is_empty());
-        assert!(data.settings.reopen_tabs && data.settings.use_keyring);
+        assert!(data.settings.reopen_tabs);
+        assert_eq!(data.settings.use_keyring, !cfg!(windows));
         assert_eq!(data.settings.temp, TempLimits::default());
         data.settings.extract.conflicts = OnConflict::Skip;
         data.settings.extract.open_when_done = false;
         data.settings.temp.open_mib = 128;
         data.settings.temp.drag_mib = 64;
-        data.settings.use_keyring = false;
+        data.settings.use_keyring = cfg!(windows);
         store.save(&data).unwrap();
         let (saved, errors) = store.load();
         assert!(errors.is_empty());
-        assert!(!saved.settings.use_keyring && !saved.settings.extract.open_when_done);
+        assert_eq!(saved.settings.use_keyring, cfg!(windows));
+        assert!(!saved.settings.extract.open_when_done);
         assert_eq!(saved.settings.temp, data.settings.temp);
         assert_eq!(saved.settings.extract.conflicts, OnConflict::Skip);
     }
@@ -374,9 +412,7 @@ mod tests {
         };
         let mut data = SavedState::default();
         data.settings.default_view = ViewMode::List;
-        let raw = dir
-            .path()
-            .join(std::ffi::OsString::from_vec(b"photos\xff.tar".to_vec()));
+        let raw = dir.path().join(raw_name());
         data.session.views.set(raw.clone(), ViewMode::Thumbnails);
         data.session.views.set(raw.clone(), ViewMode::Details);
         let second = dir.path().join("second.zip");
@@ -409,9 +445,7 @@ mod tests {
             data.recent.touch(dir.path().join(i.to_string()), i);
         }
         assert_eq!(data.recent.archives.len(), 20);
-        let raw = dir
-            .path()
-            .join(std::ffi::OsString::from_vec(b"raw-\xff.zip".to_vec()));
+        let raw = dir.path().join(raw_name());
         fs::write(&raw, "hello").unwrap();
         data.recent.touch(raw.clone(), 5);
         data.recent.touch(raw.clone(), 5);

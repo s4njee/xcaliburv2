@@ -14,10 +14,9 @@ use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -581,7 +580,7 @@ impl entry::EntryContent for BoundedContent<'_> {
 
 pub(super) fn source(path: &Path) -> Result<File> {
     fn spool(mut input: impl Read) -> Result<File> {
-        let mut file = tempfile::tempfile()?;
+        let mut file = crate::platform::temporary_file()?;
         crate::copy(&mut input, &mut file)?;
         file.rewind()?;
         Ok(file)
@@ -1050,7 +1049,7 @@ pub(crate) fn indexed_entry(
 }
 
 pub(crate) fn raw_path(bytes: &[u8]) -> PathBuf {
-    OsString::from(OsStr::from_bytes(bytes)).into()
+    crate::platform::os_string(bytes).into()
 }
 
 impl ArchiveIndex {

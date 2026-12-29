@@ -45,8 +45,18 @@ fn time(seconds: i64) -> zip::DateTime {
         return zip::DateTime::default();
     };
     let mut fields = std::mem::MaybeUninit::uninit();
+    #[cfg(unix)]
     // SAFETY: conversion receives an input value and storage.
-    if unsafe { libc::gmtime_r(&seconds, fields.as_mut_ptr()) }.is_null() {
+    let converted = !unsafe { libc::gmtime_r(&seconds, fields.as_mut_ptr()) }.is_null();
+    #[cfg(windows)]
+    let converted = {
+        unsafe extern "C" {
+            fn _gmtime64_s(fields: *mut libc::tm, seconds: *const i64) -> i32;
+        }
+        // SAFETY: conversion receives an input value and storage.
+        unsafe { _gmtime64_s(fields.as_mut_ptr(), &seconds) == 0 }
+    };
+    if !converted {
         return zip::DateTime::default();
     }
     // SAFETY: gmtime_r initialized the fields.

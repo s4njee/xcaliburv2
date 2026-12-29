@@ -127,7 +127,18 @@ fn engine_tree_names_versions_safety_and_sorting() {
     let raw = session
         .raw_member(root_rows.rows[0].entry.unwrap())
         .unwrap();
+    #[cfg(unix)]
     assert_eq!(raw.as_os_str().as_encoded_bytes(), b"raw-\xff.txt");
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let expected: Vec<_> = "raw-"
+            .encode_utf16()
+            .chain([0xdcff])
+            .chain(".txt".encode_utf16())
+            .collect();
+        assert_eq!(raw.as_os_str().encode_wide().collect::<Vec<_>>(), expected);
+    }
 }
 
 #[test]
@@ -141,6 +152,41 @@ fn rejects_non_archive_and_directories_with_a_path() {
     let message = xt_core::messages::UserMessage::for_error(&path, &error);
     assert!(message.body.contains("readme.zip"));
     assert!(ArchiveSession::open(temp.path()).is_err());
+}
+
+#[test]
+fn a_split_selection_retains_the_first_part_selected_and_never_offers_trash() {
+    use xt_core::engine::browse::volumes::{group_selection, piece_name};
+
+    let temp = tempfile::tempdir().unwrap();
+    let full = temp.path().join("photos.tar");
+    archive(&full, [(b"leaf.txt".to_vec(), vec![1; 1300])]);
+    let bytes = fs::read(&full).unwrap();
+    let parts: Vec<_> = bytes
+        .chunks(1024)
+        .enumerate()
+        .map(|(index, bytes)| {
+            let part = piece_name(&full, index as u64 + 1);
+            fs::write(&part, bytes).unwrap();
+            part
+        })
+        .collect();
+    assert!(parts.len() > 2);
+    let later = parts.last().unwrap().clone();
+    let unrelated = temp.path().join("notes.001");
+    fs::write(&unrelated, b"not an archive").unwrap();
+    let order = vec![later.clone(), unrelated.clone(), parts[0].clone()];
+    let grouped = group_selection(order.clone()).unwrap();
+    assert_eq!(grouped, [later.clone(), unrelated]);
+    let session = ArchiveSession::open(&later).unwrap();
+    assert!(session.info.is_split());
+    assert_eq!(session.info.volumes, parts.len() as u64);
+    assert!(session.trash_source().is_none());
+    drop(session);
+    fs::remove_file(&parts[1]).unwrap();
+    assert_eq!(group_selection(order).unwrap(), grouped);
+    let error = ArchiveSession::open(&later).err().expect("missing part");
+    assert!(error.to_string().contains("photos.tar.002"));
 }
 
 #[test]

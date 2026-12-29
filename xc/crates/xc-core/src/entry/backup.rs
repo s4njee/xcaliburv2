@@ -7,7 +7,6 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,7 +75,7 @@ impl Policy {
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "~".into());
         ensure!(
-            !suffix.as_bytes().contains(&b'/'),
+            !suffix.as_encoded_bytes().contains(&b'/'),
             "backup suffix must not contain /"
         );
         Ok(Some(Self { mode, suffix }))
@@ -93,21 +92,63 @@ impl Policy {
         archive: bool,
         mut approve: impl FnMut(&Path, bool) -> Result<()>,
     ) -> Result<Option<Saved>> {
-        let metadata = match root.symlink_metadata(path) {
+        self.make_checked_identity(root, path, archive, |candidate, replaces, _| {
+            approve(candidate, replaces)
+        })
+    }
+
+    pub(super) fn make_checked_identity(
+        &self,
+        root: &Dir,
+        path: &Path,
+        archive: bool,
+        mut approve: impl FnMut(&Path, bool, &cap_std::fs::Metadata) -> Result<()>,
+    ) -> Result<Option<Saved>> {
+        #[cfg(unix)]
+        let candidate = root.symlink_metadata(path);
+        #[cfg(windows)]
+        let candidate = crate::platform::relative_metadata(root, path);
+        let metadata = match candidate {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        use cap_std::fs::FileTypeExt;
         let kind = metadata.file_type();
-        if (kind.is_dir() && !self.saves_directories())
-            || archive && (kind.is_block_device() || kind.is_char_device())
+        #[cfg(unix)]
         {
+            use cap_std::fs::FileTypeExt;
+            if archive && (kind.is_block_device() || kind.is_char_device()) {
+                return Ok(None);
+            }
+        }
+        #[cfg(windows)]
+        let _ = archive;
+        if kind.is_dir() && !self.saves_directories() {
             return Ok(None);
         }
         let parent_path = crate::parent_of(path);
+        #[cfg(unix)]
         let parent = root.open_dir(parent_path)?;
+        #[cfg(windows)]
+        let parent = Dir::from_std_file(super::open_directory(root, parent_path)?);
         let leaf = path.file_name().context("backup target has no file name")?;
+        let rename_new = |name: &OsStr| {
+            #[cfg(unix)]
+            {
+                rename_numbered(&parent, leaf, name)
+            }
+            #[cfg(windows)]
+            {
+                use crate::platform::MetadataExt;
+                crate::platform::rename_checked(
+                    &parent,
+                    Path::new(leaf),
+                    &parent,
+                    Path::new(name),
+                    Some((metadata.dev(), metadata.ino())),
+                )
+            }
+        };
         let mut version = if self.mode == Mode::Simple {
             None
         } else {
@@ -123,8 +164,8 @@ impl Policy {
                     .context("backup version exceeds supported range")?;
                 let mut name = leaf.to_owned();
                 name.push(format!(".~{number}~"));
-                approve(&parent_path.join(&name), false)?;
-                match rename_numbered(&parent, leaf, &name) {
+                approve(&parent_path.join(&name), false, &metadata)?;
+                match rename_new(&name) {
                     Ok(()) => break name,
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                         version = Some(number)
@@ -134,9 +175,9 @@ impl Policy {
             } else {
                 let mut name = leaf.to_owned();
                 name.push(&self.suffix);
-                approve(&parent_path.join(&name), true)?;
+                approve(&parent_path.join(&name), true, &metadata)?;
                 if self.mode == Mode::KeepPrevious {
-                    match rename_numbered(&parent, leaf, &name) {
+                    match rename_new(&name) {
                         Ok(()) => {}
                         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                             version = Some(0);
@@ -169,9 +210,9 @@ fn highest_version(directory: &Dir, name: &OsStr) -> io::Result<Option<u64>> {
     for entry in directory.entries()? {
         let entry = entry?;
         let entry_name = entry.file_name();
-        let bytes = entry_name.as_bytes();
+        let bytes = entry_name.as_encoded_bytes();
         let Some(digits) = bytes
-            .strip_prefix(name.as_bytes())
+            .strip_prefix(name.as_encoded_bytes())
             .and_then(|tail| tail.strip_prefix(b".~"))
             .and_then(|tail| tail.strip_suffix(b"~"))
         else {
@@ -190,8 +231,8 @@ fn highest_version(directory: &Dir, name: &OsStr) -> io::Result<Option<u64>> {
 
 #[cfg(target_os = "linux")]
 fn rename_numbered(directory: &Dir, source: &OsStr, target: &OsStr) -> io::Result<()> {
-    let source = CString::new(source.as_bytes())?;
-    let target = CString::new(target.as_bytes())?;
+    let source = CString::new(source.as_encoded_bytes())?;
+    let target = CString::new(target.as_encoded_bytes())?;
     // SAFETY: both single-component paths are NUL terminated. The same
     // confined parent descriptor anchors both paths for the whole rename.
     let result = unsafe {
@@ -211,7 +252,18 @@ fn rename_numbered(directory: &Dir, source: &OsStr, target: &OsStr) -> io::Resul
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn rename_numbered(directory: &Dir, source: &OsStr, target: &OsStr) -> io::Result<()> {
+    crate::platform::rename_checked(
+        directory,
+        Path::new(source),
+        directory,
+        Path::new(target),
+        None,
+    )
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn rename_numbered(directory: &Dir, source: &OsStr, target: &OsStr) -> io::Result<()> {
     match directory.symlink_metadata(target) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

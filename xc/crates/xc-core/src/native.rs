@@ -1,4 +1,5 @@
 //! Thin libarchive adapter for ZIP, 7z, and RAR. Disk extraction stays in Rust.
+use crate::archive::{MODE_DIR, MODE_FILE, MODE_LINK, member_bytes, stored_member_bytes};
 use crate::browse::Source;
 use crate::browse::exact_names::{self, ExactNames};
 use crate::entry::{Entry, Kind, Source as InputSource};
@@ -6,15 +7,19 @@ use crate::error::{Context, Result, fail, require};
 use crate::progress::Progress;
 use crate::{Error, ErrorKind};
 use filetime::FileTime;
-use libc::{c_char, c_int, c_long, c_uint, c_void, mode_t, time_t};
+#[cfg(unix)]
+use libc::mode_t as Mode;
+use libc::{c_char, c_int, c_long, c_uint, c_void, time_t};
+#[cfg(windows)]
+type Mode = u16;
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString};
 #[cfg(feature = "rar-create")]
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-#[cfg(feature = "rar-create")]
+#[cfg(all(unix, feature = "rar-create"))]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "rar-create")]
@@ -119,8 +124,8 @@ unsafe extern "C" {
     fn archive_entry_symlink_utf8(e: *mut ArchiveEntry) -> *const c_char;
     fn archive_entry_hardlink(e: *mut ArchiveEntry) -> *const c_char;
     fn archive_entry_hardlink_utf8(e: *mut ArchiveEntry) -> *const c_char;
-    fn archive_entry_filetype(e: *mut ArchiveEntry) -> mode_t;
-    fn archive_entry_perm(e: *mut ArchiveEntry) -> mode_t;
+    fn archive_entry_filetype(e: *mut ArchiveEntry) -> Mode;
+    fn archive_entry_perm(e: *mut ArchiveEntry) -> Mode;
     fn archive_entry_is_encrypted(e: *mut ArchiveEntry) -> c_int;
     fn archive_entry_size(e: *mut ArchiveEntry) -> i64;
     fn archive_entry_mtime_is_set(e: *mut ArchiveEntry) -> c_int;
@@ -129,7 +134,7 @@ unsafe extern "C" {
     fn archive_entry_set_pathname(e: *mut ArchiveEntry, path: *const c_char);
     fn archive_entry_set_symlink(e: *mut ArchiveEntry, path: *const c_char);
     fn archive_entry_set_filetype(e: *mut ArchiveEntry, kind: c_uint);
-    fn archive_entry_set_perm(e: *mut ArchiveEntry, mode: mode_t);
+    fn archive_entry_set_perm(e: *mut ArchiveEntry, mode: Mode);
     fn archive_entry_set_size(e: *mut ArchiveEntry, size: i64);
     fn archive_entry_set_uid(e: *mut ArchiveEntry, id: i64);
     fn archive_entry_set_gid(e: *mut ArchiveEntry, id: i64);
@@ -172,6 +177,7 @@ struct OwnedEntry(NonNull<ArchiveEntry>);
 // Libarchive performs character conversion with the calling thread's C locale.
 // Rust's Unix paths are bytes, and the process C locale can remain ASCII even
 // when the shell is using UTF-8. Do not change the locale of other threads.
+#[cfg(unix)]
 struct Utf8Locale {
     selected: libc::locale_t,
     previous: libc::locale_t,
@@ -180,6 +186,7 @@ struct Utf8Locale {
     name: &'static str,
 }
 
+#[cfg(unix)]
 impl Utf8Locale {
     fn select() -> Result<Self> {
         for name in [c"C.UTF-8", c"en_US.UTF-8", c"UTF-8"] {
@@ -207,6 +214,7 @@ impl Utf8Locale {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Utf8Locale {
     fn drop(&mut self) {
         // SAFETY: Restore the previous thread-local locale before freeing our locale.
@@ -214,6 +222,20 @@ impl Drop for Utf8Locale {
             libc::uselocale(self.previous);
             libc::freelocale(self.selected);
         }
+    }
+}
+
+#[cfg(windows)]
+struct Utf8Locale {
+    _guard: xx_archive::locale_windows::Utf8Locale,
+}
+
+#[cfg(windows)]
+impl Utf8Locale {
+    fn select() -> Result<Self> {
+        let _guard = xx_archive::locale_windows::Utf8Locale::enter()
+            .context("could not select the Windows UTF-8 locale for libarchive")?;
+        Ok(Self { _guard })
     }
 }
 
@@ -262,6 +284,7 @@ fn failure(a: NonNull<Archive>) -> io::Error {
 /// Error numbers with which libarchive reports a failed read of the file
 /// itself. It reports problems with the archive's contents with its own
 /// codes, which vary between builds.
+#[cfg(unix)]
 const IO_ERRNOS: [c_int; 13] = [
     libc::EIO,
     libc::EINTR,
@@ -277,6 +300,24 @@ const IO_ERRNOS: [c_int; 13] = [
     libc::ESTALE,
     libc::ENOMEM,
 ];
+
+fn io_errno(errno: c_int) -> Option<io::ErrorKind> {
+    #[cfg(unix)]
+    return IO_ERRNOS
+        .contains(&errno)
+        .then(|| io::Error::from_raw_os_error(errno).kind());
+    // MSVC errno values are not Win32 error codes.
+    #[cfg(windows)]
+    match errno {
+        libc::EINTR => Some(io::ErrorKind::Interrupted),
+        libc::ENOSPC => Some(io::ErrorKind::StorageFull),
+        libc::EACCES | libc::EPERM => Some(io::ErrorKind::PermissionDenied),
+        libc::ENOENT => Some(io::ErrorKind::NotFound),
+        libc::ENOMEM => Some(io::ErrorKind::OutOfMemory),
+        libc::EIO | libc::EBADF | libc::ENXIO | libc::ENODEV => Some(io::ErrorKind::Other),
+        _ => None,
+    }
+}
 
 /// A failure while reading an archive: an I/O error when libarchive's read
 /// of the file failed, otherwise a problem with the archive's contents.
@@ -326,8 +367,8 @@ fn read_failure(a: NonNull<Archive>) -> io::Error {
     }
     // SAFETY: Reads the error number of a live handle.
     let errno = unsafe { archive_errno(a.as_ptr()) };
-    let kind = if IO_ERRNOS.contains(&errno) {
-        io::Error::from_raw_os_error(errno).kind()
+    let kind = if let Some(kind) = io_errno(errno) {
+        kind
     } else if message.starts_with("Truncated") {
         io::ErrorKind::UnexpectedEof
     } else {
@@ -350,8 +391,9 @@ fn read_status(a: NonNull<Archive>, code: c_int) -> io::Result<()> {
 
 unsafe fn path(ptr: *const c_char) -> Option<PathBuf> {
     // SAFETY: The caller must provide a null pointer or a valid NUL-terminated string.
-    (!ptr.is_null())
-        .then(|| unsafe { PathBuf::from(OsStr::from_bytes(CStr::from_ptr(ptr).to_bytes())) })
+    (!ptr.is_null()).then(|| unsafe {
+        PathBuf::from(crate::platform::os_string(CStr::from_ptr(ptr).to_bytes()))
+    })
 }
 
 /// The current entry's data, from a source reader.
@@ -827,16 +869,16 @@ pub(crate) fn scan(
             {
                 Kind::Hardlink(target)
             } else {
-                match archive_entry_filetype(raw) {
-                    libc::S_IFREG => Kind::File,
-                    libc::S_IFDIR => Kind::Directory,
-                    libc::S_IFLNK => {
+                match archive_entry_filetype(raw) as u32 {
+                    MODE_FILE => Kind::File,
+                    MODE_DIR => Kind::Directory,
+                    MODE_LINK => {
                         let target = path(archive_entry_symlink_utf8(raw))
                             .or_else(|| path(archive_entry_symlink(raw)))
                             .unwrap_or_default();
                         let stored = (format == Format::SevenZip)
                             .then(|| {
-                                exact.link(target.as_os_str().as_bytes(), || {
+                                exact.link(&member_bytes(target.as_os_str()), || {
                                     exact_names::seven_zip_links(source)
                                 })
                             })
@@ -989,7 +1031,7 @@ pub(crate) fn visit(
             )
             .ok_or_else(|| Error::corrupt("missing archive member name"))?;
             let name = exact
-                .name(name.as_os_str().as_bytes(), || match format {
+                .name(&member_bytes(name.as_os_str()), || match format {
                     Format::Zip => exact_names::zip_names(source),
                     Format::SevenZip => exact_names::seven_zip_names(&**source),
                     _ => None,
@@ -1004,16 +1046,16 @@ pub(crate) fn visit(
             ) {
                 Kind::Hardlink(target)
             } else {
-                match archive_entry_filetype(raw) {
-                    libc::S_IFREG => Kind::File,
-                    libc::S_IFDIR => Kind::Directory,
-                    libc::S_IFLNK => {
+                match archive_entry_filetype(raw) as u32 {
+                    MODE_FILE => Kind::File,
+                    MODE_DIR => Kind::Directory,
+                    MODE_LINK => {
                         let target =
                             named(archive_entry_symlink_utf8(raw), archive_entry_symlink(raw))
                                 .ok_or_else(|| Error::corrupt("missing symlink target"))?;
                         Kind::Symlink(
                             exact
-                                .link(target.as_os_str().as_bytes(), || match format {
+                                .link(&member_bytes(target.as_os_str()), || match format {
                                     Format::Zip => exact_names::zip_links(source),
                                     Format::SevenZip => exact_names::seven_zip_links(&**source),
                                     _ => None,
@@ -1168,7 +1210,10 @@ pub fn create(
     create_members(output, format, level, progress, |emit| {
         for source in sources {
             crate::check_interrupt()?;
+            #[cfg(unix)]
             let owner = Some((source.metadata.uid(), source.metadata.gid()));
+            #[cfg(windows)]
+            let owner = None;
             if matches!(source.entry.kind, Kind::File) {
                 let mut file = source.open()?;
                 emit(&source.entry, owner, &mut (&mut file as &mut dyn Read))?;
@@ -1248,6 +1293,18 @@ fn write_archive(
                 "RAR creation requires the external rar command"
             ),
         }
+        // The Windows ZIP writer defaults to CP437 even with a UTF-8 CRT
+        // locale. Set the header encoding so other readers see the UTF-8 flag.
+        #[cfg(windows)]
+        status(
+            a,
+            archive_write_set_format_option(
+                a.as_ptr(),
+                c"zip".as_ptr(),
+                c"hdrcharset".as_ptr(),
+                c"UTF-8".as_ptr(),
+            ),
+        )?;
         if let Some(encryption) = crate::archive_secret::writing() {
             let password = crate::archive_secret::current().ok_or_else(|| {
                 Error::new(
@@ -1314,19 +1371,19 @@ fn write_archive(
         );
         let e = raw.0.as_ptr();
         let member = crate::entry::stripped(&entry.path, 0)?.context("missing archive member")?;
-        let name = CString::new(member.as_os_str().as_bytes())?;
+        let name = CString::new(stored_member_bytes(&member).into_owned())?;
         // SAFETY: Setters copy strings, and e is not retained after writing the header.
         unsafe {
             // libarchive composes or decomposes names given as UTF-8. The locale is UTF-8, so it
             // takes the same bytes unchanged as a native name.
             archive_entry_set_pathname(e, name.as_ptr());
             let kind = match &entry.kind {
-                Kind::File => libc::S_IFREG,
-                Kind::Directory => libc::S_IFDIR,
+                Kind::File => MODE_FILE,
+                Kind::Directory => MODE_DIR,
                 Kind::Symlink(target) => {
-                    let target = CString::new(target.as_os_str().as_bytes())?;
+                    let target = CString::new(stored_member_bytes(target).into_owned())?;
                     archive_entry_set_symlink(e, target.as_ptr());
-                    libc::S_IFLNK
+                    MODE_LINK
                 }
                 _ => fail!(
                     ErrorKind::UnsupportedFormat,
@@ -1334,8 +1391,8 @@ fn write_archive(
                     entry.path.display()
                 ),
             };
-            archive_entry_set_filetype(e, kind as c_uint);
-            archive_entry_set_perm(e, entry.mode as mode_t);
+            archive_entry_set_filetype(e, kind);
+            archive_entry_set_perm(e, entry.mode as Mode);
             if let Some((uid, gid)) = owner {
                 archive_entry_set_uid(e, i64::from(uid));
                 archive_entry_set_gid(e, i64::from(gid));
@@ -1386,6 +1443,7 @@ pub fn rar_create(
         "RAR compression level must be between 0 and 5"
     );
     let program = crate::capabilities::rar_program()?;
+    #[cfg(unix)]
     let locale = Utf8Locale::select()?;
     let workspace = tempfile::tempdir()?;
     let stage = workspace.path().join("input");
@@ -1423,6 +1481,7 @@ pub fn rar_create(
                 );
                 source.check_file(&input)?;
                 bytes = bytes.checked_add(count).context("input size overflow")?;
+                #[cfg(unix)]
                 output.set_permissions(fs::Permissions::from_mode(source.entry.mode & 0o777))?;
                 crate::times::set_file_handle_times(&output, None, source.entry.mtime)?;
             }
@@ -1444,9 +1503,10 @@ pub fn rar_create(
         }
     }
     progress.phase(crate::progress::Phase::CompressingWithRar);
-    let mut rar = Command::new(&program);
+    let mut rar = crate::capabilities::rar_command(&program);
+    #[cfg(unix)]
+    rar.env("LC_ALL", locale.name);
     rar.current_dir(&stage)
-        .env("LC_ALL", locale.name)
         .args(["a", "-cfg-", "-idq", "-y", "-r", "-@", "-ep1"]);
     if let Some(level) = level {
         rar.arg(format!("-m{level}"));
@@ -1454,9 +1514,10 @@ pub fn rar_create(
     rar.arg("--").arg(&archive).arg(".");
     run_rar(rar)?;
     progress.phase(crate::progress::Phase::VerifyingRar);
-    let mut verify = Command::new(&program);
+    let mut verify = crate::capabilities::rar_command(&program);
+    #[cfg(unix)]
+    verify.env("LC_ALL", locale.name);
     verify
-        .env("LC_ALL", locale.name)
         .args(["t", "-cfg-", "-idq", "-y", "--"])
         .arg(&archive);
     run_rar(verify)?;
@@ -1504,7 +1565,6 @@ fn run_rar(mut command: Command) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::fs::File;
     use std::io::{Seek, SeekFrom};
     use std::process::Command;
@@ -1513,7 +1573,7 @@ mod tests {
     fn zip_writer_uses_zip64_when_member_count_exceeds_u16() {
         let scratch = tempfile::tempdir().unwrap();
         let archive = scratch.path().join("count.zip");
-        let reference = fs::metadata(scratch.path()).unwrap();
+        let reference = crate::platform::metadata(scratch.path()).unwrap();
         let count = usize::from(u16::MAX) + 1;
         // Directory headers exercise the ZIP64 central-directory threshold
         // without allocating or reading 65,536 real inputs.

@@ -22,16 +22,16 @@ pub use volume::Label as ArchiveLabel;
 pub use wire::{FilterEvent, FilterIo};
 
 use crate::ErrorKind;
+use crate::archive::stored_member_bytes;
 use crate::entry::{Entry, Kind, Source, SourceFailure};
 use crate::error::{Context, Result, ensure, require};
 use crate::manifest;
+use crate::platform::MetadataExt;
 use crate::progress::Progress;
 use crate::stream::tap::{Tap, TapReader};
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use tar::{Builder, EntryType, Header};
 
@@ -264,7 +264,7 @@ pub fn create_streaming<S: Borrow<Source>>(
             Style::Ustar | Style::Pax => Header::new_ustar(),
             Style::V7 => Header::new_old(),
         };
-        header.set_metadata(&source.metadata);
+        set_source_metadata(&mut header, source);
         let mut pax = Vec::new();
         let listing = match metadata.write_header(
             &mut header,
@@ -331,7 +331,7 @@ pub fn create_streaming<S: Borrow<Source>>(
             "GNU dumpdir exceeds 16 MiB"
         );
         let archive_path = names.map(&entry.path, ArchiveName::Member)?;
-        let mut path = archive_path.as_os_str().as_encoded_bytes().to_vec();
+        let mut path = stored_member_bytes(&archive_path).into_owned();
         if directory && !path.ends_with(b"/") {
             path.push(b'/');
         }
@@ -350,7 +350,8 @@ pub fn create_streaming<S: Borrow<Source>>(
         };
         header.set_size(size);
         header.set_entry_type(entry_type);
-        let path_value = Path::new(OsStr::from_bytes(&path));
+        let stored_name = crate::platform::os_str(&path);
+        let path_value = Path::new(&stored_name);
         if let Some(data) = dumpdir.filter(|_| style == Style::Pax) {
             pax.push((b"GNU.dumpdir".to_vec(), data.clone()));
         }
@@ -388,9 +389,9 @@ pub fn create_streaming<S: Borrow<Source>>(
         if style == Style::Gnu
             && let Kind::Symlink(target) = &kind
         {
-            let target = target.as_os_str().as_bytes();
+            let target = stored_member_bytes(target);
             if target.len() > 100 {
-                long_field(&mut archive, target, EntryType::GNULongLink)?;
+                long_field(&mut archive, &target, EntryType::GNULongLink)?;
                 report_block = block_at(archive.get_mut().written);
             }
         }
@@ -400,7 +401,7 @@ pub fn create_streaming<S: Borrow<Source>>(
                 "archive member name needs a PAX record",
             ))
         } else {
-            set_name(&mut header, path_value, style)
+            set_name(&mut header, &path, style)
         };
         if name_result.is_err() {
             match style {
@@ -412,19 +413,19 @@ pub fn create_streaming<S: Borrow<Source>>(
             header.as_old_mut().name[..len].copy_from_slice(&path[..len]);
         }
         if let Some(link) = link {
-            let bytes = link.as_encoded_bytes();
+            let bytes = stored_member_bytes(Path::new(link));
             let link_result = if style == Style::Pax && (bytes.len() > 100 || !bytes.is_ascii()) {
                 Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     "archive link name needs a PAX record",
                 ))
             } else {
-                header.set_link_name_literal(bytes)
+                header.set_link_name_literal(&bytes)
             };
             if let Err(e) = link_result {
                 match style {
                     Style::Gnu if matches!(kind, Kind::Symlink(_)) => {}
-                    Style::Gnu => long_field(&mut archive, bytes, EntryType::GNULongLink)?,
+                    Style::Gnu => long_field(&mut archive, &bytes, EntryType::GNULongLink)?,
                     Style::Pax => pax.push((b"linkpath".to_vec(), bytes.to_vec())),
                     _ => return Err(e.into()),
                 }
@@ -459,13 +460,12 @@ pub fn create_streaming<S: Borrow<Source>>(
             if let Some(tracking) = tracking.filter(|_| tracks_body) {
                 recorded_path = pax
                     .member_path()
-                    .map(|name| Path::new(OsStr::from_bytes(name)))
+                    .map(|name| PathBuf::from(crate::platform::os_string(name)))
                     .or_else(|| {
                         metadata
                             .pax
                             .global_path(label.is_some(), tracking.initial_volume())
-                    })
-                    .map(Path::to_owned);
+                    });
                 if sparse.is_none() {
                     tracking.start_pax_header(
                         recorded_path.as_deref().unwrap_or(&archive_path),
@@ -644,7 +644,10 @@ pub fn create_streaming<S: Borrow<Source>>(
                 extensions: integrity.extensions,
                 gid: Some(header.gid()?),
                 kind,
-                link: link.map(manifest::encode_path),
+                link: link.map(|link| {
+                    let bytes = stored_member_bytes(Path::new(link));
+                    manifest::encode_path(&crate::platform::os_str(&bytes))
+                }),
                 mode: Some(header.mode()? & 0o7777),
                 mtime: Some(manifest::Timestamp {
                     seconds: mtime.unix_seconds(),
@@ -742,10 +745,26 @@ fn append_buffered(
     Ok(None)
 }
 
-use std::os::unix::ffi::OsStrExt;
+fn set_source_metadata(header: &mut Header, source: &Source) {
+    #[cfg(unix)]
+    header.set_metadata(&source.metadata);
+    #[cfg(windows)]
+    {
+        let file_type = match source.entry.kind {
+            Kind::Directory => crate::archive::MODE_DIR,
+            Kind::Symlink(_) => crate::archive::MODE_LINK,
+            _ => crate::archive::MODE_FILE,
+        };
+        header.set_mode(file_type | source.entry.mode);
+        header.set_mtime(source.metadata.mtime().max(0) as u64);
+        if let Some(gnu) = header.as_gnu_mut() {
+            gnu.set_atime(source.metadata.atime().max(0) as u64);
+            gnu.set_ctime(source.metadata.ctime().max(0) as u64);
+        }
+    }
+}
 
-fn set_name(header: &mut Header, path: &Path, style: Style) -> io::Result<()> {
-    let bytes = path.as_os_str().as_encoded_bytes();
+fn set_name(header: &mut Header, bytes: &[u8], style: Style) -> io::Result<()> {
     if bytes.len() <= 100 {
         header.as_old_mut().name[..bytes.len()].copy_from_slice(bytes);
         return Ok(());

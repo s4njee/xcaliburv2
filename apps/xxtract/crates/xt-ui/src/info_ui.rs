@@ -44,6 +44,8 @@ pub(crate) struct InfoDialog {
     pub(crate) reference_value: String,
     pub(crate) reference_kind: Option<Algorithm>,
     pub(crate) reference_error: Option<String>,
+    #[cfg(windows)]
+    pub(crate) credential_note: Option<&'static str>,
     reference_epoch: u64,
     _reference_sub: Subscription,
 }
@@ -149,6 +151,8 @@ impl Browser {
             reference_value: String::new(),
             reference_kind: None,
             reference_error: None,
+            #[cfg(windows)]
+            credential_note: None,
             reference_epoch: 0,
             _reference_sub: reference_sub,
         });

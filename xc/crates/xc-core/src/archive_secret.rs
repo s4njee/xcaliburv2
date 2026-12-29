@@ -40,6 +40,10 @@ pub(crate) fn with_questions<T>(asker: Option<Arc<Asker>>, run: impl FnOnce() ->
     run()
 }
 
+pub(crate) fn can_ask() -> bool {
+    ASKER.with(|slot| slot.borrow().is_some())
+}
+
 pub(crate) fn ask(
     archive: &std::path::Path,
     member: Option<&std::path::Path>,

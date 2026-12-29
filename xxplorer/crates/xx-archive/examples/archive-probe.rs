@@ -3,6 +3,7 @@
 //!
 //!   cargo run --release -p xx-archive --example archive-probe -- [--password PW] FILE...
 
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::time::Instant;
 
@@ -36,7 +37,11 @@ fn main() {
             }
         };
         let start = Instant::now();
-        let mut r = match Reader::open_fd(file.as_raw_fd(), &opts) {
+        #[cfg(unix)]
+        let reader = Reader::open_fd(file.as_raw_fd(), &opts);
+        #[cfg(windows)]
+        let reader = Reader::open_file(file, &opts);
+        let mut r = match reader {
             Ok(r) => r,
             Err(e) => {
                 println!("| {name} | | | | | | | {e} |");

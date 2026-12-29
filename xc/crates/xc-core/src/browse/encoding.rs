@@ -7,11 +7,11 @@
 //! guesses from the names themselves, and the caller can override the
 //! guess.
 
+use crate::archive::member_bytes;
 use crate::entry::{Entry, Kind};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 thread_local! {
@@ -25,6 +25,7 @@ thread_local! {
 /// # Example
 ///
 /// ```
+/// # #[cfg(unix)]
 /// # fn main() -> xc_core::Result<()> {
 /// # let folder = tempfile::tempdir()?;
 /// # let path = folder.path().join("a.tar");
@@ -38,6 +39,8 @@ thread_local! {
 /// assert_eq!(index.entries().next().unwrap().name, "テスト");
 /// # Ok(())
 /// # }
+/// # #[cfg(not(unix))]
+/// # fn main() {}
 /// ```
 pub fn with_name_encoding<T>(encoding: Option<Encoding>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<Encoding>);
@@ -62,7 +65,7 @@ pub(crate) fn chosen() -> Option<Encoding> {
 pub(crate) fn tar_path(path: &Path) -> Cow<'_, Path> {
     match chosen() {
         Some(encoding) if !path.as_os_str().is_ascii() => {
-            PathBuf::from(encoding.decode(path.as_os_str().as_bytes())).into()
+            PathBuf::from(encoding.decode(&member_bytes(path.as_os_str()))).into()
         }
         _ => path.into(),
     }

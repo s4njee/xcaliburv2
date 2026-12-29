@@ -42,8 +42,11 @@
 //! # }
 //! ```
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::fs::OpenOptions;
 use std::io::{self, ErrorKind, Read, Write};
+#[cfg(target_os = "linux")]
 use std::os::fd::IntoRawFd;
 use std::path::Path;
 
@@ -71,13 +74,8 @@ impl Tape {
         Self::open(path, true)
     }
 
+    #[cfg(target_os = "linux")]
     fn open(path: &Path, write: bool) -> io::Result<Self> {
-        if !cfg!(target_os = "linux") {
-            return Err(io::Error::new(
-                ErrorKind::Unsupported,
-                "tape drives are supported on Linux only",
-            ));
-        }
         let not_a_drive = || {
             io::Error::new(
                 ErrorKind::InvalidInput,
@@ -93,6 +91,14 @@ impl Tape {
             return Err(not_a_drive());
         }
         Ok(Self { file })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn open(_: &Path, _: bool) -> io::Result<Self> {
+        Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "tape drives are supported on Linux only",
+        ))
     }
 
     /// The drive's fixed block size, or `None` if it takes records of any size. Records must be a
@@ -413,9 +419,12 @@ pub fn is_device(file: &File) -> bool {
 pub fn close(file: File) -> io::Result<()> {
     // SAFETY: into_raw_fd gives up the owner, so this descriptor is closed once. Linux lets go of
     // the descriptor even when close reports EINTR.
+    #[cfg(target_os = "linux")]
     if unsafe { libc::close(file.into_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    #[cfg(not(target_os = "linux"))]
+    drop(file);
     Ok(())
 }
 

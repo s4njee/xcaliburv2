@@ -49,6 +49,7 @@ use crate::{Error, ErrorKind, ErrorReport, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -511,12 +512,14 @@ impl Worker {
             .args(&self.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            // Keep a terminal's interrupt for the caller to decide on.
-            .process_group(0);
+            .stderr(Stdio::null());
+        // Keep a terminal's interrupt for the caller to decide on.
+        #[cfg(unix)]
+        command.process_group(0);
         let limits = self.limits;
         // SAFETY: the closure runs in the child between fork and exec and
         // only calls setrlimit, which is async-signal-safe.
+        #[cfg(unix)]
         unsafe {
             command.pre_exec(move || {
                 let set = |resource, soft: u64, hard: u64| {
@@ -539,6 +542,12 @@ impl Worker {
                 }
                 Ok(())
             });
+        }
+        #[cfg(windows)]
+        if limits.memory_bytes.is_some() || limits.cpu_seconds.is_some() {
+            return Err(Error::invalid_request(
+                "worker resource limits are unavailable on Windows",
+            ));
         }
         let mut child = command
             .spawn()
@@ -815,7 +824,16 @@ impl Session {
                 Ok(status) => Error::new(
                     ErrorKind::WorkerCrashed {
                         exit_code: status.code(),
-                        signal: status.signal(),
+                        signal: {
+                            #[cfg(unix)]
+                            {
+                                status.signal()
+                            }
+                            #[cfg(windows)]
+                            {
+                                None
+                            }
+                        },
                     },
                     format!("the worker stopped without a result ({status})"),
                 ),

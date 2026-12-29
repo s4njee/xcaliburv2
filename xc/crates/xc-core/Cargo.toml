@@ -10,7 +10,7 @@ description = "The xc archive engine: formats, codecs, walking and extraction, w
 [features]
 default = ["libarchive", "rar-create"]
 # ZIP, 7z and RAR through libarchive. Development builds use the system library.
-libarchive = ["dep:sevenz-rust2"]
+libarchive = ["dep:sevenz-rust2", "dep:xx-archive"]
 vendored-libarchive = ["libarchive"]
 system-libarchive = ["libarchive"]
 # Create RAR archives through RARLAB's `rar` program. Needs `libarchive` to verify them.
@@ -51,10 +51,18 @@ xxhash-rust = { workspace = true, features = ["xxh32"] }
 xz2.workspace = true
 lzma-sys.workspace = true
 encoding_rs.workspace = true
-xattr.workspace = true
 zeroize.workspace = true
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 zstd = { workspace = true, features = ["default", "zstdmt"] }
+
+[target.'cfg(unix)'.dependencies]
+xattr.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+cap-primitives = "4"
+windows-sys = { version = "=0.61.2", features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading"] }
+xx-archive = { workspace = true, optional = true }
+xx-winapi.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

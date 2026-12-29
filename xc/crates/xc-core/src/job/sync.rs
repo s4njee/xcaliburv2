@@ -4,9 +4,13 @@ use super::names::NameRules;
 use super::selection::Selectors;
 use super::{DestinationChoice, ExtractPreview, FileKind, Request};
 use crate::error::Context;
+#[cfg(windows)]
+use crate::platform::MetadataExt;
 use crate::{Error, Result};
 use cap_std::ambient_authority;
-use cap_std::fs::{Dir, MetadataExt};
+use cap_std::fs::Dir;
+#[cfg(unix)]
+use cap_std::fs::MetadataExt;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -61,10 +65,13 @@ pub fn leftovers(request: &Request, preview: &ExtractPreview) -> Result<Vec<Left
         kept: HashSet::new(),
         selectors,
         prefixes: HashSet::new(),
-        archive: fs::metadata(&extract.archive).ok().map(|archive| {
-            use std::os::unix::fs::MetadataExt;
-            (archive.dev(), archive.ino())
-        }),
+        archive: crate::platform::metadata(&extract.archive)
+            .ok()
+            .map(|archive| {
+                #[cfg(unix)]
+                use std::os::unix::fs::MetadataExt;
+                (archive.dev(), archive.ino())
+            }),
         archive_name: extract.archive.file_name().map(OsStr::to_owned),
         found: Vec::new(),
     };
@@ -118,9 +125,25 @@ fn refuse_home(root: &Path) -> Result<()> {
     let root = root
         .canonicalize()
         .with_context(|| format!("resolving {}", root.display()))?;
-    let home = std::env::var_os("HOME").and_then(|home| Path::new(&home).canonicalize().ok());
+    #[cfg(unix)]
+    let home = std::env::var_os("HOME");
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE");
+    let home = home.and_then(|home| Path::new(&home).canonicalize().ok());
+    #[cfg(windows)]
+    let contains_home = {
+        let root = crate::platform::metadata(&root)?;
+        home.as_deref().is_some_and(|home| {
+            home.ancestors().any(|path| {
+                crate::platform::metadata(path)
+                    .is_ok_and(|part| (part.dev(), part.ino()) == (root.dev(), root.ino()))
+            })
+        })
+    };
+    #[cfg(unix)]
+    let contains_home = home.is_some_and(|home| home.starts_with(&root));
     // Also a folder that holds the home folder, such as `/`.
-    if root.parent().is_none() || home.is_some_and(|home| home.starts_with(&root)) {
+    if root.parent().is_none() || contains_home {
         return Err(Error::invalid_request(format!(
             "{} holds more than what came from an archive, so nothing is removed from it",
             root.display()
@@ -167,7 +190,7 @@ impl Walk {
             .dir
             .symlink_metadata(path)
             .map_err(|error| Error::io(error, "reading", path))?;
-        Ok(metadata.is_dir() && metadata.dev() == self.device)
+        Ok(metadata.is_dir() && !reparse_point(&metadata) && metadata.dev() == self.device)
     }
 
     /// Look through a folder. Whether everything in it is left over.
@@ -181,6 +204,10 @@ impl Walk {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(Error::io(error, "reading", &path)),
             };
+            if reparse_point(&metadata) {
+                all = false;
+                continue;
+            }
             let directory = metadata.is_dir();
             // Another file system is mounted there.
             let mut removed = !directory || metadata.dev() == self.device;
@@ -209,12 +236,32 @@ impl Walk {
 
     /// Whether it looks like the archive's signature, manifest or next volume.
     fn beside_archive(&self, path: &Path) -> bool {
-        use std::os::unix::ffi::OsStrExt;
         self.archive_name
             .as_ref()
             .zip(path.file_name())
-            .is_some_and(|(archive, name)| name.as_bytes().starts_with(archive.as_bytes()))
+            .is_some_and(|(archive, name)| {
+                #[cfg(windows)]
+                let (name, archive) = (
+                    self.rules.key(Path::new(name)),
+                    self.rules.key(Path::new(archive)),
+                );
+                #[cfg(windows)]
+                let (name, archive) = (name.as_os_str(), archive.as_os_str());
+                name.as_encoded_bytes()
+                    .starts_with(archive.as_encoded_bytes())
+            })
     }
+}
+
+#[cfg(windows)]
+fn reparse_point(metadata: &cap_std::fs::Metadata) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    cap_std::fs::MetadataExt::file_attributes(metadata) & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(unix)]
+fn reparse_point(_: &cap_std::fs::Metadata) -> bool {
+    false
 }
 
 /// Remove what [`leftovers`] found, telling of each. A folder that something was put into since then

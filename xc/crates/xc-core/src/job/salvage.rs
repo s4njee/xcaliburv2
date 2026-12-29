@@ -84,7 +84,7 @@ pub(super) fn run(
     let source = (
         archive_size(archive, Some(&file)),
         Mark::read(archive, Some(&file))?,
-        identity(file.metadata()),
+        identity(crate::platform::file_metadata(&file)),
     );
     let mut lost = Vec::<Lost>::new();
     let mut unchecked = false;

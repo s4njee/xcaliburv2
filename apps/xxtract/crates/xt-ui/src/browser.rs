@@ -7,7 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{create_ui::CreateDialog, extract_ui::ExtractDialog, job_ui::Jobs, member_ui::Members};
+use crate::{
+    create_ui::CreateDialog,
+    extract_ui::ExtractDialog,
+    job_ui::Jobs,
+    member_ui::Members,
+    password_input::{PasswordInput, Submit as SubmitPassword},
+};
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, PathPromptOptions, Pixels,
     ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, prelude::*,
@@ -16,6 +22,7 @@ use mkit::text_field::{InputChanged, TextField};
 use xt_core::{
     browse::{ArchiveSession, Column, EntryRow, Folder, NodeId, Query, Sort, View},
     engine::cancel::{self, CancelToken},
+    engine::questions::Secret,
     fmt,
     messages::UserMessage,
     state::{
@@ -40,6 +47,7 @@ gpui::actions!(
         ClearFind,
         Refresh,
         CopyPath,
+        CopyArchiveMembers,
         SelectAll,
         SelectNone,
         InvertSelection,
@@ -53,6 +61,8 @@ gpui::actions!(
         RowPageDown,
         ActivateRow,
         ShowEntryActions,
+        RenameArchiveMember,
+        DeleteArchiveMembers,
         PreviousColumn,
         NextColumn,
         SortColumn,
@@ -109,6 +119,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let menu = Some("ArchiveMenu");
     cx.bind_keys(mkit::text_field::default_key_bindings());
     cx.bind_keys(mkit::dropdown_menu::default_key_bindings());
+    #[cfg(windows)]
+    cx.bind_keys([KeyBinding::new("ctrl-c", CopyArchiveMembers, list)]);
     cx.bind_keys([
         KeyBinding::new("ctrl-o", OpenArchive, global),
         KeyBinding::new("ctrl-n", AddArchive, global),
@@ -121,6 +133,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", Forward, global),
         KeyBinding::new("alt-up", ParentFolder, global),
         KeyBinding::new("backspace", ParentFolder, list),
+        KeyBinding::new("f2", RenameArchiveMember, list),
+        KeyBinding::new("delete", DeleteArchiveMembers, list),
         KeyBinding::new("ctrl-f", Find, global),
         KeyBinding::new("f5", Refresh, global),
         KeyBinding::new("ctrl-shift-c", CopyPath, global),
@@ -258,6 +272,7 @@ pub(crate) struct Browser {
     pub(crate) save_task: Option<Task<()>>,
     pub(crate) managing_favorites: bool,
     pub(crate) create_dialog: Option<CreateDialog>,
+    pub(crate) edit_dialog: Option<crate::edit_ui::EditDialog>,
     #[cfg(test)]
     pub(crate) test_profiles: Option<PathBuf>,
     pub(crate) convert_dialog: Option<crate::convert_ui::ConvertDialog>,
@@ -265,11 +280,17 @@ pub(crate) struct Browser {
     pub(crate) extract_dialog: Option<ExtractDialog>,
     pub(crate) extract_preferences: ExtractPreferences,
     pub(crate) settings_dialog: Option<Settings>,
+    #[cfg(windows)]
+    pub(crate) explorer_settings: Option<crate::settings_ui::ExplorerSettings>,
+    #[cfg(windows)]
+    pub(crate) explorer_setup: crate::settings_ui::ExplorerSetup,
     pub(crate) temp_limits: TempLimits,
     pub(crate) use_keyring: bool,
     pub(crate) extract_preparation: Option<crate::extract_ui::ExtractPreparation>,
     pub(crate) jobs: Jobs,
     pub(crate) desktop_flow: Option<crate::desktop_flow::DesktopFlow>,
+    #[cfg(windows)]
+    pub(crate) checksum_dialog: Option<crate::checksum_ui::ChecksumDialog>,
     pub(crate) overlay: Entity<super::browser_view::BrowserOverlay>,
     pub(crate) members: Members,
     pub(crate) member_drag: crate::member_drag_ui::MemberDrag,
@@ -304,6 +325,8 @@ pub(crate) struct Tab {
     pub(crate) id: u64,
     pub(crate) path: PathBuf,
     pub(crate) state: TabState,
+    pub(crate) nested: Option<NestedArchive>,
+    editing: bool,
     pub(crate) mode: ViewMode,
     pub(crate) archive_revision: u64,
     pub(crate) visual_columns: usize,
@@ -330,11 +353,25 @@ pub(crate) struct Tab {
     typed_at: Option<Instant>,
 }
 
+#[derive(Clone)]
+pub(crate) struct NestedArchive {
+    pub(crate) depth: u32,
+    pub(crate) destination: PathBuf,
+}
+
 pub(crate) enum TabState {
     Loading,
     Failed(UserMessage),
+    Locked(LockedArchive),
     Ready(Arc<ArchiveSession>),
     Stream(CompressedStream),
+}
+
+pub(crate) struct LockedArchive {
+    pub(crate) remember: bool,
+    pub(crate) message: UserMessage,
+    pub(crate) field: Entity<PasswordInput>,
+    _subscription: Subscription,
 }
 
 impl Drop for Tab {
@@ -360,6 +397,8 @@ impl Tab {
             id,
             path,
             state: TabState::Loading,
+            nested: None,
+            editing: false,
             mode: ViewMode::Details,
             archive_revision: 0,
             visual_columns: 1,
@@ -674,6 +713,7 @@ impl Browser {
             save_task: None,
             managing_favorites: false,
             create_dialog: None,
+            edit_dialog: None,
             #[cfg(test)]
             test_profiles: None,
             convert_dialog: None,
@@ -681,11 +721,17 @@ impl Browser {
             extract_dialog: None,
             extract_preferences: ExtractPreferences::default(),
             settings_dialog: None,
+            #[cfg(windows)]
+            explorer_settings: None,
+            #[cfg(windows)]
+            explorer_setup: crate::settings_ui::ExplorerSetup::default(),
             temp_limits: TempLimits::default(),
-            use_keyring: true,
+            use_keyring: xt_core::state::Settings::default().use_keyring,
             extract_preparation: None,
             jobs: Jobs::default(),
             desktop_flow: None,
+            #[cfg(windows)]
+            checksum_dialog: None,
             overlay: cx.new(|_| super::browser_view::BrowserOverlay(browser_handle)),
             members: Members::new(cx),
             member_drag: crate::member_drag_ui::MemberDrag::default(),
@@ -785,19 +831,24 @@ impl Browser {
     pub(crate) fn choose_archive_at(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
         self.menu = None;
         cx.spawn(async move |this, cx| {
-            let chosen = if cfg!(any(test, target_os = "macos")) {
+            #[cfg(all(target_os = "linux", not(test)))]
+            let native = crate::chooser::open_at(folder).await;
+            #[cfg(all(windows, not(test)))]
+            let native = crate::chooser::open_at(folder.as_deref());
+            #[cfg(all(any(target_os = "linux", windows), not(test)))]
+            let chosen = native
+                .inspect_err(
+                    |error| tracing::debug!(%error, "filtered archive chooser unavailable"),
+                )
+                .ok();
+            #[cfg(any(not(any(target_os = "linux", windows)), test))]
+            let chosen = {
+                let _ = folder;
                 None
-            } else {
-                match crate::chooser::open_at(folder).await {
-                    Ok(paths) => Some(paths),
-                    Err(error) => {
-                        tracing::debug!(%error,"filtered archive chooser unavailable");
-                        None
-                    }
-                }
             };
             let chosen = match chosen {
                 Some(paths) => Some(paths),
+                None if cfg!(all(windows, not(test))) => None,
                 None => {
                     let pick = cx.update(|cx| {
                         cx.prompt_for_paths(PathPromptOptions {
@@ -816,9 +867,7 @@ impl Browser {
             };
             let _ = this.update(cx, |this, cx| {
                 if let Some(paths) = chosen {
-                    for path in paths {
-                        this.open(path, cx);
-                    }
+                    this.open_paths(paths, cx);
                 } else {
                     this.notice = Some("Could not open the system file chooser.".into());
                     cx.notify();
@@ -827,6 +876,34 @@ impl Browser {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(crate) fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        use xt_core::engine::browse::volumes::{group_selection, whole_name};
+
+        if paths.len() < 2 || paths.iter().all(|path| whole_name(path).is_none()) {
+            for path in paths {
+                self.open(path, cx);
+            }
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let grouped = cx
+                .background_spawn(async move { group_selection(paths) })
+                .await;
+            let _ = this.update(cx, |this, cx| match grouped {
+                Ok(paths) => {
+                    for path in paths {
+                        this.open(path, cx);
+                    }
+                }
+                Err(error) => {
+                    this.notice = Some(error.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -839,27 +916,93 @@ impl Browser {
             self.set_active(id, cx);
             return;
         }
+        self.add_archive_tab(path, None, cx);
+    }
+
+    pub(crate) fn add_archive_tab(
+        &mut self,
+        path: PathBuf,
+        nested: Option<NestedArchive>,
+        cx: &mut Context<Self>,
+    ) {
         self.next_id += 1;
         let id = self.next_id;
-        self.tabs.push(Tab::new(id, path));
+        let mut tab = Tab::new(id, path);
+        tab.nested = nested;
+        self.tabs.push(tab);
         self.set_active(id, cx);
-        self.spawn_open(id, cx);
+        self.spawn_open(id, None, cx);
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.active {
-            self.spawn_open(id, cx);
+            self.spawn_open(id, None, cx);
         }
     }
 
-    fn spawn_open(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(crate) fn release_index_for_edit(
+        &mut self,
+        id: u64,
+        revision: u64,
+        cx: &Context<Self>,
+    ) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| {
+            tab.id == id && tab.archive_revision == revision && tab.session().is_some()
+        }) else {
+            return false;
+        };
+        if let Some(session) = tab.session() {
+            self.member_drag.release_index(session, cx);
+        }
+        tab.editing = true;
+        tab.archive_work.cancel();
+        tab.task = None;
+        tab.view_task = None;
+        tab.state = TabState::Loading;
+        self.thumbnails.clear_demand();
+        true
+    }
+
+    pub(crate) fn reload_edited_archive(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.editing && tab.path == path)
+        {
+            tab.editing = false;
+            let id = tab.id;
+            self.spawn_open(id, None, cx);
+        }
+    }
+
+    pub(crate) fn unlock_archive(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(locked) = self
+            .tab()
+            .filter(|tab| tab.id == id)
+            .and_then(|tab| match &tab.state {
+                TabState::Locked(locked) => Some(locked),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let field = locked.field.clone();
+        if !field.read(cx).is_empty() {
+            let password = field.update(cx, |field, cx| field.take(cx));
+            self.spawn_open(id, Some((password, locked.remember)), cx);
+        }
+    }
+
+    fn spawn_open(&mut self, id: u64, unlock: Option<(Secret, bool)>, cx: &mut Context<Self>) {
         if self.active == Some(id) {
             self.thumbnails.clear_demand();
         }
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && !t.editing) else {
             return;
         };
         let path = tab.path.clone();
+        let temporary = tab.nested.is_some();
+        let keyring = cfg!(windows) && !cfg!(test) && self.use_keyring && !temporary;
         tab.archive_work.cancel();
         let token = CancelToken::new();
         tab.archive_work = token.clone();
@@ -875,28 +1018,84 @@ impl Browser {
         tab.history.clear();
         tab.history_pos = 0;
         tab.task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
+            let (result, saved) = cx
                 .background_spawn(async move {
-                    cancel::scope(&token, || {
-                        let path = std::path::absolute(&path).unwrap_or(path);
-                        let open = || -> xt_core::engine::Result<_> {
-                            cancel::check()?;
-                            let archive_path = path.canonicalize().unwrap_or_else(|_| path.clone());
-                            let source =
-                                OpenedSource::open_with_archive_path(&path, &archive_path)?;
-                            if let OpenedSource::Archive(session) = &source {
-                                let view =
-                                    session.view(session.root(), &Query::All, Sort::default())?;
-                                Ok((archive_path, source, view))
-                            } else {
-                                Ok((path.clone(), source, Arc::default()))
-                            }
-                        };
-                        open().map_err(|error| UserMessage::for_error(&path, &error))
-                    })
+                    let path = std::path::absolute(&path).unwrap_or(path);
+                    let open = |password| {
+                        cancel::scope(&token, || {
+                            let open = || -> xt_core::engine::Result<_> {
+                                cancel::check()?;
+                                let archive_path =
+                                    path.canonicalize().unwrap_or_else(|_| path.clone());
+                                let source = match password {
+                                    password if temporary => OpenedSource::Archive(
+                                        ArchiveSession::open_temporary(&archive_path, password)?,
+                                    ),
+                                    Some(password) => {
+                                        OpenedSource::Archive(ArchiveSession::open_with_password(
+                                            &archive_path,
+                                            password,
+                                        )?)
+                                    }
+                                    None => {
+                                        OpenedSource::open_with_archive_path(&path, &archive_path)?
+                                    }
+                                };
+                                if let OpenedSource::Archive(session) = &source {
+                                    let view = session.view(
+                                        session.root(),
+                                        &Query::All,
+                                        Sort::default(),
+                                    )?;
+                                    Ok((archive_path, source, view))
+                                } else {
+                                    Ok((path.clone(), source, Arc::default()))
+                                }
+                            };
+                            open().map_err(|error| UserMessage::for_error(&path, &error))
+                        })
+                    };
+                    let (password, remember) = unlock.unzip();
+                    let try_saved = keyring && password.is_none();
+                    let candidate = if keyring && remember == Some(true) {
+                        crate::keyring::lookup(&path, false)
+                            .await
+                            .zip(password.clone())
+                    } else {
+                        None
+                    };
+                    let mut result = open(password);
+                    if try_saved
+                        && result
+                            .as_ref()
+                            .is_err_and(|err| err.code == "password_required")
+                        && let Some(saved) = crate::keyring::lookup(&path, true).await
+                        && let Some(secret) = saved.password
+                    {
+                        result = open(Some(secret));
+                    }
+                    let saved = if result.is_ok() && !token.is_cancelled() {
+                        if let Some((candidate, secret)) = candidate {
+                            Some(crate::keyring::store(candidate.key, secret).await)
+                        } else if keyring && remember == Some(true) {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    (result, saved)
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| this.opened(id, result, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.opened(id, result, cx);
+                if saved == Some(false) {
+                    this.notice =
+                        Some("Could not save the password in Windows Credential Manager.".into());
+                    cx.notify();
+                }
+            });
         }));
         self.sync_search(cx);
         cx.notify();
@@ -943,14 +1142,28 @@ impl Browser {
                 tab.tree_cursor = Some(root);
                 tab.sort = Sort::default();
                 tab.view = view;
-                self.recent
-                    .touch(tab.path.clone(), session.info.archive_size);
+                if tab.nested.is_none() {
+                    self.recent
+                        .touch(tab.path.clone(), session.info.archive_size);
+                }
                 tab.state = TabState::Ready(session);
             }
             Ok((path, OpenedSource::Stream(stream), _)) => {
                 tab.path = path;
                 self.recent.touch(tab.path.clone(), stream.packed_size);
                 tab.state = TabState::Stream(stream);
+            }
+            Err(error) if matches!(error.code, "password_required" | "wrong_password") => {
+                let field = cx.new(PasswordInput::new);
+                let subscription = cx.subscribe(&field, move |this, _, _: &SubmitPassword, cx| {
+                    this.unlock_archive(id, cx);
+                });
+                tab.state = TabState::Locked(LockedArchive {
+                    remember: false,
+                    message: error,
+                    field,
+                    _subscription: subscription,
+                });
             }
             Err(error) => tab.state = TabState::Failed(error),
         }
@@ -1132,7 +1345,7 @@ impl Browser {
         if row.folder {
             self.navigate(row.id, cx);
         } else {
-            self.open_current_member(cx);
+            self.open_member_or_nested_archive(cx);
         }
     }
 
@@ -1159,6 +1372,11 @@ impl Browser {
     }
 
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.member_drag.cancel_copy() {
+            cx.notify();
+            return;
+        }
         if let Some(tab) = self.tab_mut() {
             tab.selection = Selection::default();
             cx.notify();

@@ -7,12 +7,12 @@ use super::{
 };
 use crate::entry::{self, WalkDecision, WalkSettings};
 use crate::error::{Error, Result};
+use crate::platform::{self, Metadata, MetadataExt};
 use crate::progress::{Phase, Progress};
 use crate::stream::tap::TapWriter;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 /// Something about a member that is not the same on both sides.
@@ -276,21 +276,7 @@ fn on_disk(
         let source = source?;
         let meta = &source.metadata;
         let path = plain(&source.entry.path);
-        let kind = if meta.is_dir() {
-            Kind::Directory
-        } else if meta.is_symlink() {
-            Kind::Symlink
-        } else if meta.is_file() {
-            Kind::File
-        } else if meta.file_type().is_fifo() {
-            Kind::Fifo
-        } else if meta.file_type().is_char_device() {
-            Kind::CharacterDevice
-        } else if meta.file_type().is_block_device() {
-            Kind::BlockDevice
-        } else {
-            Kind::Other
-        };
+        let kind = kind_from_disk(meta);
         let (mut link, mut digests) = (None, Digests::new());
         let mut size = 0;
         if kind == Kind::Symlink {
@@ -317,7 +303,7 @@ fn on_disk(
                 let mut tap = TapWriter::new(io::sink(), hashing.start(size, options)?);
                 let count = crate::copy(&mut progress.reader(&mut file), &mut tap)?;
                 digests = tap.finish().1?.digests;
-                if count != size || !entry::unchanged_file(meta, &file.metadata()?) {
+                if count != size || !entry::unchanged_file(meta, &platform::file_metadata(&file)?) {
                     return Err(Error::source_changed(format!(
                         "{} changed while it was read",
                         source.disk.display()
@@ -334,22 +320,49 @@ fn on_disk(
             ctime: None,
             digests,
             extensions: BTreeMap::new(),
-            gid: Some(meta.gid().into()),
+            gid: cfg!(unix).then(|| meta.gid().into()),
             kind,
             link,
-            mode: Some(meta.mode() & 0o7777),
+            mode: cfg!(unix).then(|| meta.mode() & 0o7777),
             mtime: Some(Timestamp {
                 seconds: meta.mtime(),
                 nanos: meta.mtime_nsec() as u32,
             }),
             path: encode_path(path.as_os_str()),
             size,
-            uid: Some(meta.uid().into()),
+            uid: cfg!(unix).then(|| meta.uid().into()),
         };
         side.members.insert(path, member);
     }
     progress.finish();
     Ok(side)
+}
+
+fn kind_from_disk(meta: &Metadata) -> Kind {
+    if meta.is_dir() {
+        return Kind::Directory;
+    }
+    if meta.is_symlink() {
+        return Kind::Symlink;
+    }
+    if meta.is_file() {
+        return Kind::File;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let kind = meta.file_type();
+        if kind.is_fifo() {
+            return Kind::Fifo;
+        }
+        if kind.is_char_device() {
+            return Kind::CharacterDevice;
+        }
+        if kind.is_block_device() {
+            return Kind::BlockDevice;
+        }
+    }
+    Kind::Other
 }
 
 fn differences(left: &Side, right: &Side, algorithm: Algorithm) -> Comparison {

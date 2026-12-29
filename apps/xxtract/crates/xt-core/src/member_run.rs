@@ -6,21 +6,25 @@ use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
     io,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use crate::browse::ArchiveSession;
-use rustix::{
-    fs::{FlockOperation, OFlags, flock},
-    process::geteuid,
-};
+use crate::{browse::ArchiveSession, filesystem};
+#[cfg(unix)]
+use rustix::process::geteuid;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use xc_core::{
     Error,
     browse::{EntryId, NodeId, TempArea, TempMember},
     cancel::{self, CancelToken},
 };
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{create_private_directory, private_directory};
 
 const RUN_LOCK: &str = "run.lock";
 pub const DRAG_ENTRIES: u64 = 1_000;
@@ -51,11 +55,19 @@ pub struct DragCopy {
 pub struct MemberRun {
     area: TempArea,
     directory: PathBuf,
-    _lock: File,
+    lock: Option<File>,
 }
 
 impl MemberRun {
     pub fn default_root() -> PathBuf {
+        #[cfg(windows)]
+        return std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(std::env::temp_dir)
+            .join("xxtract-temp");
+
+        #[cfg(unix)]
         std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
@@ -66,7 +78,13 @@ impl MemberRun {
     /// Call on a worker. The app root is private even when the runtime
     /// directory is not set and we have to use the system temporary area.
     pub fn start(root: &Path) -> io::Result<Arc<Self>> {
-        match fs::DirBuilder::new().mode(0o700).create(root) {
+        #[cfg(windows)]
+        if let Some(parent) = root.parent() {
+            // Fresh or redirected profiles can supply LOCALAPPDATA before it exists.
+            // Only the leaf needs the app's protected owner-only ACL.
+            fs::create_dir_all(parent)?;
+        }
+        match create_private_directory(root) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
@@ -77,13 +95,12 @@ impl MemberRun {
                 "xxtract's temporary directory must be private and owned by the current user",
             ));
         }
-        let gate = open_lock(&root.join("startup.lock"), false)?;
-        flock(&gate, FlockOperation::LockExclusive)?;
+        let _gate = startup_lock(root)?;
         sweep(root)?;
         let directory = root.join(std::process::id().to_string());
-        fs::DirBuilder::new().mode(0o700).create(&directory)?;
-        let lock = match open_lock(&directory.join(RUN_LOCK), true).and_then(|lock| {
-            flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+        create_private_directory(&directory)?;
+        let lock = match open_lock(&directory.join(RUN_LOCK), LockOpen::New).and_then(|lock| {
+            lock.try_lock()?;
             Ok(lock)
         }) {
             Ok(lock) => lock,
@@ -95,7 +112,7 @@ impl MemberRun {
         Ok(Arc::new(Self {
             area: TempArea::new(&directory),
             directory,
-            _lock: lock,
+            lock: Some(lock),
         }))
     }
 
@@ -157,7 +174,14 @@ impl MemberRun {
 
 impl Drop for MemberRun {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.directory);
+        if let Some(root) = self.directory.parent()
+            && let Ok(_gate) = startup_lock(root)
+        {
+            // Windows may keep a deleted lock entry pending until its handle closes.
+            // Hold the startup gate so the next run cannot reuse this directory first.
+            drop(self.lock.take());
+            let _ = fs::remove_dir_all(&self.directory);
+        }
     }
 }
 
@@ -172,21 +196,40 @@ impl MemberCopy {
     }
 }
 
+#[cfg(unix)]
+fn create_private_directory(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(unix)]
 fn private_directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| {
         metadata.is_dir() && metadata.uid() == geteuid().as_raw() && metadata.mode() & 0o077 == 0
     })
 }
 
-fn open_lock(path: &Path, new: bool) -> io::Result<File> {
-    OpenOptions::new()
+enum LockOpen {
+    Existing,
+    New,
+    CreateIfMissing,
+}
+
+fn startup_lock(root: &Path) -> io::Result<File> {
+    let gate = open_lock(&root.join("startup.lock"), LockOpen::CreateIfMissing)?;
+    gate.lock()?;
+    Ok(gate)
+}
+
+fn open_lock(path: &Path, mode: LockOpen) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options
         .read(true)
         .write(true)
-        .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-        .create(!new)
-        .create_new(new)
-        .open(path)
+        .create(matches!(mode, LockOpen::CreateIfMissing))
+        .create_new(matches!(mode, LockOpen::New));
+    let file = filesystem::nofollow(filesystem::private_file(&mut options)).open(path)?;
+    filesystem::regular_file(&file)?;
+    Ok(file)
 }
 
 fn sweep(root: &Path) -> io::Result<()> {
@@ -202,13 +245,10 @@ fn sweep(root: &Path) -> io::Result<()> {
         if !private_directory(&directory) {
             continue;
         }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
-            .open(directory.join(RUN_LOCK));
+        let lock = open_lock(&directory.join(RUN_LOCK), LockOpen::Existing);
         match lock {
-            Ok(lock) if flock(&lock, FlockOperation::NonBlockingLockExclusive).is_ok() => {
+            Ok(lock) if lock.try_lock().is_ok() => {
+                drop(lock);
                 let _ = fs::remove_dir_all(&directory);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -226,30 +266,45 @@ fn sweep(root: &Path) -> io::Result<()> {
 fn startup_reaps_only_inactive_runs_and_drop_removes_own_directory() {
     let sandbox = tempfile::tempdir().unwrap();
     let root = sandbox.path().join("xxtract");
-    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    create_private_directory(&root).unwrap();
     let stale = root.join(u32::MAX.to_string());
     let live = root.join((u32::MAX - 1).to_string());
     for path in [&stale, &live] {
-        fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-        open_lock(&path.join(RUN_LOCK), true).unwrap();
+        create_private_directory(path).unwrap();
+        open_lock(&path.join(RUN_LOCK), LockOpen::New).unwrap();
         fs::write(path.join("old-copy"), b"temporary").unwrap();
     }
-    let active_lock = open_lock(&live.join(RUN_LOCK), false).unwrap();
-    flock(&active_lock, FlockOperation::LockExclusive).unwrap();
+    let active_lock = open_lock(&live.join(RUN_LOCK), LockOpen::Existing).unwrap();
+    active_lock.lock().unwrap();
     let external = tempfile::tempdir().unwrap();
     fs::write(external.path().join("untouched"), b"other").unwrap();
-    let link = root.join((u32::MAX - 2).to_string());
-    std::os::unix::fs::symlink(external.path(), &link).unwrap();
+    #[cfg(unix)]
+    let link = {
+        let link = root.join((u32::MAX - 2).to_string());
+        std::os::unix::fs::symlink(external.path(), &link).unwrap();
+        link
+    };
 
     let run = MemberRun::start(&root).unwrap();
     assert!(!stale.exists());
     assert!(live.join("old-copy").exists());
     assert!(external.path().join("untouched").exists());
+    #[cfg(unix)]
     assert!(link.is_symlink());
     let own = run.directory.clone();
-    assert_eq!(fs::metadata(&own).unwrap().mode() & 0o777, 0o700);
+    assert!(private_directory(&own));
     drop(run);
     assert!(!own.exists());
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn fresh_profile_gets_a_private_member_workspace() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().join("fresh-profile").join("xxtract-temp");
+    let run = MemberRun::start(&root).unwrap();
+    assert!(private_directory(&root));
+    assert!(private_directory(&run.directory));
 }
 
 #[cfg(test)]
@@ -285,20 +340,25 @@ fn cancelled_member_copy_leaves_no_temporary_file() {
 #[test]
 #[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
 fn drag_copy_stages_only_selected_roots_under_the_run_and_keeps_raw_names() {
-    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    use std::ffi::OsStr;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStrExt;
+    #[cfg(unix)]
+    let raw_name = OsStr::from_bytes(b"raw-\xff.txt");
+    #[cfg(windows)]
+    let raw_name = OsStr::new("raw-é.txt");
     let sandbox = tempfile::tempdir().unwrap();
     let archive = sandbox.path().join("archive.tar");
     let mut tar = tar::Builder::new(File::create(&archive).unwrap());
     for (name, data) in [
-        (b"folder/leaf.txt".as_slice(), b"leaf".as_slice()),
-        (b"raw-\xff.txt", b"raw"),
-        (b"not-picked.txt", b"ignore"),
+        (OsStr::new("folder/leaf.txt"), b"leaf".as_slice()),
+        (raw_name, b"raw"),
+        (OsStr::new("not-picked.txt"), b"ignore"),
     ] {
         let mut header = tar::Header::new_gnu();
         header.set_size(data.len() as u64);
         header.set_mode(0o644);
-        tar.append_data(&mut header, Path::new(OsStr::from_bytes(name)), data)
-            .unwrap();
+        tar.append_data(&mut header, Path::new(name), data).unwrap();
     }
     tar.finish().unwrap();
     let source = ArchiveSession::open(&archive).unwrap();
@@ -319,7 +379,7 @@ fn drag_copy_stages_only_selected_roots_under_the_run_and_keeps_raw_names() {
             .find(|row| {
                 row.entry
                     .and_then(|entry| source.raw_member(entry))
-                    .is_some_and(|raw| raw.as_os_str().as_bytes() == b"raw-\xff.txt")
+                    .is_some_and(|raw| raw.as_os_str() == raw_name)
             })
             .unwrap()
             .id,
@@ -334,7 +394,7 @@ fn drag_copy_stages_only_selected_roots_under_the_run_and_keeps_raw_names() {
     };
     assert_eq!(folder.file_name().unwrap(), "folder");
     assert_eq!(fs::read(folder.join("leaf.txt")).unwrap(), b"leaf");
-    assert_eq!(file.file_name().unwrap().as_bytes(), b"raw-\xff.txt");
+    assert_eq!(file.file_name().unwrap(), raw_name);
     assert_eq!(fs::read(file).unwrap(), b"raw");
     let staging = file.parent().unwrap().to_owned();
     assert_eq!(fs::read_dir(&staging).unwrap().count(), 2);

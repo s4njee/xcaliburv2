@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use xc_core::ErrorKind;
 use xc_core::archive::Format;
@@ -59,6 +60,79 @@ fn formats() -> impl Iterator<Item = Format> {
     ]
     .into_iter()
     .filter(|format| format.support().create.is_available())
+}
+
+#[test]
+fn mapped_zip_and_7z_create_readable_numbered_sets_without_replacing_any_part() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = (0..4096)
+        .map(|n| format!("record {n:04} value {}\n", (n * 7919) % 65537))
+        .collect::<String>();
+    let source = root.join("input.txt");
+    fs::write(&source, &data).unwrap();
+    let engine = Engine::new();
+    for format in [Format::Zip, Format::SevenZip] {
+        if !format.support().create_volumes() {
+            continue;
+        }
+        let whole = root.join(format!("Sélection{}", format.suffixes()[0]));
+        let mut request = mapped(whole.clone(), &source, "nested/日本語.txt");
+        request.encoding.verify = true;
+        request.encoding.volume_size = NonZeroU64::new(4096);
+        let occupied = root.join(format!("SéLECTION{}.009", format.suffixes()[0]));
+        fs::write(&occupied, b"old part").unwrap();
+        let result = engine.run(Request::CreateMapped(request.clone()));
+        assert_eq!(result.error.unwrap().kind, ErrorKind::Conflict);
+        assert!(result.written.is_empty());
+        assert_eq!(fs::read(&occupied).unwrap(), b"old part");
+        fs::remove_file(occupied).unwrap();
+
+        let result = engine.run(Request::CreateMapped(request.clone()));
+        let written = result.written.clone();
+        assert_eq!(result.into_outcome().unwrap(), Outcome::Created { format });
+        assert!(written.len() > 1);
+        assert!(!whole.exists());
+        for (i, piece) in written.iter().enumerate() {
+            assert_eq!(
+                *piece,
+                xc_core::browse::volumes::piece_name(&whole, i as u64 + 1)
+            );
+            let size = fs::metadata(piece).unwrap().len();
+            assert!(size <= 4096);
+            if i + 1 != written.len() {
+                assert_eq!(size, 4096);
+            }
+        }
+        assert_eq!(members(written.last().unwrap())["nested/日本語.txt"], data);
+
+        if let Some(seven_zip) = std::env::var_os("XXTRACT_TEST_7ZIP") {
+            let folder = tempfile::tempdir_in(root).unwrap();
+            let mut output = std::ffi::OsString::from("-o");
+            output.push(folder.path());
+            let extracted = std::process::Command::new(seven_zip)
+                .args(["x", "-y"])
+                .arg(output)
+                .arg(&written[0])
+                .output()
+                .unwrap();
+            assert!(
+                extracted.status.success(),
+                "{}",
+                String::from_utf8_lossy(&extracted.stdout)
+            );
+            assert_eq!(
+                fs::read_to_string(folder.path().join("nested/日本語.txt")).unwrap(),
+                data
+            );
+        }
+
+        let first = fs::read(&written[0]).unwrap();
+        let retry = engine.run(Request::CreateMapped(request));
+        assert_eq!(retry.error.unwrap().kind, ErrorKind::Conflict);
+        assert!(retry.written.is_empty());
+        assert_eq!(fs::read(&written[0]).unwrap(), first);
+    }
 }
 
 #[test]
@@ -180,6 +254,7 @@ fn invalid_options_and_mapped_collisions_are_refused() {
 }
 
 #[test]
+#[cfg(unix)]
 fn follows_symlinks_only_when_requested_and_omits_its_output() {
     use std::os::unix::fs::symlink;
     let temp = tempfile::tempdir().unwrap();

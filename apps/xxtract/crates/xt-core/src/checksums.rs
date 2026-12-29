@@ -1,13 +1,14 @@
-//! Stream one archive through all three checksum algorithms off the UI thread.
+//! Stream files for checksum calculation and compare user-selected references.
 
 use std::{
-    fs::{self, File, Metadata, OpenOptions},
+    borrow::Cow,
+    collections::HashMap,
+    fs::{File, Metadata, OpenOptions},
     io::{self, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-use rustix::fs::OFlags;
+use crate::filesystem::{self, Stamp};
 use sha2::{Digest, Sha256};
 use xc_core::cancel::CancelToken;
 
@@ -51,76 +52,73 @@ pub enum Comparison {
     Invalid,
 }
 
-fn open_regular(path: &Path) -> io::Result<(File, Metadata)> {
+fn open_regular(path: &Path) -> io::Result<(File, Metadata, Stamp)> {
     // A file may have been replaced since the tab or the drop was opened.
     // A FIFO must not leave a background checksum permanently blocked.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(OFlags::NONBLOCK.bits() as i32)
-        .open(path)?;
-    let meta = file.metadata()?;
+    let file = filesystem::nonblocking(OpenOptions::new().read(true)).open(path)?;
+    let (meta, stamp) = filesystem::file_stamp(&file)?;
     if !meta.is_file() {
         return Err(io::Error::other("Expected a regular file."));
     }
-    Ok((file, meta))
+    Ok((file, meta, stamp))
+}
+
+fn read_for_checksum(
+    path: &Path,
+    cancel: &CancelToken,
+    mut update: impl FnMut(&[u8]),
+    mut progress: impl FnMut(u64, u64),
+) -> io::Result<()> {
+    let cancelled = || io::Error::new(io::ErrorKind::Interrupted, "Checksum cancelled.");
+    if cancel.is_cancelled() {
+        return Err(cancelled());
+    }
+    let (mut file, meta, stamp) = open_regular(path)?;
+    let mut buffer = vec![0; 128 * 1024];
+    let mut done = 0;
+    progress(done, meta.len());
+    loop {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        update(&buffer[..read]);
+        done += read as u64;
+        progress(done, meta.len());
+    }
+    if done != meta.len()
+        || filesystem::file_stamp(&file)?.1 != stamp
+        || filesystem::path_stamp(path, true)?.1 != stamp
+    {
+        return Err(io::Error::other(
+            "The file changed while its checksums were being calculated.",
+        ));
+    }
+    Ok(())
 }
 
 impl Checksums {
     pub fn compute(
         path: &Path,
         cancel: &CancelToken,
-        mut progress: impl FnMut(u64, u64),
+        progress: impl FnMut(u64, u64),
     ) -> io::Result<Self> {
-        fn identity(meta: &Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
-            (
-                meta.dev(),
-                meta.ino(),
-                meta.len(),
-                meta.mtime(),
-                meta.mtime_nsec(),
-                meta.ctime(),
-                meta.ctime_nsec(),
-            )
-        }
-        if cancel.is_cancelled() {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Checksum cancelled.",
-            ));
-        }
-        let (mut file, meta) = open_regular(path)?;
         let mut crc32 = crc32fast::Hasher::new();
         let mut sha256 = Sha256::new();
         let mut blake3 = blake3::Hasher::new();
-        let mut buffer = vec![0; 128 * 1024];
-        let mut done = 0;
-        progress(done, meta.len());
-        loop {
-            if cancel.is_cancelled() {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "Checksum cancelled.",
-                ));
-            }
-            let read = file.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            let chunk = &buffer[..read];
-            crc32.update(chunk);
-            sha256.update(chunk);
-            blake3.update(chunk);
-            done += read as u64;
-            progress(done, meta.len());
-        }
-        if done != meta.len()
-            || identity(&file.metadata()?) != identity(&meta)
-            || identity(&fs::metadata(path)?) != identity(&meta)
-        {
-            return Err(io::Error::other(
-                "The archive changed while its checksums were being calculated.",
-            ));
-        }
+        read_for_checksum(
+            path,
+            cancel,
+            |chunk| {
+                crc32.update(chunk);
+                sha256.update(chunk);
+                blake3.update(chunk);
+            },
+            progress,
+        )?;
         Ok(Self {
             crc32: format!("{:08X}", crc32.finalize()),
             sha256: format!("{:x}", sha256.finalize()),
@@ -158,6 +156,132 @@ impl Checksums {
     }
 }
 
+pub fn sha256(path: &Path, cancel: &CancelToken) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    read_for_checksum(path, cancel, |chunk| hash.update(chunk), |_, _| {})?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn sha256_line(line: &str) -> Option<(&str, Option<&str>)> {
+    let line = line.trim_start();
+    let is_digest =
+        |text: &str| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if let Some(name_and_digest) = line
+        .strip_prefix("SHA256 (")
+        .or_else(|| line.strip_prefix("SHA-256 ("))
+    {
+        let (name, hash) = name_and_digest.rsplit_once(") = ")?;
+        return (is_digest(hash.trim()) && !name.is_empty()).then_some((hash.trim(), Some(name)));
+    }
+    let (hash, rest) = line.split_at_checked(64)?;
+    if !is_digest(hash) {
+        return None;
+    }
+    if rest.trim().is_empty() {
+        return Some((hash, None));
+    }
+    let name = rest
+        .strip_prefix("  ")
+        .or_else(|| rest.strip_prefix(" *"))?;
+    (!name.is_empty()).then_some((hash, Some(name)))
+}
+
+fn checksum_text(bytes: &[u8]) -> io::Result<Cow<'_, str>> {
+    let invalid = || io::Error::other("Use a UTF-8 or BOM-marked UTF-16 checksum file.");
+    if let Some(body) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        let (words, remainder) = body.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return Err(invalid());
+        }
+        return char::decode_utf16(words.iter().copied().map(u16::from_le_bytes))
+            .collect::<Result<String, _>>()
+            .map(Cow::Owned)
+            .map_err(|_| invalid());
+    }
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    std::str::from_utf8(bytes)
+        .map(Cow::Borrowed)
+        .map_err(|_| invalid())
+}
+
+/// Match a checksum list against explicitly chosen paths. Manifest names are
+/// only compared to those paths. They are never opened or used as output paths.
+pub fn sha256_expectations(
+    reference: &Path,
+    selected: &[PathBuf],
+) -> io::Result<Vec<Option<String>>> {
+    const MAX_REFERENCE: u64 = 4 * 1024 * 1024;
+    let (mut file, _, stamp) = open_regular(reference)?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_REFERENCE + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_REFERENCE {
+        return Err(io::Error::other("The checksum file exceeds 4 MiB."));
+    }
+    if filesystem::file_stamp(&file)?.1 != stamp
+        || filesystem::path_stamp(reference, true)?.1 != stamp
+    {
+        return Err(io::Error::other(
+            "The checksum file changed while it was being read.",
+        ));
+    }
+    let document = checksum_text(&bytes)?;
+    let mut by_name = HashMap::<_, Vec<usize>>::new();
+    for (index, path) in selected.iter().enumerate() {
+        if let Some(name) = path.file_name() {
+            by_name.entry(name).or_default().push(index);
+        }
+    }
+    let mut expected = vec![None; selected.len()];
+    let mut records = 0;
+    let mut bare = None;
+    for (index, line) in document.lines().enumerate() {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        records += 1;
+        let (hash, name) = sha256_line(line).ok_or_else(|| {
+            io::Error::other(format!("Invalid SHA-256 record on line {}.", index + 1))
+        })?;
+        let Some(name) = name else {
+            bare = Some(hash);
+            continue;
+        };
+        let name = Path::new(name);
+        let name = name.strip_prefix(".").unwrap_or(name);
+        let candidates = name.file_name().and_then(|leaf| by_name.get(leaf));
+        let mut matching = candidates.into_iter().flatten().copied().filter(|&i| {
+            if name.is_absolute() {
+                selected[i] == name
+            } else {
+                selected[i].ends_with(name)
+            }
+        });
+        if let Some(i) = matching.next() {
+            if matching.next().is_some() || expected[i].is_some() {
+                return Err(io::Error::other(format!(
+                    "Ambiguous checksum on line {}. Use one matching path per file.",
+                    index + 1
+                )));
+            }
+            expected[i] = Some(hash.into());
+        }
+    }
+    if let Some(hash) = bare {
+        if selected.len() != 1 || records != 1 {
+            return Err(io::Error::other(
+                "A bare SHA-256 digest requires exactly one selected file.",
+            ));
+        }
+        expected[0] = Some(hash.into());
+    }
+    if records == 0 {
+        return Err(io::Error::other("The file contains no SHA-256 checksums."));
+    }
+    Ok(expected)
+}
+
 /// A bare digest, the first field of a GNU checksum line, or a BSD tagged
 /// checksum such as `SHA256 (archive.zip) = <digest>`.
 fn reference_hex(text: &str) -> Option<&str> {
@@ -187,7 +311,7 @@ pub fn load_reference(path: &Path) -> io::Result<(Algorithm, String)> {
         Some(ext) if ext.eq_ignore_ascii_case(b"b3") => Algorithm::Blake3,
         _ => return Err(io::Error::other("Drop a .sha256 or .b3 checksum file.")),
     };
-    let (file, _) = open_regular(path)?;
+    let (file, _, _) = open_regular(path)?;
     let mut bytes = Vec::new();
     // A small checksum file can include the named archive after the digest.
     file.take(64 * 1024).read_to_end(&mut bytes)?;
@@ -201,6 +325,7 @@ pub fn load_reference(path: &Path) -> io::Result<(Algorithm, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn hashes_match_reference_vectors_and_compare_by_algorithm() {
@@ -217,6 +342,10 @@ mod tests {
         assert_eq!(
             hashes.hex(Algorithm::Sha256),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256(&archive, &CancelToken::new()).unwrap(),
+            hashes.hex(Algorithm::Sha256)
         );
         assert_eq!(
             hashes.hex(Algorithm::Blake3),
@@ -254,6 +383,48 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Interrupted
+        );
+    }
+
+    #[test]
+    fn a_named_checksum_list_matches_only_selected_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let reference = dir.path().join("files.sha256");
+        let selected = [
+            dir.path().join("first/写真 & 100%.txt"),
+            dir.path().join("second/写真 & 100%.txt"),
+            dir.path().join("notes.txt"),
+        ];
+        let left = "a".repeat(64);
+        let right = "b".repeat(64);
+        fs::write(&reference, format!(
+                "\u{feff}{right} *./second/写真 & 100%.txt\r\nSHA256 ({}) = {left}\r\n{left}  ../outside.txt\r\n",
+            selected[0].display(),
+        )).unwrap();
+        assert_eq!(
+            sha256_expectations(&reference, &selected).unwrap(),
+            [Some(left.clone()), Some(right), None]
+        );
+
+        fs::write(&reference, format!("{left}  写真 & 100%.txt\n")).unwrap();
+        assert!(
+            sha256_expectations(&reference, &selected)
+                .unwrap_err()
+                .to_string()
+                .contains("Ambiguous")
+        );
+
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(
+            format!("{left}\r\n")
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        fs::write(&reference, utf16).unwrap();
+        assert!(sha256_expectations(&reference, &selected).is_err());
+        assert_eq!(
+            sha256_expectations(&reference, &selected[2..]).unwrap(),
+            [Some(left)]
         );
     }
 }

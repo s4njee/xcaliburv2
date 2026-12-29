@@ -3,8 +3,7 @@ use super::{Pax, metadata};
 use crate::error::{Result, bail, ensure};
 use filetime::FileTime;
 use std::ffi::{CString, OsStr};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const PROTECTED: &[&[u8]] = &[
     b"GNU.sparse.name",
@@ -44,7 +43,7 @@ impl PaxOptions {
         self.active = true;
         let mut bad_times = 0;
         for item in arg
-            .as_bytes()
+            .as_encoded_bytes()
             .split(|&byte| byte == b',')
             .filter(|item| !item.is_empty())
         {
@@ -70,7 +69,7 @@ impl PaxOptions {
                 .strip_prefix(b"{")
                 .and_then(|value| value.strip_suffix(b"}"))
             {
-                date(OsStr::from_bytes(value))?.map(metadata::pax_time)
+                date(&crate::platform::os_str(value))?.map(metadata::pax_time)
             } else {
                 None
             };
@@ -158,13 +157,13 @@ impl PaxOptions {
         fields.iter().rev()
     }
 
-    pub(super) fn global_path(&self, label_header: bool, initial: bool) -> Option<&Path> {
+    pub(super) fn global_path(&self, label_header: bool, initial: bool) -> Option<PathBuf> {
         (label_header || initial && !self.global.is_empty()).then_some(())?;
         self.read_overrides(false)
             .filter(|_| initial)
             .chain(self.read_overrides(true))
             .find(|(key, _)| key == b"path")
-            .map(|(_, value)| Path::new(OsStr::from_bytes(value)))
+            .map(|(_, value)| PathBuf::from(crate::platform::os_string(value)))
     }
 
     pub(super) fn header_name(&self, member: Option<&Path>, number: u64) -> Vec<u8> {
@@ -180,7 +179,7 @@ impl PaxOptions {
             format_name(template, None, number)
         } else {
             let tmp = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
-            let mut name = tmp.as_bytes().to_vec();
+            let mut name = tmp.as_encoded_bytes().to_vec();
             name.extend_from_slice(&format_name(
                 if posix {
                     b"/GlobalHead.%p.%n"
@@ -213,7 +212,8 @@ fn parse_header_mtime(bytes: &[u8]) -> Option<u64> {
     Some((value.max(0) as u64).min(0o77777777777))
 }
 
-fn matches(pattern: &CString, key: &[u8]) -> bool {
+#[cfg(unix)]
+pub(super) fn matches(pattern: &CString, key: &[u8]) -> bool {
     let Ok(key) = CString::new(key) else {
         return false;
     };
@@ -221,9 +221,23 @@ fn matches(pattern: &CString, key: &[u8]) -> bool {
     unsafe { libc::fnmatch(pattern.as_ptr(), key.as_ptr(), 0) == 0 }
 }
 
+#[cfg(windows)]
+pub(super) fn matches(pattern: &CString, key: &[u8]) -> bool {
+    let Ok(pattern) = pattern.to_str() else {
+        return false;
+    };
+    globset::GlobBuilder::new(pattern)
+        .backslash_escape(true)
+        .build()
+        .is_ok_and(|glob| {
+            glob.compile_matcher()
+                .is_match(Path::new(&crate::platform::os_str(key)))
+        })
+}
+
 fn format_name(mut template: &[u8], member: Option<&Path>, number: u64) -> Vec<u8> {
-    let (directory, base) = member.map_or((&b""[..], &b""[..]), |member| {
-        let bytes = member.as_os_str().as_bytes();
+    let bytes = member.map(crate::archive::stored_member_bytes);
+    let (directory, base) = bytes.as_deref().map_or((&b""[..], &b""[..]), |bytes| {
         let end = bytes
             .iter()
             .rposition(|&byte| byte != b'/')

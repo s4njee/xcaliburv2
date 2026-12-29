@@ -1,12 +1,15 @@
 //! Source access-time handling without reopening an inode by name to restore it.
 
+use crate::platform::{self, Metadata, MetadataExt};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirEntryExt, MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{DirEntryExt, OpenOptionsExt};
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
@@ -33,6 +36,29 @@ impl Mode {
         }
     }
 
+    pub fn open_file(self, path: &Path, follow_symlinks: bool) -> io::Result<File> {
+        #[cfg(unix)]
+        {
+            let flags = libc::O_NONBLOCK | if follow_symlinks { 0 } else { libc::O_NOFOLLOW };
+            self.open(path, flags)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            if self == Self::System {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            let flags = if follow_symlinks {
+                0
+            } else {
+                FILE_FLAG_OPEN_REPARSE_POINT
+            };
+            OpenOptions::new().read(true).custom_flags(flags).open(path)
+        }
+    }
+
+    #[cfg(unix)]
     pub fn open(self, path: &Path, flags: libc::c_int) -> io::Result<File> {
         let flags = if self == Self::System {
             if !SYSTEM_SUPPORTED {
@@ -83,12 +109,12 @@ impl Atime {
         if self.mode != Mode::Replace {
             return Ok(());
         }
-        let before = file.metadata()?;
+        let before = platform::file_metadata(file)?;
         if !self.check_snapshot(opened, &before) || (!force && atime(opened) == atime(&before)) {
             return Ok(());
         }
         replace(file, opened)?;
-        let after = file.metadata()?;
+        let after = platform::file_metadata(file)?;
         if super::same_file_data(&before, &after) && ctime(&before) != ctime(&after) {
             let mut transitions = self.transitions.borrow_mut();
             let step = transitions
@@ -126,6 +152,7 @@ fn replace(file: &File, source: &Metadata) -> io::Result<()> {
 
 /// Read directory entries from the descriptor opened with the requested
 /// access policy. Looking up the path again could discard O_NOATIME.
+#[cfg(unix)]
 pub fn directory(
     path: &Path,
     mode: Mode,
@@ -157,4 +184,22 @@ pub fn directory(
         }
     }
     Ok(entries)
+}
+
+#[cfg(windows)]
+pub fn directory(
+    path: &Path,
+    mode: Mode,
+    _follow_symlinks: bool,
+) -> io::Result<Vec<(OsString, u64)>> {
+    if mode != Mode::Default {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    fs::read_dir(path)?
+        .map(|item| {
+            let item = item?;
+            let inode = platform::symlink_metadata(item.path())?.ino();
+            Ok((item.file_name(), inode))
+        })
+        .collect()
 }

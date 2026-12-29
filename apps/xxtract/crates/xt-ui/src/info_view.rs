@@ -29,7 +29,32 @@ impl Browser {
         let session = tab.session()?;
         let name = tab.name();
         let body = match dialog.page {
-            InfoPage::Summary => info_summary(&session.info, p).into_any_element(),
+            InfoPage::Summary => {
+                let summary = info_summary(&session.info, p);
+                #[cfg(windows)]
+                let summary = div().child(summary).when(
+                    !session.is_temporary()
+                        && (session.info.encrypted_headers || session.info.encrypted_entries > 0),
+                    |d| {
+                        let id = tab.id;
+                        d.child(
+                            div()
+                                .mt(px(12.))
+                                .child(button(
+                                    "info-forget-password",
+                                    "Forget saved password",
+                                    Button::Ghost,
+                                    dialog.credential_note != Some(crate::keyring::REMOVING),
+                                    p,
+                                    cx,
+                                    move |this, _, cx| this.forget_windows_password(id, cx),
+                                ))
+                                .children(dialog.credential_note),
+                        )
+                    },
+                );
+                summary.into_any_element()
+            }
             InfoPage::Test => self.test_results(tab, dialog, p, cx),
             InfoPage::Checksums => self.checksums_view(dialog, p, cx),
         };
@@ -610,32 +635,130 @@ fn info_summary(info: &ArchiveInfo, p: Palette) -> impl IntoElement {
                 .unwrap_or_else(|| UNKNOWN.into()),
         ),
     ];
-    div().id("info-summary").debug_selector(|| "info-summary".into())
-        .flex().flex_col().gap(px(18.))
-        .child(div().flex().gap(px(10.))
-            .child(archive_stat("info-items", "Items", fmt::count(info.entries), breakdown, false, p))
-            .child(archive_stat("info-unpacked", "Unpacked", fmt::size(info.unpacked_size), unpacked_hint, false, p))
-            .child(archive_stat("info-packed", "Packed", fmt::size(info.archive_size),
-                format!("{} bytes on disk", fmt::count(info.archive_size)), false, p))
-            .child(archive_stat("info-ratio", "Ratio", info.ratio.map_or_else(|| UNKNOWN.into(), fmt::ratio),
-                ratio_hint.into(), true, p)))
-        .child(div().flex().gap(px(24.))
-            .child(div().min_w_0().flex_1().flex().flex_col().gap(px(8.))
-                .child(caption("Format", p))
-                .children(props.into_iter().map(|(label, value)| div()
-                    .flex().items_start().gap(px(12.))
-                    .child(div().w(px(120.)).flex_none().text_color(p.text_dim).child(label))
-                    .child(div().min_w_0().flex_1().text_color(p.text_body).child(value)))))
-            .child(div().min_w_0().flex_1().flex().flex_col().gap(px(10.))
-                .when(info.multi_volume, |d| d.child(caption("Volumes", p))
-                    .child(div().text_color(p.text_secondary)
-                        .child("This is a multi-volume archive. xc does not report a volume list yet.")))
-                .when_some(info.comment.as_deref().filter(|comment| !comment.is_empty()), |d, comment|
-                    d.child(caption("Comment", p))
-                        .child(div().id("info-comment").debug_selector(|| "info-comment".into())
-                            .flex().flex_col().gap(px(2.)).p(px(10.)).rounded(px(p.radius_card))
-                            .border_1().border_color(p.border_subtle).bg(p.bg_panel).font_family(p.mono)
-                            .children(comment.lines().map(|line| div().child(if line.is_empty() { " ".into() } else { fmt::label(line) })))))))
+    div()
+        .id("info-summary")
+        .debug_selector(|| "info-summary".into())
+        .flex()
+        .flex_col()
+        .gap(px(18.))
+        .child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(archive_stat(
+                    "info-items",
+                    "Items",
+                    fmt::count(info.entries),
+                    breakdown,
+                    false,
+                    p,
+                ))
+                .child(archive_stat(
+                    "info-unpacked",
+                    "Unpacked",
+                    fmt::size(info.unpacked_size),
+                    unpacked_hint,
+                    false,
+                    p,
+                ))
+                .child(archive_stat(
+                    "info-packed",
+                    "Packed",
+                    fmt::size(info.archive_size),
+                    format!("{} bytes on disk", fmt::count(info.archive_size)),
+                    false,
+                    p,
+                ))
+                .child(archive_stat(
+                    "info-ratio",
+                    "Ratio",
+                    info.ratio.map_or_else(|| UNKNOWN.into(), fmt::ratio),
+                    ratio_hint.into(),
+                    true,
+                    p,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(24.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(caption("Format", p))
+                        .children(props.into_iter().map(|(label, value)| {
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .w(px(120.))
+                                        .flex_none()
+                                        .text_color(p.text_dim)
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .text_color(p.text_body)
+                                        .child(value),
+                                )
+                        })),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .when(info.is_split(), |d| {
+                            d.child(caption("Volumes", p)).child(
+                                div()
+                                    .text_color(p.text_secondary)
+                                    .child(if info.multi_volume {
+                                        "Only one volume was read.".into()
+                                    } else {
+                                        format!("{} volumes", fmt::count(info.volumes))
+                                    }),
+                            )
+                        })
+                        .when_some(
+                            info.comment
+                                .as_deref()
+                                .filter(|comment| !comment.is_empty()),
+                            |d, comment| {
+                                d.child(caption("Comment", p)).child(
+                                    div()
+                                        .id("info-comment")
+                                        .debug_selector(|| "info-comment".into())
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .p(px(10.))
+                                        .rounded(px(p.radius_card))
+                                        .border_1()
+                                        .border_color(p.border_subtle)
+                                        .bg(p.bg_panel)
+                                        .font_family(p.mono)
+                                        .children(comment.lines().map(|line| {
+                                            div().child(if line.is_empty() {
+                                                " ".into()
+                                            } else {
+                                                fmt::label(line)
+                                            })
+                                        })),
+                                )
+                            },
+                        ),
+                ),
+        )
 }
 
 fn archive_stat(

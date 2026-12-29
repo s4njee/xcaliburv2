@@ -5,7 +5,9 @@ use crate::{
     bb::{self, Button, Progress, ProgressStyle},
     browser::Browser,
     chrome,
-    extract_ui::{DismissModal, NextModalControl, POLICIES, PreviousModalControl, display_path},
+    extract_ui::{
+        DismissModal, ExtractSource, NextModalControl, POLICIES, PreviousModalControl, display_path,
+    },
     scale::px,
     theme::{Palette, box_shadow},
     widgets,
@@ -379,7 +381,7 @@ impl Browser {
         let reveal_destination = std::mem::take(&mut d.reveal_destination);
         let d = self.extract_dialog.as_ref()?;
         let (verb, mut subtitle) = match &d.source {
-            xt_core::stream::OpenedSource::Archive(session) => {
+            ExtractSource::Archive(session) => {
                 let archive = &session.info;
                 (
                     "Extract",
@@ -391,7 +393,8 @@ impl Browser {
                     ),
                 )
             }
-            xt_core::stream::OpenedSource::Stream(stream) => (
+            ExtractSource::Locked(_) => ("Extract", "Encrypted archive".into()),
+            ExtractSource::Stream(stream) => (
                 "Decompress",
                 format!(
                     "{} stream · {} compressed",
@@ -405,6 +408,7 @@ impl Browser {
             subtitle = format!("{step} · {subtitle}");
         }
         let preview = d.preview.as_deref().unwrap_or(&d.destination);
+        let preview_path = display_path(preview);
         let can_submit =
             !d.destination.as_os_str().is_empty() && self.extract_preparation.is_none();
         let (submit_label, unavailable_reason) = if self.stopping_extraction_preparation() {
@@ -561,7 +565,14 @@ impl Browser {
             })
             .child(space_card(d, p))
             .when_some(d.error.as_ref(), |el, error| {
-                el.child(div().text_color(p.error_text).child(error.clone()))
+                el.child(
+                    div()
+                        .id("extract-destination-error")
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
+                        .text_color(p.error_text)
+                        .child(error.clone()),
+                )
             });
         let right = div()
             .id("extract-options-column")
@@ -573,8 +584,12 @@ impl Browser {
             .flex()
             .flex_col()
             .gap(px(16.));
-        let right = if let Some(session) = d.source.archive() {
-            let archive = &session.info;
+        let right = if !matches!(d.source, ExtractSource::Stream(_)) {
+            let archive = d.source.archive().map(|session| &session.info);
+            let temporary = d
+                .source
+                .archive()
+                .is_some_and(|session| session.is_temporary());
             right
             .child(
                 div()
@@ -582,7 +597,11 @@ impl Browser {
                     .flex_col()
                     .gap(px(6.))
                     .child(caption("Extract", p))
-                    .child(self.extract_scope(p, cx)),
+                    .child(if archive.is_some() {
+                        self.extract_scope(p, cx).into_any_element()
+                    } else {
+                        div().child("All items").into_any_element()
+                    }),
             )
             .child(
                 div()
@@ -685,8 +704,12 @@ impl Browser {
                         "extract-strip-top",
                         "Drop a duplicate top folder",
                         d.single_top && d.preferences.strip_top_directory,
-                        (!d.single_top)
-                            .then_some("The archive does not have a single top-level folder."),
+                        if archive.is_none() {
+                            Some("Unlock the headers to check the top-level folder.")
+                        } else {
+                            (!d.single_top)
+                                .then_some("The archive does not have a single top-level folder.")
+                        },
                         p,
                         cx,
                         |this, _, cx| {
@@ -722,11 +745,17 @@ impl Browser {
                             .items_center()
                             .gap(px(8.))
                             .child("Delete archive afterwards")
-                            .child(if archive.multi_volume {
+                            .child(if temporary || archive.is_none_or(|archive| archive.is_split()) {
                                 widgets::unavailable(
                                     bb::button("extract-trash", "Never ▾", Button::Disabled, false, p),
                                     "Delete archive afterwards",
-                                    "Moving all parts of a multi-volume archive needs xc volume support.",
+                                    if temporary {
+                                        "The nested copy is cleaned up when xxtract closes."
+                                    } else if archive.is_none() {
+                                        "The archive is kept until it can be opened and checked."
+                                    } else {
+                                        "xxtract keeps every part of a split archive."
+                                    },
                                 ).into_any_element()
                             } else {
                                 div().w(px(156.)).child(d.trash_select.clone()).into_any_element()
@@ -734,7 +763,7 @@ impl Browser {
                     ),
             )
             .when(
-                archive.encrypted_headers || archive.encrypted_entries > 0,
+                archive.is_none_or(|archive| archive.encrypted_headers || archive.encrypted_entries > 0),
                 |el| {
                     el.child(
                         div()
@@ -746,27 +775,36 @@ impl Browser {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child("This archive is encrypted")
-                            .child(widgets::unavailable(
-                                bb::button(
-                                    "extract-password-unavailable",
-                                    "Password",
-                                    Button::Disabled,
-                                    false,
-                                    p,
-                                ),
-                                "Password",
-                                "Opening encrypted archives needs xc support (ENC-1).",
-                            )),
+                            .child("xxtract will ask for the password during extraction."),
                     )
                 },
             )
         } else {
+            let can_choose_folder = self.standalone_can_choose_stream_folder();
             right
                 .child(caption("Output", p))
                 .child(div().text_color(p.text_secondary).child(
                     "This stream decompresses to one file. The compressed source stays in place.",
                 ))
+                .when(can_choose_folder, |right| {
+                    right.child(checkbox(
+                        "extract-archive-folder",
+                        "Put each input in its own folder",
+                        d.preferences.archive_folder,
+                        None,
+                        p,
+                        cx,
+                        |this, _, cx| {
+                            if let Some(dialog) = &mut this.extract_dialog {
+                                dialog.preferences.archive_folder =
+                                    !dialog.preferences.archive_folder;
+                                dialog.replace_stream_output = false;
+                                dialog.error = None;
+                                this.inspect_destination(false, cx);
+                            }
+                        },
+                    ))
+                })
                 .when(d.stream_output_exists, |d| {
                     d.child(
                         div()
@@ -774,21 +812,26 @@ impl Browser {
                             .child("The output already exists."),
                     )
                 })
-                .child(checkbox(
-                    "stream-replace-output",
-                    "Replace the existing file",
-                    d.replace_stream_output,
-                    None,
-                    p,
-                    cx,
-                    |this, _, cx| {
-                        if let Some(dialog) = &mut this.extract_dialog {
-                            dialog.replace_stream_output = !dialog.replace_stream_output;
-                            dialog.error = None;
-                            cx.notify();
-                        }
+                .when(
+                    !can_choose_folder || !d.preferences.archive_folder,
+                    |right| {
+                        right.child(checkbox(
+                            "stream-replace-output",
+                            "Replace the existing file",
+                            d.replace_stream_output,
+                            None,
+                            p,
+                            cx,
+                            |this, _, cx| {
+                                if let Some(dialog) = &mut this.extract_dialog {
+                                    dialog.replace_stream_output = !dialog.replace_stream_output;
+                                    dialog.error = None;
+                                    cx.notify();
+                                }
+                            },
+                        ))
                     },
-                ))
+                )
         };
         let form = div()
             .size_full()
@@ -838,7 +881,10 @@ impl Browser {
                     ))
                     .child(div().flex_1())
                     .child(
-                        line_text(format!("→ {}", display_path(preview)))
+                        line_text(format!("→ {preview_path}"))
+                            .id("extract-output-preview")
+                            .role(Role::Status)
+                            .aria_label(format!("Output path {preview_path}"))
                             .font_family(p.mono)
                             .text_color(p.text_dim),
                     )

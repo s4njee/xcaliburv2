@@ -1,10 +1,14 @@
 //! Local extraction destinations. Call these functions off the UI thread.
 
 use std::{
-    env, fs, io,
-    os::unix::ffi::OsStringExt,
+    env,
+    ffi::OsStr,
+    fs, io,
     path::{Component, Path, PathBuf},
 };
+
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStringExt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Space {
@@ -17,7 +21,8 @@ pub struct DestinationRoot {
     pub space: Option<Space>,
 }
 
-fn filesystem_space(path: &Path) -> rustix::io::Result<Space> {
+#[cfg(unix)]
+fn filesystem_space(path: &Path) -> io::Result<Space> {
     let stats = rustix::fs::statvfs(path)?;
     Ok(Space {
         free: stats.f_bavail.saturating_mul(stats.f_frsize),
@@ -25,11 +30,33 @@ fn filesystem_space(path: &Path) -> rustix::io::Result<Space> {
     })
 }
 
+#[cfg(windows)]
+fn filesystem_space(path: &Path) -> io::Result<Space> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path = crate::filesystem::wide_path(path)?;
+    let mut free = 0;
+    let mut total = 0;
+    // SAFETY: path is nul-terminated and both output pointers are valid.
+    let status =
+        unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    if status == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Space { free, total })
+}
+
 pub fn space_for(path: &Path) -> Option<Space> {
     for parent in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
         match filesystem_space(parent) {
             Ok(space) => return Some(space),
-            Err(rustix::io::Errno::NOENT) => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
             Err(_) => return None,
         }
     }
@@ -52,6 +79,17 @@ pub fn children(parent: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 pub fn local_roots() -> Vec<DestinationRoot> {
+    roots()
+        .into_iter()
+        .map(|path| DestinationRoot {
+            space: filesystem_space(&path).ok(),
+            path,
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(home) = env::var_os("HOME")
         .map(PathBuf::from)
@@ -63,9 +101,9 @@ pub fn local_roots() -> Vec<DestinationRoot> {
         roots.push(PathBuf::from("/"));
     }
     // Volumes other than the startup disk, which is a link to `/` here.
-    if cfg!(target_os = "macos") {
-        roots.extend(children(Path::new("/Volumes")).unwrap_or_default());
-    }
+    #[cfg(target_os = "macos")]
+    roots.extend(children(Path::new("/Volumes")).unwrap_or_default());
+    #[cfg(target_os = "linux")]
     if let Ok(mounts) = fs::read("/proc/self/mountinfo") {
         for mount in mounts.split(|byte| *byte == b'\n') {
             if let Some(path) = mount.split(|byte| *byte == b' ').nth(4) {
@@ -81,12 +119,24 @@ pub fn local_roots() -> Vec<DestinationRoot> {
         }
     }
     roots
+}
+
+#[cfg(windows)]
+fn roots() -> Vec<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+    let mut roots: Vec<_> = env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_dir())
         .into_iter()
-        .map(|path| DestinationRoot {
-            space: filesystem_space(&path).ok(),
-            path,
-        })
-        .collect()
+        .collect();
+    // SAFETY: GetLogicalDrives has no arguments and returns a drive-letter bitmask.
+    let drives = unsafe { GetLogicalDrives() };
+    roots.extend(
+        (b'A'..=b'Z')
+            .filter(|&letter| drives & (1 << (letter - b'A')) != 0)
+            .map(|letter| PathBuf::from(format!("{}:\\", char::from(letter)))),
+    );
+    roots
 }
 
 pub fn new_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
@@ -94,6 +144,7 @@ pub fn new_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
     if !matches!(parts.next(), Some(Component::Normal(component)) if component == name)
         || parts.next().is_some()
         || name.chars().any(char::is_control)
+        || !crate::native_path::valid_filename(OsStr::new(name))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -105,6 +156,7 @@ pub fn new_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(target_os = "linux")]
 fn unescape_mount(mut raw: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(raw.len());
     while let Some((&byte, remaining)) = raw.split_first() {
@@ -131,10 +183,22 @@ fn destination_estimates_and_new_folder_names() {
     assert_eq!(children(dir.path()).unwrap(), vec![folder.clone()]);
     assert!(space_for(&folder.join("not-created")).is_some());
     assert!(new_folder(dir.path(), "../outside").is_err());
+    #[cfg(target_os = "linux")]
     assert_eq!(unescape_mount(br"/mnt/Photo\040Disk"), b"/mnt/Photo Disk");
+    #[cfg(unix)]
     assert!(
         local_roots()
             .iter()
             .any(|root| root.path == Path::new("/") && root.space.is_some())
     );
+    #[cfg(windows)]
+    {
+        assert!(new_folder(dir.path(), "CON.txt").is_err());
+        assert!(new_folder(dir.path(), "name.").is_err());
+        assert!(
+            local_roots()
+                .iter()
+                .any(|root| root.path.has_root() && root.space.is_some())
+        );
+    }
 }

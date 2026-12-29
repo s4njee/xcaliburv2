@@ -7,6 +7,7 @@ use super::{
     Extract, Ledger, Outcome, Request, Selected, Selection, extract_into, restore_selection,
 };
 use crate::entry::{self, Entry, Extractor, Kind};
+use crate::platform::{self, FileReadAt, Metadata, MetadataExt};
 use crate::progress::{Phase, Progress};
 use crate::questions::{self, Asker, Conflict, FileKind, FileState, OnConflict, Snapshot};
 use crate::{Error, ErrorKind, ErrorReport, Result, archive};
@@ -14,10 +15,10 @@ use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -218,15 +219,17 @@ impl ExtractPlan {
                 "preflight needs a regular archive file",
             ));
         }
-        let mut archive = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NONBLOCK);
+        let mut archive = options
             .open(&extract.archive)
             .map_err(|error| Error::io(error, "opening", &extract.archive))?;
         if crate::browse::volumes::Volumes::find(&extract.archive)?.is_some() {
             archive = crate::browse::volumes::open(&extract.archive)?;
         }
-        let original = archive.metadata()?;
+        let original = platform::file_metadata(&archive)?;
         if !original.is_file() {
             return Err(Error::invalid_request(
                 "preflight needs a regular archive file",
@@ -307,7 +310,7 @@ impl ExtractPlan {
             (base, DestinationChoice::Explicit)
         };
         let (_, available_at) = locate(&destination)?;
-        let stats = rustix::fs::statvfs(&available_at).map_err(io::Error::from)?;
+        let available_bytes = super::limits::free_bytes_at(&available_at)?;
         let mut inspector = Inspector::new(
             &destination,
             &mut observed,
@@ -372,7 +375,7 @@ impl ExtractPlan {
             write_bytes,
             staging_bytes,
             required_bytes: write_bytes,
-            available_bytes: stats.f_bavail.saturating_mul(stats.f_frsize),
+            available_bytes,
             omitted_metadata,
         };
         match &mut request {
@@ -483,7 +486,7 @@ fn extraction(request: &Request) -> &Extract {
 }
 
 fn distinguish_source(archive: &File, original: &Metadata) -> Result<()> {
-    if !entry::unchanged_file(original, &archive.metadata()?) {
+    if !entry::unchanged_file(original, &platform::file_metadata(archive)?) {
         return Err(Error::source_changed(
             "archive changed since preflight started",
         ));
@@ -561,7 +564,7 @@ impl Observed {
     fn snapshot(&self, path: &Path) -> Result<Option<Snapshot>> {
         let metadata = match self.relative(path) {
             Some(relative) => self.root.symlink_metadata(relative),
-            None => fs::symlink_metadata(path).map(cap_std::fs::Metadata::from_just_metadata),
+            None => platform::cap_metadata(path, false),
         };
         Snapshot::from_metadata(metadata, path)
     }
@@ -675,7 +678,7 @@ pub fn archive_stem(archive_path: &Path) -> OsString {
     let Some(name) = archive.file_name() else {
         return "archive".into();
     };
-    let bytes = name.as_bytes();
+    let bytes = name.as_encoded_bytes();
     let valid = |name: &OsStr| !name.is_empty() && name != "." && name != "..";
     super::capabilities::formats()
         .into_iter()
@@ -683,8 +686,12 @@ pub fn archive_stem(archive_path: &Path) -> OsString {
         .filter_map(|suffix| {
             let at = bytes.len().checked_sub(suffix.len())?;
             let (stem, ending) = bytes.split_at(at);
-            let stem = OsStr::from_bytes(stem);
-            (ending.eq_ignore_ascii_case(suffix.as_bytes()) && valid(stem)).then_some(stem)
+            if !ending.eq_ignore_ascii_case(suffix.as_bytes()) {
+                return None;
+            }
+            // SAFETY: the ASCII suffix starts at a boundary of this encoded OsStr.
+            let stem = unsafe { OsStr::from_encoded_bytes_unchecked(stem) };
+            valid(stem).then_some(stem)
         })
         .min_by_key(|stem| stem.len())
         .or_else(|| archive.file_stem().filter(|stem| valid(stem)))

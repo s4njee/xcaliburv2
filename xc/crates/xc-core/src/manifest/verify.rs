@@ -9,6 +9,7 @@ use crate::browse::VerificationReader;
 use crate::browse::source::{Cursor, FileSource, Source};
 use crate::codec::Filter;
 use crate::error::{Error, ErrorKind, Result};
+use crate::platform::file_metadata;
 use crate::progress::{Phase, Progress};
 use crate::stream::tap::TapWriter;
 use crate::{entry, tarball};
@@ -105,13 +106,13 @@ pub fn verify(
     if super::sealed::is_sealed(file)? {
         return verify_sealed(file, sidecar, members, progress);
     }
-    let before = file.metadata()?;
+    let before = file_metadata(file)?;
     if !before.is_file() {
         return Err(Error::invalid_request(
             "verification needs a regular archive file",
         ));
     }
-    let sidecar_before = sidecar.as_ref().map(File::metadata).transpose()?;
+    let sidecar_before = sidecar.as_ref().map(file_metadata).transpose()?;
     let mut declared = sidecar
         .as_ref()
         .map(|file| Reader::new(BufReader::new(file)))
@@ -180,11 +181,11 @@ pub fn verify(
     } else {
         None
     };
-    if !entry::unchanged_file(&before, &file.metadata()?) {
+    if !entry::unchanged_file(&before, &file_metadata(file)?) {
         return Err(Error::source_changed("archive changed during verification"));
     }
     if let Some((sidecar, before)) = sidecar.as_ref().zip(sidecar_before)
-        && !entry::unchanged_file(&before, &sidecar.metadata()?)
+        && !entry::unchanged_file(&before, &file_metadata(sidecar)?)
     {
         return Err(Error::source_changed(
             "manifest changed during verification",
@@ -223,7 +224,7 @@ fn verify_sealed(
     members: bool,
     progress: &Progress,
 ) -> Result<Option<Verification>> {
-    let before = file.metadata()?;
+    let before = file_metadata(file)?;
     if !before.is_file() {
         return Err(Error::invalid_request(
             "verification needs a regular archive file",
@@ -231,7 +232,7 @@ fn verify_sealed(
     }
     let outer = match &sidecar {
         Some(sidecar) => {
-            let before_sidecar = sidecar.metadata()?;
+            let before_sidecar = file_metadata(sidecar)?;
             let header = Reader::new(BufReader::new(sidecar))?.header().clone();
             super::check_key(&header.algorithms, None)?;
             let len = before.len();
@@ -240,7 +241,7 @@ fn verify_sealed(
             let mut input = &*file;
             input.rewind()?;
             let check = check_archive(input, &header, None, (len, layout_error), progress)?;
-            if !entry::unchanged_file(&before_sidecar, &sidecar.metadata()?) {
+            if !entry::unchanged_file(&before_sidecar, &file_metadata(sidecar)?) {
                 return Err(Error::source_changed(
                     "manifest changed during verification",
                 ));
@@ -282,7 +283,7 @@ fn verify_sealed(
     } else {
         None
     };
-    if !entry::unchanged_file(&before, &file.metadata()?) {
+    if !entry::unchanged_file(&before, &file_metadata(file)?) {
         return Err(Error::source_changed("archive changed during verification"));
     }
     let (inner, members) = members.unzip();

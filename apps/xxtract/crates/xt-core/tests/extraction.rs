@@ -1,10 +1,8 @@
+use std::{ffi::OsString, thread};
 use std::{
-    ffi::OsString,
     fs,
     io::Cursor,
-    os::unix::{ffi::OsStringExt, fs::symlink},
     path::{Path, PathBuf},
-    thread,
 };
 
 use xt_core::{
@@ -32,6 +30,30 @@ fn archive(path: &Path, entries: &[&str]) {
 }
 
 #[test]
+fn a_blocked_destination_names_the_path_and_keeps_the_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("photos.tar");
+    archive(&source, &["payload.txt"]);
+    let destination = dir.path().join("existing-file");
+    fs::write(&destination, b"keep me").unwrap();
+    let options = ExtractOptions {
+        destination: destination.clone(),
+        members: Members::All,
+        conflicts: OnConflict::Ask,
+        archive_folder: true,
+        strip_top_directory: false,
+    };
+    let error = options
+        .plan_locked(&source)
+        .unwrap()
+        .prepare_reserved()
+        .unwrap_err();
+    assert!(error.to_string().contains(&*destination.to_string_lossy()));
+    assert!(error.to_string().contains("choose another destination"));
+    assert_eq!(fs::read(&destination).unwrap(), b"keep me");
+}
+
+#[test]
 fn real_noninteractive_conflict_policies_keep_or_replace_the_expected_file() {
     use std::{
         fs::FileTimes,
@@ -51,7 +73,9 @@ fn real_noninteractive_conflict_policies_keep_or_replace_the_expected_file() {
         fs::create_dir(&output).unwrap();
         let existing = output.join("record.txt");
         fs::write(&existing, "original").unwrap();
-        fs::File::open(&existing)
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&existing)
             .unwrap()
             .set_times(
                 FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(existing_mtime)),
@@ -131,6 +155,50 @@ fn extract_here_handles_single_root_multiple_roots_one_file_and_empty() {
 }
 
 #[test]
+fn named_folder_preserves_single_archive_root_and_reserves_numbered_siblings() {
+    use xt_core::engine::{archive::Format, codec::Filter, job::Create};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("inputs/src");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.txt"), b"src/a.txt").unwrap();
+    let path = dir.path().join("Photos.TAR.GZ");
+    let result = Engine::new().run(Request::Create(Create {
+        archive: path.clone(),
+        sources: vec![root],
+        format: Some(Format::Tar(Filter::Gzip)),
+        level: None,
+        overwrite: false,
+    }));
+    assert_eq!(result.status, Status::Succeeded, "{:?}", result.error);
+
+    let existing = dir.path().join("Photos");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("sentinel.txt"), b"keep").unwrap();
+    let session = ArchiveSession::open(&path).unwrap();
+    let plan = || {
+        ExtractOptions::beside_in_archive_folder(&session)
+            .plan(&session)
+            .unwrap()
+    };
+    let output = dir.path().join("Photos (2)");
+    assert_eq!(plan().preview_destination().unwrap(), output);
+    assert!(!output.exists());
+    let result = Engine::new()
+        .start(plan().prepare().unwrap())
+        .unwrap()
+        .wait();
+    assert_eq!(result.status, Status::Succeeded, "{:?}", result.error);
+    assert_eq!(fs::read(output.join("src/a.txt")).unwrap(), b"src/a.txt");
+    assert_eq!(fs::read(existing.join("sentinel.txt")).unwrap(), b"keep");
+    assert!(path.is_file());
+    assert_eq!(
+        plan().preview_destination().unwrap(),
+        dir.path().join("Photos (3)")
+    );
+}
+
+#[test]
 fn selected_extract_and_conflict_modes_map_without_silent_fallbacks() {
     let dir = tempfile::tempdir().unwrap();
     let filename = dir.path().join("photos.tar");
@@ -194,21 +262,30 @@ fn selected_extract_and_conflict_modes_map_without_silent_fallbacks() {
 
 #[test]
 #[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
-fn collision_proof_does_not_follow_dangling_links_or_recode_raw_names() {
+fn collision_proof_preserves_native_names_and_reserves_unique_wrappers() {
     let dir = tempfile::tempdir().unwrap();
-    let filename = dir
-        .path()
-        .join(OsString::from_vec(b"photos-\xff.tar".to_vec()));
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(b"photos-\xff".into())
+    };
+    #[cfg(windows)]
+    let name = OsString::from("photos-é");
+    let child = |suffix: &str| {
+        let mut name = name.clone();
+        name.push(suffix);
+        dir.path().join(name)
+    };
+    let filename = child(".tar");
     archive(&filename, &["one.txt"]);
     let session = ArchiveSession::open(&filename).unwrap();
-    let child = |suffix: &[u8]| {
-        dir.path()
-            .join(OsString::from_vec([b"photos-\xff", suffix].concat()))
-    };
-    symlink(dir.path().join("uncreated-target"), child(b"")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path().join("uncreated-target"), child("")).unwrap();
+    #[cfg(windows)]
+    fs::write(child(""), b"unrelated data").unwrap();
     let plan = || ExtractOptions::here(&session).plan(&session).unwrap();
-    assert_eq!(plan().preview_destination().unwrap(), child(b" (2)"));
-    assert!(!child(b" (2)").exists());
+    assert_eq!(plan().preview_destination().unwrap(), child(" (2)"));
+    assert!(!child(" (2)").exists());
     let prepare = || {
         let Request::Extract(request) = plan().prepare().unwrap() else {
             unreachable!()
@@ -220,7 +297,7 @@ fn collision_proof_does_not_follow_dangling_links_or_recode_raw_names() {
         [prepare(), other.join().unwrap()]
     });
     reserved.sort_unstable();
-    assert_eq!(reserved, [child(b" (2)"), child(b" (3)")]);
+    assert_eq!(reserved, [child(" (2)"), child(" (3)")]);
     assert!(reserved.iter().all(|path| path.is_dir()));
     assert!(!dir.path().join("uncreated-target").exists());
 }

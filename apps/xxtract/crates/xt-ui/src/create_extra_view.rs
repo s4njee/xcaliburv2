@@ -1,14 +1,17 @@
 //! Add's Advanced, Encryption, Comment and profile-name surfaces.
 
 use gpui::{AnyElement, Context, Div, IntoElement, Role, div, prelude::*};
-use xt_core::engine::questions::Secret;
+use xt_core::{
+    engine::{archive::Format, capabilities::Solid, questions::Secret},
+    fmt,
+};
 
 use crate::{
     bb::{self, Button, Progress, ProgressStyle},
     browser::Browser,
     chrome,
-    create_ui::{AddPage, ProfileName},
-    create_view::{disabled_button, disabled_value, section},
+    create_ui::{AddPage, CreateDialog, ProfileName},
+    create_view::{disabled_button, disabled_value, section, segment, segments},
     extract_view::{button, caption, checkbox, footer, modal_frame, title_bar},
     scale::px,
     theme::Palette,
@@ -18,14 +21,14 @@ use crate::{
 impl Browser {
     pub(crate) fn create_extra_page(
         &self,
-        page: AddPage,
+        dialog: &CreateDialog,
         p: Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        match page {
+        match dialog.page {
             AddPage::General => gpui::Empty.into_any_element(),
-            AddPage::Advanced => advanced(p, cx),
-            AddPage::Encryption => encryption(p, cx),
+            AddPage::Advanced => advanced(dialog, p, cx),
+            AddPage::Encryption => encryption(dialog, p, cx),
             AddPage::Comment => comment(p),
         }
     }
@@ -49,7 +52,7 @@ impl Browser {
         let content = div().size_full().flex().flex_col()
             .child(title_bar(title.into(), "", close, p))
             .child(div().flex_1().p(px(18.)).flex().flex_col().gap(px(8.))
-                .child("Save the format, compression level, and verification choices. Paths are not saved.")
+                .child("Reuse the format, compression settings, and verification choices in a new archive.")
                 .child(section("Profile name", p).child(div().id("create-profile-name")
                     .debug_selector(|| "create-profile-name".into()).child(d.field.clone())))
                 .when_some(d.error.as_deref(), |view, error| view.child(div().id("profile-save-error")
@@ -164,16 +167,137 @@ fn blocked_text(
     .into_any_element()
 }
 
-fn advanced(p: Palette, cx: &Context<Browser>) -> AnyElement {
+fn advanced_compression(d: &CreateDialog, p: Palette, cx: &Context<Browser>) -> Div {
+    let block = card("Compression", p);
+    let Some(support) = d.support() else {
+        return block;
+    };
+    let solid = if support.solid == Solid::Always {
+        "Solid"
+    } else {
+        "Non-solid"
+    };
+    let methods = if support.methods.len() > 1 {
+        section("Method", p).child(
+            segments("Compression method", p).children(
+                std::iter::once(None)
+                    .chain(support.methods.iter().cloned().map(Some))
+                    .map(|method| {
+                        let mut next = d.tuning.clone();
+                        next.method = method.clone();
+                        segment(
+                            "create-method",
+                            method.clone().unwrap_or_else(|| "Auto".into()),
+                            d.tuning.method == method,
+                            None,
+                            p,
+                            cx,
+                            move |this, _, cx| this.set_create_tuning(next.clone(), cx),
+                        )
+                    }),
+            ),
+        )
+    } else {
+        let method = support.methods.first().map_or("Stored", String::as_str);
+        inline_value(
+            "Method",
+            method,
+            "The archive format determines the method.",
+            p,
+        )
+    };
+    let dictionary = if let Some(range) = support.create_dictionary_bytes() {
+        let mut sizes: Vec<_> = [4096, 1 << 20, 8 << 20, 16 << 20, 32 << 20, 64 << 20]
+            .into_iter()
+            .chain(d.tuning.dictionary_bytes)
+            .filter(|size| range.contains(size))
+            .collect();
+        sizes.sort_unstable();
+        sizes.dedup();
+        section("Dictionary memory", p).child(
+            segments("Dictionary memory choices", p).children(
+                std::iter::once(None)
+                    .chain(sizes.into_iter().map(Some))
+                    .map(|size| {
+                        let mut next = d.tuning.clone();
+                        next.dictionary_bytes = size;
+                        segment(
+                            "create-dictionary",
+                            size.map_or_else(|| "Auto".into(), |bytes| fmt::size(u64::from(bytes))),
+                            d.tuning.dictionary_bytes == size,
+                            (size.is_some() && d.tuning.threads.is_some())
+                                .then(|| "Set CPU threads to Auto to choose a dictionary.".into()),
+                            p,
+                            cx,
+                            move |this, _, cx| this.set_create_tuning(next.clone(), cx),
+                        )
+                    }),
+            ),
+        )
+    } else {
+        inline_value(
+            "Dictionary memory",
+            "Engine default",
+            "This encoder does not offer a dictionary size.",
+            p,
+        )
+    };
+    let threads = if support.create_thread_limit() {
+        let mut limits: Vec<_> = [1, 2, 4, 8, 16, 32]
+            .into_iter()
+            .chain(d.tuning.threads)
+            .collect();
+        limits.sort_unstable();
+        limits.dedup();
+        section("CPU thread limit", p).child(
+            segments("CPU thread choices", p).children(
+                std::iter::once(None)
+                    .chain(limits.into_iter().map(Some))
+                    .map(|limit| {
+                        let mut next = d.tuning.clone();
+                        next.threads = limit;
+                        segment(
+                            "create-threads",
+                            limit.map_or_else(|| "Auto".into(), |count| count.to_string()),
+                            d.tuning.threads == limit,
+                            (limit.is_some() && d.tuning.dictionary_bytes.is_some()).then(|| {
+                                "Set dictionary memory to Auto to choose a thread limit.".into()
+                            }),
+                            p,
+                            cx,
+                            move |this, _, cx| this.set_create_tuning(next.clone(), cx),
+                        )
+                    }),
+            ),
+        )
+    } else {
+        inline_value(
+            "CPU thread limit",
+            "Engine default",
+            "This encoder does not accept a thread limit.",
+            p,
+        )
+    };
+    block
+        .child(methods)
+        .child(inline_value(
+            "Solid mode",
+            solid,
+            "The archive format determines solid mode.",
+            p,
+        ))
+        .child(dictionary)
+        .child(threads)
+}
+
+fn advanced(d: &CreateDialog, p: Palette, cx: &Context<Browser>) -> AnyElement {
     let note = |message: &'static str| {
         div()
             .text_size(px(11.))
             .text_color(p.text_dim)
             .child(message)
     };
-    div()
-        .id("create-advanced")
-        .debug_selector(|| "create-advanced".into())
+    let other = div()
         .flex()
         .gap(px(24.))
         .child(
@@ -229,13 +353,14 @@ fn advanced(p: Palette, cx: &Context<Browser>) -> AnyElement {
                             p,
                             cx,
                         ))
-                        .child(unavailable_check(
-                            "create-volume-names",
-                            "Name volumes .7z.001, .7z.002…",
-                            "Writing multi-volume archives requires xc FMT-1.",
-                            p,
-                            cx,
-                        )),
+                        .when(d.support().is_some_and(|support| support.create_volumes()), |card| {
+                            card.child(inline_value(
+                                "Volume filenames",
+                                ".001, .002…",
+                                "Choose a new archive name on a drive that supports recovery journals.",
+                                p,
+                            ))
+                        }),
                 )
                 .child(
                     card("Running", p)
@@ -252,28 +377,133 @@ fn advanced(p: Palette, cx: &Context<Browser>) -> AnyElement {
                             p,
                         )),
                 ),
-        )
+        );
+    div()
+        .id("create-advanced")
+        .debug_selector(|| "create-advanced".into())
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(advanced_compression(d, p, cx))
+        .child(other)
         .into_any_element()
 }
 
-fn encryption(p: Palette, cx: &Context<Browser>) -> AnyElement {
-    const REASON: &str = "Writing encrypted archives requires xc ENC-2.";
-    let secret_field = |label, id| {
-        section(label, p).child(blocked_text(id, label, Role::PasswordInput, REASON, 28., p))
+fn encryption(d: &CreateDialog, p: Palette, cx: &Context<Browser>) -> AnyElement {
+    let unavailable = d.encryption_unavailable();
+    let enabled = d.encryption.is_some();
+    let field_reason = unavailable.unwrap_or("Enable archive encryption to enter a password.");
+    let fields = d.encryption.as_ref().filter(|_| unavailable.is_none());
+    let names_encrypted = d.format == Format::SevenZip;
+    let detail = if let Some(reason) = unavailable {
+        reason
+    } else if names_encrypted {
+        "7z encrypts file contents and names. A password is required to list the archive."
+    } else {
+        "ZIP encrypts file contents. File names, sizes, and timestamps stay visible. For sharing with 7-Zip on Windows, use an ASCII password for ZIP or choose 7z."
     };
-    div().id("create-encryption").debug_selector(|| "create-encryption".into()).flex().gap(px(24.))
-        .child(column()
-            .child(secret_field("Password", "create-password"))
-            .child(secret_field("Confirm password", "create-confirm-password"))
-            .child(strength_meter(None, p))
-            .child(unavailable_check("create-reveal-password", "Show password", REASON, p, cx)))
-        .child(column()
-            .child(section("Method", p).child(disabled_value("Encryption method", "—", REASON, p)))
-            .child(unavailable_check("create-encrypt-names", "Encrypt file names", REASON, p, cx))
-            .child(unavailable_check("create-save-password", "Save password to keyring", REASON, p, cx))
-            .child(div().p(px(12.)).bg(p.bg_chrome).border_1().border_color(p.border_default)
-                .rounded(px(p.radius_card)).text_color(p.text_secondary)
-                .child("This engine cannot write encrypted archives. The password fields are inactive.")))
+    let secret_field = |label, id| {
+        section(label, p).child(blocked_text(
+            id,
+            label,
+            Role::PasswordInput,
+            field_reason,
+            28.,
+            p,
+        ))
+    };
+    div()
+        .id("create-encryption")
+        .debug_selector(|| "create-encryption".into())
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(checkbox(
+            "create-enable-encryption",
+            "Encrypt archive",
+            enabled,
+            if d.checking {
+                Some("Creation is being prepared.")
+            } else if !enabled {
+                unavailable
+            } else {
+                None
+            },
+            p,
+            cx,
+            |this, window, cx| this.toggle_create_encryption(window, cx),
+        ))
+        .child(
+            div()
+                .flex()
+                .gap(px(24.))
+                .child(
+                    column()
+                        .child(fields.map_or_else(
+                            || secret_field("Password", "create-password").into_any_element(),
+                            |fields| fields.password.clone().into_any_element(),
+                        ))
+                        .child(fields.map_or_else(
+                            || {
+                                secret_field("Confirm password", "create-confirm-password")
+                                    .into_any_element()
+                            },
+                            |fields| fields.confirmation.clone().into_any_element(),
+                        ))
+                        .child(strength_meter(
+                            fields.map(|fields| fields.password.read(cx).secret()),
+                            p,
+                        ))
+                        .child(checkbox(
+                            "create-reveal-password",
+                            "Show password",
+                            fields.is_some_and(|fields| fields.password.read(cx).revealed()),
+                            fields.is_none().then_some(field_reason),
+                            p,
+                            cx,
+                            |this, _, cx| this.toggle_create_password_visibility(cx),
+                        )),
+                )
+                .child(
+                    column()
+                        .child(section("Method", p).child(disabled_value(
+                            "Encryption method",
+                            if unavailable.is_none() {
+                                "AES-256"
+                            } else {
+                                "—"
+                            },
+                            "xc uses AES-256 for password-protected archives.",
+                            p,
+                        )))
+                        .child(checkbox(
+                            "create-encrypt-names",
+                            "Encrypt file names",
+                            enabled && names_encrypted && unavailable.is_none(),
+                            Some(detail),
+                            p,
+                            cx,
+                            |_, _, _| {},
+                        ))
+                        .child(unavailable_check(
+                            "create-save-password",
+                            "Save password to keyring",
+                            "Passwords entered here are used for this archive only.",
+                            p,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .p(px(12.))
+                                .bg(p.bg_chrome)
+                                .border_1()
+                                .border_color(p.border_default)
+                                .rounded(px(p.radius_card))
+                                .text_color(p.text_secondary)
+                                .child(detail.to_owned()),
+                        ),
+                ),
+        )
         .into_any_element()
 }
 

@@ -19,6 +19,7 @@ use crate::{
 
 pub(crate) struct ConvertDialog {
     pub(crate) source: PathBuf,
+    default_path: PathBuf,
     name: String,
     pub(crate) path: PathBuf,
     pub(crate) field: Entity<TextField>,
@@ -91,7 +92,15 @@ impl Browser {
         } else {
             Format::Zip
         };
-        let path = with_format(&source, format);
+        let default_path = tab.nested.as_ref().map_or_else(
+            || source.clone(),
+            |nested| {
+                nested
+                    .destination
+                    .join(source.file_name().unwrap_or(source.as_os_str()))
+            },
+        );
+        let path = with_format(&default_path, format);
         let label = display_path(&path);
         let field = cx.new(|cx| {
             let mut field = TextField::new(cx).with_label("Output archive");
@@ -114,6 +123,7 @@ impl Browser {
         });
         self.convert_dialog = Some(ConvertDialog {
             source,
+            default_path,
             name,
             path,
             field: field.clone(),
@@ -189,7 +199,7 @@ impl Browser {
         let basis = if d.path.file_name().is_some() {
             &d.path
         } else {
-            &d.source
+            &d.default_path
         };
         let path = with_format(basis, format);
         d.format = format;
@@ -225,18 +235,24 @@ impl Browser {
                     };
                     let parent = path.parent().unwrap_or(Path::new(""));
                     let dir = std::path::absolute(parent);
-                    let name = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .map(str::to_owned);
+                    let name = path.file_name().map(std::ffi::OsStr::to_owned);
                     (dir, name)
                 })
                 .await;
-            let chosen = match dir {
+            let chosen: gpui::Result<Option<PathBuf>> = match dir {
+                #[cfg(any(not(windows), test))]
                 Ok(dir) => cx
-                    .update(|cx| cx.prompt_for_new_path(&dir, name.as_deref()))
+                    .update(|cx| {
+                        cx.prompt_for_new_path(
+                            &dir,
+                            name.as_deref().and_then(std::ffi::OsStr::to_str),
+                        )
+                    })
                     .await
                     .unwrap_or(Ok(None)),
+                #[cfg(all(windows, not(test)))]
+                Ok(dir) => crate::chooser::save_at(&dir, name.as_deref())
+                    .map_err(|error| std::io::Error::other(error.to_string()).into()),
                 Err(err) => Err(err.into()),
             };
             let _ = this.update(cx, |this, cx| {

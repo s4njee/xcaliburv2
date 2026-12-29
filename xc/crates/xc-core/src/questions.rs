@@ -68,7 +68,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 #[cfg(test)]
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -628,6 +627,9 @@ impl Snapshot {
         metadata: std::io::Result<cap_std::fs::Metadata>,
         path: &Path,
     ) -> Result<Option<Self>> {
+        #[cfg(windows)]
+        use crate::platform::MetadataExt;
+        #[cfg(unix)]
         use cap_std::fs::MetadataExt;
         match metadata {
             Ok(meta) => {
@@ -666,7 +668,7 @@ pub(crate) fn keep_both_name(
     mut occupied: impl FnMut(&Path) -> Result<bool>,
 ) -> Result<PathBuf> {
     let parent = path.parent().unwrap_or(Path::new(""));
-    let name = path.file_name().unwrap_or_default().as_bytes();
+    let name = path.file_name().unwrap_or_default().as_encoded_bytes();
     // Keep the extension of a file such as `photo.jpg`, but not of a name
     // that only starts with a dot.
     let (stem, extension) = match name.iter().rposition(|&byte| byte == b'.') {
@@ -675,9 +677,11 @@ pub(crate) fn keep_both_name(
     };
     for n in first.. {
         crate::check_interrupt()?;
-        let mut name = std::ffi::OsStr::from_bytes(stem).to_owned();
+        // SAFETY: stem and extension are split from an encoded OsStr at an ASCII boundary.
+        let mut name =
+            unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(stem) }.to_os_string();
         name.push(format!(" ({n})"));
-        name.push(std::ffi::OsStr::from_bytes(extension));
+        name.push(unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(extension) });
         let candidate = parent.join(name);
         if !occupied(&candidate)? {
             return Ok(candidate);

@@ -24,10 +24,14 @@ use xt_core::{
         cancel::{self, CancelToken},
         questions::OnConflict,
     },
-    extraction::{DestinationReservation, ExtractOptions, Members},
+    extraction::{
+        DestinationReservation, ExtractOptions, Members, preview_archive_folder,
+        reserve_archive_folder,
+    },
     fmt,
+    messages::destination_error,
     state::{ExtractPreferences, SavedTab},
-    stream::{CompressedStream, OpenedSource},
+    stream::CompressedStream,
     trash::TrashPolicy,
 };
 
@@ -54,7 +58,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
 pub(crate) const TRASH_CHOICES: [(TrashPolicy, &str, &str); 3] = [
     (TrashPolicy::Never, "never", "Never"),
     (TrashPolicy::Ask, "ask", "Ask"),
-    (TrashPolicy::Always, "always", "Always (to Trash)"),
+    (
+        TrashPolicy::Always,
+        "always",
+        if cfg!(windows) {
+            "Always (to Recycle Bin)"
+        } else {
+            "Always (to Trash)"
+        },
+    ),
 ];
 
 pub(crate) struct ExtractPreparation {
@@ -64,8 +76,32 @@ pub(crate) struct ExtractPreparation {
 
 pub(crate) type Prepared<T> = (T, Option<DestinationReservation>);
 
+#[derive(Clone)]
+pub(crate) enum ExtractSource {
+    Archive(Arc<ArchiveSession>),
+    Stream(CompressedStream),
+    Locked(PathBuf),
+}
+
+impl ExtractSource {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Archive(session) => &session.info.path,
+            Self::Stream(stream) => &stream.path,
+            Self::Locked(path) => path,
+        }
+    }
+
+    pub(crate) fn archive(&self) -> Option<&ArchiveSession> {
+        match self {
+            Self::Archive(session) => Some(session),
+            Self::Stream(_) | Self::Locked(_) => None,
+        }
+    }
+}
+
 pub(crate) struct ExtractDialog {
-    pub(crate) source: OpenedSource,
+    pub(crate) source: ExtractSource,
     pub(crate) name: String,
     view: Arc<View>,
     selection: Selection,
@@ -129,7 +165,8 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
         work: impl FnOnce() -> Result<Prepared<T>, String> + Send + 'static,
-        apply: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>, Result<T, String>) + 'static,
+        apply: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>, Result<Prepared<T>, String>)
+        + 'static,
     ) {
         debug_assert!(self.extract_preparation.is_none());
         let token = CancelToken::new();
@@ -150,10 +187,7 @@ impl Browser {
                     return;
                 }
                 this.extract_preparation = None;
-                let result = result
-                    .take()
-                    .expect("one preparation result")
-                    .map(|(value, _)| value);
+                let result = result.take().expect("one preparation result");
                 apply(this, window, cx, result);
                 if this.extract_dialog.is_none()
                     && this.jobs.shown.is_none()
@@ -178,7 +212,7 @@ impl Browser {
                     };
                     this.extract_dialog = None;
                     this.notice = Some("Extraction preparation cancelled.".into());
-                    if !this.cancel_desktop_preparation() {
+                    if !this.cancel_desktop_preparation(window, cx) {
                         this.restore_modal_focus(window, cx);
                     }
                     cx.notify();
@@ -271,7 +305,7 @@ impl Browser {
         let Some(tab) = self.tab() else { return };
         if let Some(stream) = tab.stream() {
             self.open_unselected_extract_options(
-                OpenedSource::Stream(stream.clone()),
+                ExtractSource::Stream(stream.clone()),
                 tab.name(),
                 None,
                 window,
@@ -294,9 +328,9 @@ impl Browser {
             .and_then(|_| tab.current())
             .map_or(selection.size, |row| row.size);
         self.show_extract_options(
-            OpenedSource::Archive(session),
+            ExtractSource::Archive(session),
             name,
-            None,
+            tab.nested.as_ref().map(|nested| nested.destination.clone()),
             view,
             selection,
             single,
@@ -308,7 +342,7 @@ impl Browser {
 
     pub(crate) fn open_unselected_extract_options(
         &mut self,
-        source: OpenedSource,
+        source: ExtractSource,
         name: String,
         destination: Option<PathBuf>,
         window: &mut Window,
@@ -333,7 +367,7 @@ impl Browser {
     )]
     fn show_extract_options(
         &mut self,
-        source: OpenedSource,
+        source: ExtractSource,
         name: String,
         destination: Option<PathBuf>,
         view: Arc<View>,
@@ -473,20 +507,35 @@ impl Browser {
         let Some(dialog) = self.extract_dialog.as_ref() else {
             return;
         };
+        #[cfg(all(any(target_os = "linux", windows), not(test)))]
         let folder = dialog.destination.clone();
         let dialog_id = dialog.field.entity_id();
         cx.spawn(async move |this, cx| {
-            let portal = if cfg!(any(test, target_os = "macos")) {
-                None
-            } else {
-                cx.background_spawn(
-                    async move { crate::chooser::destination_at(Some(folder)).await },
-                )
+            #[cfg(all(target_os = "linux", not(test)))]
+            let native = cx
+                .background_spawn(async move { crate::chooser::destination_at(Some(folder)).await })
                 .await
-                .ok()
-            };
-            let picked = if let Some(result) = portal {
+                .ok();
+            #[cfg(all(windows, not(test)))]
+            let native = crate::chooser::destination_at(&folder)
+                .inspect_err(
+                    |error| tracing::debug!(%error, "extraction folder chooser unavailable"),
+                )
+                .ok();
+            #[cfg(any(not(any(target_os = "linux", windows)), test))]
+            let native = None;
+            let picked = if let Some(result) = native {
                 result
+            } else if cfg!(all(windows, not(test))) {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(dialog) = this.extract_dialog.as_mut()
+                        && dialog.field.entity_id() == dialog_id
+                    {
+                        dialog.error = Some("Could not open the system folder chooser.".into());
+                        cx.notify();
+                    }
+                });
+                return;
             } else {
                 let prompt = cx.update(|cx| {
                     cx.prompt_for_paths(PathPromptOptions {
@@ -563,6 +612,7 @@ impl Browser {
     }
 
     pub(crate) fn inspect_destination(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        let can_choose_stream_folder = self.standalone_can_choose_stream_folder();
         let Some(dialog) = self.extract_dialog.as_mut() else {
             return;
         };
@@ -571,6 +621,7 @@ impl Browser {
         let identity = dialog.field.entity_id();
         let source = dialog.source.clone();
         let options = dialog.options();
+        let stream_folder = can_choose_stream_folder && options.archive_folder;
         dialog.preview = None;
         dialog.space = None;
         dialog.stream_output_exists = false;
@@ -584,17 +635,29 @@ impl Browser {
             let (preview, space, stream_output_exists) = cx
                 .background_spawn(async move {
                     let preview = match &source {
-                        OpenedSource::Archive(session) => options
+                        ExtractSource::Archive(session) => options
                             .plan(session)
                             .ok()
                             .and_then(|p| p.preview_destination().ok()),
-                        OpenedSource::Stream(stream) => {
-                            (!options.destination.as_os_str().is_empty())
-                                .then(|| stream.output_in(&options.destination))
+                        ExtractSource::Locked(archive) => options
+                            .plan_locked(archive)
+                            .ok()
+                            .and_then(|p| p.preview_destination().ok()),
+                        ExtractSource::Stream(_) if options.destination.as_os_str().is_empty() => {
+                            None
+                        }
+                        ExtractSource::Stream(stream) if stream_folder => {
+                            preview_archive_folder(&options.destination, &stream.path)
+                                .ok()
+                                .map(|folder| stream.output_in(&folder))
+                        }
+                        ExtractSource::Stream(stream) => {
+                            Some(stream.output_in(&options.destination))
                         }
                     };
                     let space = preview.as_deref().and_then(destinations::space_for);
-                    let stream_output_exists = matches!(source, OpenedSource::Stream(_))
+                    let stream_output_exists = !stream_folder
+                        && matches!(source, ExtractSource::Stream(_))
                         && preview
                             .as_ref()
                             .is_some_and(|output| fs::symlink_metadata(output).is_ok());
@@ -738,9 +801,11 @@ impl Browser {
                     }
                 },
                 move |this, window, cx, result| match result {
-                    Ok(Some(launch)) => this.launch_extraction(launch, window, cx),
-                    Ok(None) => this.open_unselected_extract_options(
-                        OpenedSource::Stream(stream),
+                    Ok((Some(launch), reservation)) => {
+                        this.launch_extraction((launch, reservation), window, cx)
+                    }
+                    Ok((None, _)) => this.open_unselected_extract_options(
+                        ExtractSource::Stream(stream),
                         name,
                         Some(destination),
                         window,
@@ -753,21 +818,51 @@ impl Browser {
         }
         if !here
             && let Some(dialog) = &self.extract_dialog
-            && let OpenedSource::Stream(stream) = &dialog.source
+            && let ExtractSource::Stream(stream) = &dialog.source
         {
             let stream = stream.clone();
             let name = dialog.name.clone();
             let destination = dialog.destination.clone();
             let overwrite = dialog.replace_stream_output;
             let preferences = dialog.preferences.clone();
+            let stream_folder =
+                self.standalone_can_choose_stream_folder() && preferences.archive_folder;
             self.prepare_extraction(
                 window,
                 cx,
                 move || {
                     cancel::check().map_err(|e| e.to_string())?;
-                    prepare_stream_job(stream, name, destination, overwrite, Some(preferences))
-                        .map(|job| (job, None))
+                    if stream_folder {
+                        prepare_stream_in_archive_folder(
+                            stream,
+                            name,
+                            &destination,
+                            Some(preferences),
+                        )
+                    } else {
+                        prepare_stream_job(stream, name, destination, overwrite, Some(preferences))
+                            .map(|job| (job, None))
+                    }
                 },
+                |this, window, cx, result| match result {
+                    Ok(launch) => this.launch_extraction(launch, window, cx),
+                    Err(error) => this.extract_error(error, cx),
+                },
+            );
+            return;
+        }
+        if !here
+            && let Some(dialog) = &self.extract_dialog
+            && let ExtractSource::Locked(archive) = &dialog.source
+        {
+            let archive = archive.clone();
+            let name = dialog.name.clone();
+            let options = dialog.options();
+            let preferences = Some((dialog.preferences.clone(), dialog.destination.clone()));
+            self.prepare_extraction(
+                window,
+                cx,
+                move || prepare_locked_archive(&archive, name, options, preferences),
                 |this, window, cx, result| match result {
                     Ok(launch) => this.launch_extraction(launch, window, cx),
                     Err(error) => this.extract_error(error, cx),
@@ -786,6 +881,9 @@ impl Browser {
                 return;
             };
             let mut options = ExtractOptions::here(&session);
+            if let Some(nested) = &tab.nested {
+                options.destination = nested.destination.clone();
+            }
             options.conflicts = self.extract_preferences.conflicts;
             let needed = session.info.unpacked_size;
             (session, tab.name(), options, None, None, needed)
@@ -793,7 +891,7 @@ impl Browser {
             let Some(dialog) = self.extract_dialog.as_ref() else {
                 return;
             };
-            let OpenedSource::Archive(session) = &dialog.source else {
+            let ExtractSource::Archive(session) = &dialog.source else {
                 return;
             };
             let scope = dialog
@@ -873,6 +971,59 @@ impl Browser {
     }
 }
 
+pub(crate) fn prepare_locked_archive(
+    archive: &Path,
+    name: String,
+    options: ExtractOptions,
+    preferences: Option<(ExtractPreferences, PathBuf)>,
+) -> Result<Prepared<JobLaunch>, String> {
+    let (request, reservation) = options
+        .plan_locked(archive)
+        .map_err(|error| error.to_string())?
+        .prepare_reserved()
+        .map_err(|error| format!("{name} · {error}"))?;
+    Ok((
+        JobLaunch {
+            request,
+            name,
+            open_when_done: preferences.as_ref().is_some_and(|(p, _)| p.open_when_done),
+            estimate: None,
+            preferences,
+            trash: None,
+            create_step: CreateStep::None,
+        },
+        reservation,
+    ))
+}
+
+pub(crate) fn prepare_stream_in_archive_folder(
+    stream: CompressedStream,
+    name: String,
+    base: &Path,
+    preferences: Option<ExtractPreferences>,
+) -> Result<Prepared<JobLaunch>, String> {
+    if base.as_os_str().is_empty() {
+        return Err("Choose a destination folder.".into());
+    }
+    let (destination, reservation) =
+        reserve_archive_folder(base, &stream.path).map_err(|error| format!("{name} · {error}"))?;
+    match prepare_stream_job(stream, name, destination, false, preferences) {
+        Ok(mut job) => {
+            if let Some((_, saved_destination)) = &mut job.preferences {
+                // Subsequent inputs use the chosen base, with their own fresh folders.
+                *saved_destination = base.to_owned();
+            }
+            Ok((job, reservation))
+        }
+        Err(error) => {
+            if let Some(reservation) = reservation {
+                let _ = reservation.release();
+            }
+            Err(error)
+        }
+    }
+}
+
 pub(crate) fn prepare_stream_job(
     stream: CompressedStream,
     name: String,
@@ -897,7 +1048,7 @@ pub(crate) fn prepare_stream_job(
         .request(output, exists && overwrite)
         .map_err(|err| err.to_string())?;
     fs::create_dir_all(&destination)
-        .map_err(|err| format!("Could not create the destination folder. {err}"))?;
+        .map_err(|error| destination_error(&destination, error).to_string())?;
     let open_when_done = preferences.as_ref().is_some_and(|p| p.open_when_done);
     Ok(JobLaunch {
         request,

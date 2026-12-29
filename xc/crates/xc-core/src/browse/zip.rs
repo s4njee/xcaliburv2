@@ -129,9 +129,9 @@ fn locate<R: Read + Seek>(input: &mut R, length: u64) -> Result<Directory> {
         })
         .or_else(|| {
             // Some writers pad after the comment; take the last signature.
-            (0..=tail_len - END_LEN)
-                .rev()
-                .find(|&at| le32(&tail, at) == END)
+            (0..=tail_len - END_LEN).rev().find(|&at| {
+                le32(&tail, at) == END && at + END_LEN + le16(&tail, at + 20) as usize <= tail_len
+            })
         })
         .ok_or_else(no_end)?;
     let end_at = tail_start + at as u64;
@@ -190,6 +190,10 @@ fn locate<R: Read + Seek>(input: &mut R, length: u64) -> Result<Directory> {
     })
 }
 
+pub(crate) fn check_end(input: &mut (impl Read + Seek), length: u64) -> Result<()> {
+    locate(input, length).map(drop)
+}
+
 /// Seconds since 1970 for an MS-DOS date and time, which has no time
 /// zone: taken as local time, as libarchive and Info-ZIP do.
 fn dos_time(date: u16, time: u16) -> Option<i64> {
@@ -205,9 +209,16 @@ fn dos_time(date: u16, time: u16) -> Option<i64> {
     tm.tm_min = i32::from((time >> 5) & 0x3f);
     tm.tm_sec = i32::from(time & 0x1f) * 2;
     tm.tm_isdst = -1;
-    // SAFETY: tm is initialized above.
-    let seconds = unsafe { libc::mktime(&mut tm) };
-    (seconds != -1).then_some(seconds as i64)
+    #[cfg(windows)]
+    unsafe extern "C" {
+        fn _mktime64(tm: *mut libc::tm) -> i64;
+    }
+    // SAFETY: tm is initialized above and remains live through the call.
+    #[cfg(unix)]
+    let seconds = unsafe { libc::mktime(&mut tm) } as i64;
+    #[cfg(windows)]
+    let seconds = unsafe { _mktime64(&mut tm) };
+    (seconds != -1).then_some(seconds)
 }
 
 /// 100-nanosecond intervals since 1601 to Unix seconds and nanoseconds.
@@ -424,16 +435,16 @@ pub(crate) fn scan<R: Read + Seek>(
         // Some writers (including zipfile.writestr in Python) store only
         // permission bits. In that case use the name and DOS attributes.
         let file_type = mode
-            .map(|mode| u64::from(mode) & u64::from(libc::S_IFMT))
+            .map(|mode| u64::from(mode) & u64::from(crate::archive::MODE_TYPE))
             .filter(|&kind| kind != 0);
-        let kind = if file_type == Some(u64::from(libc::S_IFLNK)) {
+        let kind = if file_type == Some(u64::from(crate::archive::MODE_LINK)) {
             kind::SYMLINK
         } else if name.ends_with(b"/")
-            || file_type == Some(u64::from(libc::S_IFDIR))
+            || file_type == Some(u64::from(crate::archive::MODE_DIR))
             || (file_type.is_none() && attributes & 0x10 != 0)
         {
             kind::DIRECTORY
-        } else if file_type.is_none_or(|kind| kind == u64::from(libc::S_IFREG)) {
+        } else if file_type.is_none_or(|kind| kind == u64::from(crate::archive::MODE_FILE)) {
             kind::FILE
         } else {
             kind::OTHER

@@ -92,6 +92,39 @@ impl Caps {
     }
 }
 
+/// Explorer uses the final suffix only as a menu visibility hint. It never
+/// chooses a reader, and the Shell can evaluate it without opening the file.
+pub fn archive_extensions() -> Vec<&'static str> {
+    use std::collections::BTreeSet;
+
+    let mut extensions = BTreeSet::new();
+    let build = capabilities::Build::compiled();
+    for support in capabilities::all() {
+        if !support.list.is_available() {
+            continue;
+        }
+        let format = support.format;
+        let suffixes = if let Format::Tar(filter) = format {
+            filter.suffixes()
+        } else {
+            &[]
+        };
+        extensions.extend(
+            format
+                .suffixes()
+                .iter()
+                .chain(suffixes)
+                .filter_map(|suffix| suffix.rsplit('.').next()),
+        );
+    }
+    if Format::ReadOnly.support_with(&build).list.is_available() {
+        extensions.extend([
+            "ar", "cab", "cpio", "deb", "iso", "lha", "lzh", "rpm", "xar",
+        ]);
+    }
+    extensions.into_iter().collect()
+}
+
 pub fn archive_mime_types(format: Format) -> &'static [&'static str] {
     match format {
         Format::Zip => &["application/zip"],
@@ -131,7 +164,18 @@ fn stream_mime_type(filter: Filter) -> Option<&'static str> {
 /// Filename hints only. Open still uses engine signatures, never a suffix to
 /// decide which decompressor should read an input.
 pub fn readable_path_hint(path: &Path) -> bool {
-    Format::from_path(path)
+    let whole = xc_core::browse::volumes::whole_name(path);
+    let extension = path.extension().map(std::ffi::OsStr::as_encoded_bytes);
+    let archive_path = match (whole, extension) {
+        (Some(name), Some(ext)) if ext.iter().all(u8::is_ascii_digit) => Path::new(name),
+        _ => path,
+    };
+    Format::from_path(archive_path)
+        .or(match (whole, extension) {
+            (Some(_), Some([b'z' | b'Z', ..])) => Some(Format::Zip),
+            (Some(_), Some([b'r'..=b'y' | b'R'..=b'Y', _, _])) => Some(Format::Rar),
+            _ => None,
+        })
         .map(|format| {
             format
                 .support_with(&capabilities::Build::compiled())
@@ -139,7 +183,7 @@ pub fn readable_path_hint(path: &Path) -> bool {
                 .is_available()
         })
         .unwrap_or_else(|| {
-            Filter::from_suffix(path).is_some_and(|filter| filter.check_available().is_ok())
+            Filter::from_suffix(archive_path).is_some_and(|filter| filter.check_available().is_ok())
         })
 }
 

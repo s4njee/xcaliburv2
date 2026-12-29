@@ -13,7 +13,7 @@ impl gpui::Render for BrowserFrame {
     }
 }
 
-fn add_browser(
+pub(super) fn add_browser(
     cx: &mut TestAppContext,
     build: impl FnOnce(&mut Window, &mut Context<Browser>) -> Browser,
 ) -> (Entity<Browser>, &mut VisualTestContext) {
@@ -26,6 +26,152 @@ fn add_browser(
 }
 
 #[cfg(debug_assertions)]
+#[gpui::test]
+fn add_dialog_publishes_encrypted_zip_and_7z_without_recording_the_password(
+    cx: &mut TestAppContext,
+) {
+    use xt_core::engine::{
+        archive::Format,
+        browse::{ArchiveIndex, OpenOptions},
+        job::Status,
+        questions::Secret,
+    };
+
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("notes.txt");
+    fs::write(&source, b"encrypted share").unwrap();
+    let records = scratch.path().join("jobs");
+    // Dedicated fixture value. Neither backend receives it in its arguments or environment.
+    const ZIP_PASSWORD: &str = "fixture sharing phrase for zip";
+    const SEVEN_ZIP_PASSWORD: &str = "café 雪 fixture share";
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new(vec![], window, cx);
+        browser.jobs.test_records = Some(records.clone());
+        browser
+    });
+    for (ordinal, (format, suffix, fixture_password)) in [
+        (Format::Zip, "zip", ZIP_PASSWORD),
+        (Format::SevenZip, "7z", SEVEN_ZIP_PASSWORD),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let archive = scratch.path().join(format!("notes.txt.{suffix}"));
+        cx.update(|window, app| {
+            view.update(app, |browser, cx| {
+                browser.open_create_dialog(vec![source.clone()], window, cx);
+            });
+        });
+        wait_for_job_state(&view, cx, |browser| {
+            browser
+                .create_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.can_create())
+        });
+        change(&view, cx, |browser, cx| {
+            browser.set_create_format(format, cx)
+        });
+        click_debug(cx, "create-tab-encryption");
+        click_debug(cx, "create-enable-encryption");
+        click_debug(cx, "create-password");
+        cx.simulate_input(fixture_password);
+        click_debug(cx, "create-confirm-password");
+        cx.simulate_input("a mismatched fixture");
+        click_debug(cx, "create-submit");
+        assert!(!archive.exists());
+        assert!(view.read_with(cx, |browser, cx| {
+            browser
+                .create_dialog
+                .as_ref()
+                .unwrap()
+                .password_error(cx)
+                .is_some()
+        }));
+        click_debug(cx, "create-confirm-password");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(fixture_password);
+        click_debug(cx, "create-submit");
+        wait_for_job_state(&view, cx, |browser| {
+            browser
+                .jobs
+                .shown()
+                .is_some_and(|card| card.view.status().is_some())
+        });
+        view.read_with(cx, |browser, _| {
+            let result = browser.jobs.shown().unwrap().view.result.as_ref().unwrap();
+            assert_eq!(result.status, Status::Succeeded, "{:?}", result.error);
+        });
+        let password = Secret::new(fixture_password.as_bytes());
+        let index = ArchiveIndex::open_with(
+            &archive,
+            &OpenOptions::new().password(password.clone()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(index.info().encrypted_headers, format == Format::SevenZip);
+        let member = index.entries().next().unwrap();
+        assert!(member.encrypted);
+        assert_eq!(index.preview(member.id, 64).unwrap(), b"encrypted share");
+
+        if let Some(seven_zip) = std::env::var_os("XXTRACT_TEST_7ZIP") {
+            use std::{
+                io::Write as _,
+                process::{Command, Stdio},
+            };
+            let mut command = Command::new(seven_zip)
+                .args(["t", "-sccUTF-8"])
+                .arg(&archive)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            {
+                let mut stdin = command.stdin.take().unwrap();
+                stdin.write_all(password.expose()).unwrap();
+                stdin.write_all(b"\n").unwrap();
+            }
+            assert!(
+                command.wait().unwrap().success(),
+                "7-Zip could not test the encrypted {suffix} fixture"
+            );
+        }
+        wait_for_job_state(&view, cx, |_| {
+            fs::read_dir(&records)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                .count()
+                == ordinal + 1
+        });
+        click_debug(cx, "extract-result-close");
+    }
+    let logs: Vec<_> = fs::read_dir(&records)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(
+        logs.iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .count(),
+        2
+    );
+    for path in logs {
+        let bytes = fs::read(path).unwrap();
+        for password in [ZIP_PASSWORD, SEVEN_ZIP_PASSWORD] {
+            assert!(
+                !bytes
+                    .windows(password.len())
+                    .any(|w| w == password.as_bytes())
+            );
+        }
+    }
+    assert_eq!(fs::read(source).unwrap(), b"encrypted share");
+}
+
+#[cfg(debug_assertions)]
+#[track_caller]
 pub(super) fn wait_for_job_state(
     view: &Entity<Browser>,
     cx: &mut VisualTestContext,
@@ -322,10 +468,85 @@ fn thumbnail_grid_decodes_visible_members_and_skips_large_or_corrupt_inputs(
 }
 
 #[cfg(debug_assertions)]
-fn click_debug(cx: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn click_debug(cx: &mut VisualTestContext, selector: &'static str) {
     let center = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_click(center, Modifiers::default());
     cx.run_until_parked();
+}
+
+#[cfg(all(windows, debug_assertions))]
+#[gpui::test]
+fn explorer_setup_can_be_postponed_with_the_keyboard(cx: &mut TestAppContext) {
+    use crate::settings_ui::ExplorerSetup;
+
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| Browser::new(vec![], window, cx));
+    cx.update(|window, app| {
+        view.update(app, |browser, cx| {
+            browser.offer_explorer_setup(window, cx);
+        });
+    });
+    assert!(cx.debug_bounds("explorer-setup").is_none());
+    cx.update(|window, app| {
+        view.update(app, |browser, cx| browser.show_explorer_setup(window, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("explorer-setup-hide").is_some());
+    assert!(cx.debug_bounds("explorer-setup-show").is_some());
+    let modal = view.read_with(cx, |browser, _| browser.modal_focus.clone());
+    cx.simulate_keystrokes("tab");
+    assert!(cx.update(|window, app| modal.contains_focused(window, app)));
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |browser, _| matches!(
+        browser.explorer_setup,
+        ExplorerSetup::Finished
+    )));
+    assert!(cx.debug_bounds("explorer-setup").is_none());
+}
+
+#[cfg(all(windows, debug_assertions))]
+#[gpui::test]
+fn explorer_settings_cancel_a_command_change_and_open_windows_defaults(cx: &mut TestAppContext) {
+    use crate::settings_ui::ExplorerSettings;
+    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase, point, px};
+    use xt_core::explorer::{ExplorerCommand, ExplorerCommands};
+
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| Browser::new(vec![], window, cx));
+    cx.simulate_resize(gpui::size(px(1360.), px(900.)));
+    cx.simulate_keystrokes("ctrl-,");
+    change(&view, cx, |browser, cx| {
+        let commands = ExplorerCommands::default();
+        browser.explorer_settings = Some(ExplorerSettings::Available {
+            original: commands,
+            edited: commands,
+            save_error: None,
+        });
+        cx.notify();
+    });
+    let position = cx.debug_bounds("settings-reopen").unwrap().center();
+    cx.simulate_event(ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-512.))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+    });
+    click_debug(cx, "settings-explorer-here");
+    view.read_with(cx, |browser, _| {
+        let Some(ExplorerSettings::Available {
+            original, edited, ..
+        }) = &browser.explorer_settings
+        else {
+            panic!("Explorer settings were not loaded");
+        };
+        assert!(original.enabled(ExplorerCommand::ExtractHere));
+        assert!(!edited.enabled(ExplorerCommand::ExtractHere));
+    });
+    click_debug(cx, "settings-windows-default-apps");
+    assert_eq!(cx.opened_url().as_deref(), Some("ms-settings:defaultapps"));
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |browser, _| browser.explorer_settings.is_none()));
+    assert!(cx.debug_bounds("settings-dialog").is_none());
 }
 
 #[cfg(debug_assertions)]
@@ -334,6 +555,7 @@ mod late_stop {
     use xt_core::{
         engine::{
             Result,
+            diagnostics::Warning,
             job::{Engine, JobId, JobResult, Request, Status},
             questions::{Answer, OnConflict, QuestionId},
         },
@@ -347,6 +569,7 @@ mod late_stop {
     struct HoldCompletedJob {
         result: Option<JobResult>,
         release: bool,
+        warning: Option<Warning>,
     }
 
     impl JobRunner for HoldCompletedJob {
@@ -355,8 +578,9 @@ mod late_stop {
                 self.result.is_none() && !self.release,
                 "unexpected follow-up job: {request:?}"
             );
-            let result = Engine::new().run(request);
+            let mut result = Engine::new().run(request);
             assert_eq!(result.status, Status::Succeeded, "{:?}", result.error);
+            result.warnings.extend(self.warning.take());
             self.result = Some(result);
             Ok(JobId(1))
         }
@@ -438,7 +662,14 @@ mod late_stop {
         cx.update(crate::init);
         let (view, cx) = add_browser(cx, |window, cx| {
             let mut browser = Browser::new_without_session(window, cx);
-            browser.jobs.runner = Box::<HoldCompletedJob>::default();
+            browser.jobs.runner = Box::new(HoldCompletedJob {
+                warning: Some(Warning::AttributeNotStored {
+                    path: output.join("first.txt"),
+                    name: "Zone.Identifier".into(),
+                    reason: "This filesystem does not support streams".into(),
+                }),
+                ..HoldCompletedJob::default()
+            });
             browser.extract_preferences.trash = TrashPolicy::Ask;
             browser.extract_preferences.archive_folder = false;
             browser.extract_preferences.conflicts = OnConflict::Replace;
@@ -461,7 +692,35 @@ mod late_stop {
         stop_after_output(&view, cx);
         assert!(cx.debug_bounds("trash-after-extraction").is_none());
         assert!(!view.read_with(cx, |browser, _| browser.standalone_has_next()));
-        click_debug(cx, "extract-result-close");
+        if cfg!(windows) {
+            let modal = view.read_with(cx, |browser, _| browser.modal_focus.clone());
+            assert!(cx.update(|window, _| modal.is_focused(window)));
+            click_debug(cx, "desktop-job-summary");
+            click_debug(cx, "desktop-copy-results");
+            let details = cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap();
+            let mut rows = details.lines();
+            let completed = rows.next().unwrap();
+            assert!(
+                completed.starts_with("Completed before it could stop"),
+                "{completed}"
+            );
+            assert!(
+                completed.contains("Could not preserve Mark of the Web"),
+                "{completed}"
+            );
+            assert!(completed.contains("first.tar"), "{completed}");
+            let unstarted = rows.next().unwrap();
+            assert!(
+                unstarted.starts_with("Unstarted\t") && unstarted.contains("second.tar"),
+                "{unstarted}"
+            );
+            click_debug(cx, "desktop-close-results");
+        } else {
+            click_debug(cx, "extract-result-close");
+        }
         assert!(first.is_file() && second.is_file());
         assert_eq!(fs::read(output.join("first.txt")).unwrap(), b"\0");
         assert!(!output.join("second.txt").exists());
@@ -542,8 +801,15 @@ fn settings_apply_changes_defaults_and_escape_discards_the_draft(cx: &mut TestAp
     assert!(!saved.settings.extract.open_when_done);
     assert_eq!(saved.settings.temp.open_mib, 128);
     assert_eq!(saved.settings.temp.drag_mib, 64);
-    // Shown disabled on a Mac: the saved choice stays as it was.
-    assert_eq!(saved.settings.use_keyring, cfg!(target_os = "macos"));
+    // A disabled control preserves the saved preference.
+    assert_eq!(
+        saved.settings.use_keyring,
+        if crate::keyring::UNAVAILABLE.is_some() {
+            xt_core::state::Settings::default().use_keyring
+        } else {
+            !xt_core::state::Settings::default().use_keyring
+        }
+    );
 }
 
 #[cfg(debug_assertions)]
@@ -783,14 +1049,26 @@ fn archive_checksums_copy_compare_and_accept_a_dropped_reference(cx: &mut TestAp
     let archive = dir.path().join("Archive Info.tar");
     let reference = dir.path().join("Archive Info.tar.sha256");
     fixture(&archive, &["entry.txt"]);
+    #[cfg(not(windows))]
     let external = std::process::Command::new("sha256sum")
         .arg(&archive)
         .output()
         .unwrap();
+    #[cfg(windows)]
+    let external = std::process::Command::new("certutil")
+        .arg("-hashfile")
+        .arg(&archive)
+        .arg("SHA256")
+        .output()
+        .unwrap();
     assert!(external.status.success());
-    fs::write(&reference, &external.stdout).unwrap();
-    let external = String::from_utf8(external.stdout).unwrap();
-    let expected = external.split_whitespace().next().unwrap();
+    let external = String::from_utf8_lossy(&external.stdout);
+    let expected = external
+        .split_whitespace()
+        .find(|word| word.len() == 64 && word.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .unwrap()
+        .to_ascii_lowercase();
+    fs::write(&reference, format!("{expected}  Archive Info.tar\n")).unwrap();
     cx.update(crate::init);
     let (view, cx) = add_browser(cx, |window, cx| Browser::new(vec![archive], window, cx));
     cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
@@ -814,7 +1092,7 @@ fn archive_checksums_copy_compare_and_accept_a_dropped_reference(cx: &mut TestAp
         cx.read_from_clipboard()
             .and_then(|item| item.text())
             .as_deref(),
-        Some(expected)
+        Some(expected.as_str())
     );
     click_debug(cx, "checksum-reference");
     cx.simulate_input(&"0".repeat(64));
@@ -850,7 +1128,6 @@ fn archive_checksums_copy_compare_and_accept_a_dropped_reference(cx: &mut TestAp
 #[gpui::test]
 #[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
 fn convert_menu_protects_the_source_and_shows_engine_limitations(cx: &mut TestAppContext) {
-    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     use xt_core::engine::{
         archive::Format,
         job::{Limitation, Outcome, Status},
@@ -862,9 +1139,7 @@ fn convert_menu_protects_the_source_and_shows_engine_limitations(cx: &mut TestAp
     let source_bytes = fs::read(&archive).unwrap();
     let default = dir.path().join("Source.zip");
     fs::hard_link(&archive, &default).unwrap();
-    let output = dir
-        .path()
-        .join(OsString::from_vec(b"converted-\xff.zip".to_vec()));
+    let output = dir.path().join(test_path_name(b"converted-\xff.zip"));
     fs::write(&output, b"previous target").unwrap();
 
     cx.update(crate::init);
@@ -893,7 +1168,10 @@ fn convert_menu_protects_the_source_and_shows_engine_limitations(cx: &mut TestAp
     click_debug(cx, "convert-browse");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|initial| {
-        assert_eq!(initial, dir.path());
+        assert_eq!(
+            fs::canonicalize(initial).unwrap(),
+            fs::canonicalize(dir.path()).unwrap()
+        );
         Some(output.clone())
     });
     wait_for_job_state(&view, cx, |b| {
@@ -937,6 +1215,7 @@ fn convert_menu_protects_the_source_and_shows_engine_limitations(cx: &mut TestAp
     });
     assert!(cx.debug_bounds("convert-job-limitations").is_some());
     assert_eq!(fs::read(&archive).unwrap(), source_bytes);
+    let output = fs::canonicalize(output).unwrap();
     click_debug(cx, "job-open-converted");
     wait_for_job_state(&view, cx, |b| {
         b.tab()
@@ -979,7 +1258,7 @@ fn add_tabs_keep_unsupported_fields_inert_and_round_trip_profiles(cx: &mut TestA
             view.read_with(cx, |b, _| b.create_dialog.as_ref().unwrap().profiles.len()),
             if second_launch { 4 } else { 3 }
         );
-        click_debug(cx, "mkit-select-trigger");
+        click_debug(cx, "create-profile");
         click_debug(
             cx,
             if second_launch {
@@ -1060,9 +1339,196 @@ fn add_tabs_keep_unsupported_fields_inert_and_round_trip_profiles(cx: &mut TestA
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn add_can_create_and_verify_a_new_split_zip(cx: &mut TestAppContext) {
+    use xt_core::engine::{browse::volumes, job::Status};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("日本語.txt");
+    let bytes = vec![b'x'; (1 << 20) + 32];
+    fs::write(&source, &bytes).unwrap();
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| Browser::new(Vec::new(), window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    cx.update(|window, app| {
+        view.update(app, |browser, cx| {
+            browser.open_create_dialog(vec![source.clone()], window, cx)
+        })
+    });
+    wait_for_job_state(&view, cx, |b| {
+        b.create_dialog.as_ref().is_some_and(|d| d.can_create())
+    });
+    let whole = view.read_with(cx, |b, _| b.create_dialog.as_ref().unwrap().path.clone());
+    click_debug(cx, "create-level-Store");
+    click_debug(cx, "create-volume-select");
+    click_debug(cx, "mkit-select-option-3");
+    click_debug(cx, "create-volume-custom");
+    cx.simulate_input("1");
+    click_debug(cx, "create-trash-sources");
+    assert!(!view.read_with(cx, |b, _| b.create_dialog.as_ref().unwrap().trash_originals));
+    click_debug(cx, "create-submit");
+    wait_for_job_state(&view, cx, |b| {
+        b.jobs
+            .shown()
+            .is_some_and(|card| card.id.0 == 2 && card.view.status() == Some(Status::Succeeded))
+    });
+    assert!(cx.debug_bounds("trash-after-verification").is_none());
+    assert!(!whole.exists());
+    assert_eq!(
+        fs::metadata(volumes::piece_name(&whole, 1)).unwrap().len(),
+        1 << 20
+    );
+    assert!(volumes::piece_name(&whole, 2).is_file());
+    assert_eq!(fs::read(source).unwrap(), bytes);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_saved_zip_method_sets_the_actual_encoding_without_saved_paths(cx: &mut TestAppContext) {
+    use xt_core::{compression::CompressionPreset, engine::job::Status, profiles};
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("private-source.txt");
+    let profile_file = tmp.path().join("profiles.toml");
+    fs::write(&source, b"compressible data".repeat(100)).unwrap();
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new(Vec::new(), window, cx);
+        browser.test_profiles = Some(profile_file.clone());
+        browser
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    cx.simulate_keystrokes("alt-a");
+    cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+    wait_for_job_state(&view, cx, |b| {
+        b.create_dialog
+            .as_ref()
+            .is_some_and(|d| d.profile_select.is_some())
+    });
+    click_debug(cx, "create-tab-advanced");
+    click_debug(cx, "create-method-store");
+    view.read_with(cx, |b, _| {
+        let d = b.create_dialog.as_ref().unwrap();
+        assert_eq!(d.preset, CompressionPreset::Store);
+        assert_eq!(d.tuning.method.as_deref(), Some("store"));
+    });
+    click_debug(cx, "create-save-profile");
+    click_debug(cx, "create-profile-name");
+    cx.simulate_input("Stored ZIP");
+    click_debug(cx, "profile-save");
+    wait_for_job_state(&view, cx, |b| {
+        b.create_dialog.as_ref().is_some_and(|d| d.naming.is_none())
+    });
+    let saved = profiles::load(&profile_file).unwrap();
+    assert_eq!(
+        saved.last().unwrap().tuning.method.as_deref(),
+        Some("store")
+    );
+    let toml = fs::read_to_string(&profile_file).unwrap();
+    assert!(
+        !toml.contains("private-source")
+            && !toml.contains("password")
+            && !toml.contains("overwrite")
+    );
+    click_debug(cx, "create-method-deflate");
+    click_debug(cx, "create-tab-general");
+    click_debug(cx, "create-profile");
+    click_debug(cx, "mkit-select-option-3");
+    click_debug(cx, "create-submit");
+    wait_for_job_state(&view, cx, |b| {
+        b.jobs
+            .shown()
+            .is_some_and(|job| job.view.status().is_some())
+    });
+    view.read_with(cx, |b, _| {
+        assert_eq!(
+            b.jobs.shown().unwrap().view.status(),
+            Some(Status::Succeeded)
+        )
+    });
+    let zip = fs::read(tmp.path().join("private-source.txt.zip")).unwrap();
+    // The local header identifies the compressor actually used.
+    assert_eq!(&zip[..4], b"PK\x03\x04");
+    assert_eq!(u16::from_le_bytes([zip[8], zip[9]]), 0);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn saved_xz_presets_restore_dictionary_and_thread_choices(cx: &mut TestAppContext) {
+    use xt_core::{compression::CompressionPreset, engine::job::Status, profiles};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("member.txt");
+    let profile_file = dir.path().join("profiles.toml");
+    fs::write(&source, b"compressible data".repeat(100)).unwrap();
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new(Vec::new(), window, cx);
+        browser.test_profiles = Some(profile_file.clone());
+        browser
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    cx.simulate_keystrokes("alt-a");
+    cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+    let loaded = |b: &Browser| {
+        b.create_dialog
+            .as_ref()
+            .is_some_and(|d| d.profile_select.is_some() && d.can_create())
+    };
+    wait_for_job_state(&view, cx, loaded);
+    click_debug(cx, "create-format-tar.xz");
+    click_debug(cx, "create-level-Maximum");
+    click_debug(cx, "create-tab-advanced");
+    click_debug(cx, "create-dictionary-1.0 MB");
+    click_debug(cx, "create-threads-2");
+    let save = |cx: &mut VisualTestContext, name: &'static str| {
+        click_debug(cx, "create-save-profile");
+        click_debug(cx, "create-profile-name");
+        cx.simulate_input(name);
+        click_debug(cx, "profile-save");
+        wait_for_job_state(&view, cx, |b| {
+            b.create_dialog.as_ref().is_some_and(|d| d.naming.is_none())
+        });
+    };
+    save(cx, "Small dictionary");
+    click_debug(cx, "create-dictionary-Auto");
+    click_debug(cx, "create-threads-2");
+    click_debug(cx, "create-dictionary-1.0 MB");
+    save(cx, "Two threads");
+    let saved = profiles::load(&profile_file).unwrap();
+    assert_eq!(saved[3].level, CompressionPreset::Maximum);
+    assert_eq!(saved[3].tuning.dictionary_bytes, Some(1 << 20));
+    assert_eq!(saved[3].tuning.threads, None);
+    assert_eq!(saved[4].tuning.dictionary_bytes, None);
+    assert_eq!(saved[4].tuning.threads, Some(2));
+
+    click_debug(cx, "create-cancel");
+    cx.simulate_keystrokes("alt-a");
+    cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+    wait_for_job_state(&view, cx, loaded);
+    click_debug(cx, "create-profile");
+    click_debug(cx, "mkit-select-option-4");
+    view.read_with(cx, |b, _| {
+        let d = b.create_dialog.as_ref().unwrap();
+        assert_eq!(d.preset, CompressionPreset::Maximum);
+        assert_eq!(d.tuning, saved[4].tuning);
+    });
+    click_debug(cx, "create-profile");
+    click_debug(cx, "mkit-select-option-3");
+    view.read_with(cx, |b, _| {
+        let d = b.create_dialog.as_ref().unwrap();
+        assert_eq!(d.tuning, saved[3].tuning);
+    });
+    click_debug(cx, "create-submit");
+    wait_for_job_state(&view, cx, |b| {
+        b.jobs
+            .shown()
+            .is_some_and(|card| card.id.0 == 2 && card.view.status() == Some(Status::Succeeded))
+    });
+    assert!(dir.path().join("member.txt.tar.xz").is_file());
+    assert_eq!(fs::read(source).unwrap(), b"compressible data".repeat(100));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 #[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
 fn add_archive_choosers_preserve_raw_paths_and_require_overwrite(cx: &mut TestAppContext) {
-    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     use xt_core::{
         compression::CompressionPreset,
         engine::{
@@ -1075,9 +1541,7 @@ fn add_archive_choosers_preserve_raw_paths_and_require_overwrite(cx: &mut TestAp
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("Input file.txt");
     fs::write(&source, b"payload").unwrap();
-    let output = dir
-        .path()
-        .join(OsString::from_vec(b"result-\xff.tar.gz".to_vec()));
+    let output = dir.path().join(test_path_name(b"result-\xff.tar.gz"));
     fs::write(&output, b"keep until confirmed").unwrap();
     let records = dir.path().join("records");
     cx.update(crate::init);
@@ -1498,12 +1962,10 @@ fn extract_to_offers_trash_only_after_a_complete_extraction(cx: &mut TestAppCont
     cx.run_until_parked();
     cx.simulate_keystrokes("alt-e");
     wait_for_job_state(&view, cx, |browser| {
-        browser.extract_dialog.as_ref().is_some_and(|dialog| {
-            dialog
-                .roots
-                .iter()
-                .any(|root| root.path == Path::new("/") && root.space.is_some())
-        })
+        browser
+            .extract_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.roots.iter().any(|root| root.space.is_some()))
     });
     assert!(cx.debug_bounds("extract-root-space").is_some());
     click_debug(cx, "mkit-select-trigger");
@@ -1742,8 +2204,7 @@ fn stream_fixture(path: &Path, filter: xt_core::engine::codec::Filter, content: 
 #[cfg(debug_assertions)]
 #[gpui::test]
 #[cfg_attr(target_os = "macos", ignore = "macOS file names are UTF-8")]
-fn browser_decompresses_non_utf8_stream_only_after_overwrite_consent(cx: &mut TestAppContext) {
-    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+fn browser_decompresses_native_stream_path_only_after_overwrite_consent(cx: &mut TestAppContext) {
     use xt_core::{
         engine::{
             codec::Filter,
@@ -1752,8 +2213,8 @@ fn browser_decompresses_non_utf8_stream_only_after_overwrite_consent(cx: &mut Te
         job_history::JobHistory,
     };
     let scratch = tempfile::tempdir().unwrap();
-    let input = scratch.path().join(OsStr::from_bytes(b"Notes\xff.txt.xz"));
-    let output = scratch.path().join(OsStr::from_bytes(b"Notes\xff.txt"));
+    let input = scratch.path().join(test_path_name(b"Notes\xff.txt.xz"));
+    let output = scratch.path().join(test_path_name(b"Notes\xff.txt"));
     let records = scratch.path().join("records");
     stream_fixture(&input, Filter::Xz, b"unpacked contents");
     fs::write(&output, b"previous").unwrap();
@@ -1844,6 +2305,8 @@ fn desktop_extract_to_runs_a_mixed_batch_and_pauses_for_stream_collision(cx: &mu
     );
     assert_eq!(fs::read(output.join("middle.txt")).unwrap(), b"\0");
     assert_eq!(fs::read(output.join("last.txt")).unwrap(), b"previous");
+    #[cfg(windows)]
+    assert!(cx.shown_system_notifications().is_empty());
     change(&view, cx, |b, cx| {
         b.set_destination(scratch.path().to_owned(), cx)
     });
@@ -1853,12 +2316,269 @@ fn desktop_extract_to_runs_a_mixed_batch_and_pauses_for_stream_collision(cx: &mu
     }));
     click_debug(cx, "stream-replace-output");
     click_debug(cx, "extract-submit");
-    wait_for_job_state(&view, cx, |b| b.desktop_flow.is_none());
+    wait_for_job_state(&view, cx, |b| {
+        b.desktop_flow.is_none() || b.standalone_summary_visible()
+    });
     assert_eq!(fs::read(output.join("last.txt")).unwrap(), b"last payload");
     assert_eq!(
         view.read_with(cx, |b, _| b.jobs.cards.last().unwrap().view.status()),
         Some(Status::Succeeded)
     );
+    #[cfg(windows)]
+    {
+        let modal = view.read_with(cx, |browser, _| browser.modal_focus.clone());
+        assert!(cx.update(|window, _| modal.is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, app| {
+            modal.contains_focused(window, app) && !modal.is_focused(window)
+        }));
+        let notices = cx.shown_system_notifications();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].title.as_ref(), "Extract to");
+        assert_eq!(notices[0].body.as_ref(), "Completed");
+        assert_eq!(notices[0].actions[0].label.as_ref(), "Show batch results");
+        cx.deactivate_window();
+        assert!(cx.update(|_, app| app.active_window()).is_none());
+        cx.simulate_system_notification_response(gpui::SystemNotificationResponse {
+            tag: notices[0].tag.clone(),
+            action_id: Some(notices[0].actions[0].id.clone()),
+        });
+        cx.run_until_parked();
+        assert!(cx.delivered_system_notifications().is_empty());
+        assert!(cx.update(|window, app| app.active_window() == Some(window.window_handle())));
+        assert!(view.read_with(cx, |b, _| b.standalone_summary_visible()));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn desktop_extract_to_previews_and_reserves_one_folder_per_mixed_input(cx: &mut TestAppContext) {
+    use xt_core::engine::codec::Filter;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let first = scratch.path().join("report.gz");
+    let middle = scratch.path().join("report.tar");
+    let last = scratch.path().join("last.bz2");
+    let output = scratch.path().join("destination");
+    fs::create_dir_all(output.join("report")).unwrap();
+    fs::write(output.join("report/keep.txt"), b"previous").unwrap();
+    stream_fixture(&first, Filter::Gzip, b"gzip payload");
+    fixture(&middle, &["middle.txt"]);
+    stream_fixture(&last, Filter::Bzip2, b"bzip payload");
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new_without_session(window, cx);
+        browser.extract_preferences.archive_folder = false;
+        browser.begin_desktop(
+            crate::DesktopAction::ExtractTo,
+            vec![first.clone(), middle.clone(), last.clone()],
+            window,
+            cx,
+        );
+        browser
+    });
+    cx.simulate_resize(gpui::size(gpui::px(920.), gpui::px(700.)));
+    wait_for_job_state(&view, cx, |b| b.extract_dialog.is_some());
+    change(&view, cx, |b, cx| b.set_destination(output.clone(), cx));
+    click_debug(cx, "extract-archive-folder");
+    let preview = output.join("report (2)/report");
+    wait_for_job_state(&view, cx, |browser| {
+        browser
+            .extract_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.preview.as_ref())
+            == Some(&preview)
+    });
+    assert!(!output.join("report (2)").exists());
+    assert!(!output.join("report (3)").exists());
+    assert!(!output.join("last").exists());
+    assert!(cx.debug_bounds("stream-replace-output").is_none());
+
+    click_debug(cx, "extract-submit");
+    wait_for_job_state(&view, cx, |browser| {
+        browser.desktop_flow.is_none() || browser.standalone_summary_visible()
+    });
+    assert_eq!(
+        fs::read(output.join("report/keep.txt")).unwrap(),
+        b"previous"
+    );
+    assert_eq!(fs::read(preview).unwrap(), b"gzip payload");
+    assert_eq!(
+        fs::read(output.join("report (3)/middle.txt")).unwrap(),
+        b"\0"
+    );
+    assert_eq!(fs::read(output.join("last/last")).unwrap(), b"bzip payload");
+    assert!([first, middle, last].iter().all(|source| source.is_file()));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn encrypted_headers_keep_a_locked_tab_and_allow_a_retry(cx: &mut TestAppContext) {
+    let scratch = tempfile::tempdir().unwrap();
+    let archive = scratch.path().join("locked.7z");
+    fs::write(
+        &archive,
+        include_bytes!("../../../../../xc/crates/xc-core/tests/fixtures/locked-headers.7z"),
+    )
+    .unwrap();
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new_without_session(window, cx);
+        browser.open(archive, cx);
+        browser
+    });
+    wait_for_job_state(&view, cx, |browser| {
+        matches!(&browser.tab().unwrap().state, TabState::Locked(locked)
+            if locked.message.code == "password_required")
+    });
+    click_debug(cx, "password-input");
+    cx.simulate_input("incorrect fixture password");
+    cx.simulate_keystrokes("enter");
+    wait_for_job_state(&view, cx, |browser| {
+        matches!(&browser.tab().unwrap().state, TabState::Locked(locked)
+            if locked.message.code == "wrong_password")
+    });
+    assert!(view.read_with(cx, |browser, cx| {
+        matches!(&browser.tab().unwrap().state, TabState::Locked(locked)
+            if locked.field.read(cx).is_empty())
+    }));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn skipping_a_locked_archive_removes_its_reserved_folder(cx: &mut TestAppContext) {
+    let scratch = tempfile::tempdir().unwrap();
+    let archive = scratch.path().join("locked.7z");
+    let output = scratch.path().join("locked");
+    fs::write(
+        &archive,
+        include_bytes!("../../../../../xc/crates/xc-core/tests/fixtures/locked-headers.7z"),
+    )
+    .unwrap();
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new_without_session(window, cx);
+        browser.begin_desktop(
+            crate::DesktopAction::ExtractToFolder,
+            vec![archive.clone()],
+            window,
+            cx,
+        );
+        browser
+    });
+    wait_for_job_state(&view, cx, |browser| {
+        browser.jobs.shown().is_some_and(|job| {
+            job.view.pending_question.as_ref().is_some_and(|question| {
+                matches!(
+                    question.kind,
+                    xt_core::engine::questions::QuestionKind::Password {
+                        headers_encrypted: true,
+                        ..
+                    }
+                )
+            })
+        })
+    });
+    assert!(!output.join("inside").exists());
+    click_debug(cx, "password-skip");
+    wait_for_job_state(&view, cx, |browser| {
+        !output.exists()
+            && browser
+                .jobs
+                .shown()
+                .is_some_and(|card| card.skipped_password())
+    });
+    assert!(archive.is_file());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn extract_to_a_chosen_folder_retries_a_locked_archive_without_writing_plaintext(
+    cx: &mut TestAppContext,
+) {
+    use xt_core::engine::{
+        job::{CreateMapped, Engine, Request, SourceMapping, Status},
+        questions::Secret,
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    let archive = scratch.path().join("locked.7z");
+    let output = scratch.path().join("chosen");
+    let source = scratch.path().join("input.txt");
+    fs::write(&source, b"chosen destination bytes").unwrap();
+    let mut encoding = xt_core::engine::job::CreateEncoding::default();
+    encoding.encrypt_with_password = true;
+    let key = "fixture Æ 雪";
+    let created = Engine::new()
+        .start_with_password(
+            Request::CreateMapped(CreateMapped {
+                archive: archive.clone(),
+                sources: vec![SourceMapping {
+                    source,
+                    member: "member.txt".into(),
+                }],
+                excludes: vec![],
+                follow_symlinks: false,
+                one_file_system: false,
+                encoding,
+                overwrite: Default::default(),
+            }),
+            Secret::new(key.as_bytes()),
+            Default::default(),
+        )
+        .unwrap()
+        .wait();
+    assert!(created.succeeded());
+
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new_without_session(window, cx);
+        browser.extract_preferences.archive_folder = false;
+        browser.begin_desktop(
+            crate::DesktopAction::ExtractTo,
+            vec![archive.clone()],
+            window,
+            cx,
+        );
+        browser
+    });
+    wait_for_job_state(&view, cx, |browser| browser.extract_dialog.is_some());
+    change(&view, cx, |browser, cx| {
+        browser.set_destination(output.clone(), cx)
+    });
+    assert!(!output.exists());
+    click_debug(cx, "extract-submit");
+    let asks = |attempt| {
+        move |browser: &Browser| {
+            browser.jobs.shown().is_some_and(|job| {
+                job.view.pending_question.as_ref().is_some_and(|question| {
+                    matches!(question.kind, xt_core::engine::questions::QuestionKind::Password {
+                    attempt: n, headers_encrypted: true, ..
+                } if attempt == n)
+                })
+            })
+        }
+    };
+    wait_for_job_state(&view, cx, asks(1));
+    click_debug(cx, "password-input");
+    cx.simulate_input("rejected fixture password");
+    click_debug(cx, "password-unlock");
+    wait_for_job_state(&view, cx, asks(2));
+    assert!(!output.join("member.txt").exists());
+    click_debug(cx, "password-input");
+    cx.simulate_input(key);
+    click_debug(cx, "password-unlock");
+    wait_for_job_state(&view, cx, |browser| {
+        browser
+            .jobs
+            .cards
+            .last()
+            .is_some_and(|job| job.view.status() == Some(Status::Succeeded))
+    });
+    assert_eq!(
+        fs::read(output.join("member.txt")).unwrap(),
+        b"chosen destination bytes"
+    );
+    assert!(archive.is_file());
 }
 
 #[cfg(debug_assertions)]
@@ -1869,6 +2589,7 @@ fn desktop_extract_batch_reuses_one_destination_and_waits_for_conflicts(cx: &mut
     let output = scratch.path().join("output");
     fs::create_dir(&output).unwrap();
     fs::write(output.join("first.txt"), "previous").unwrap();
+    fs::write(output.join("third.txt"), "keep this").unwrap();
     let paths: Vec<_> = ["first", "second", "third"]
         .into_iter()
         .map(|name| {
@@ -1897,13 +2618,32 @@ fn desktop_extract_batch_reuses_one_destination_and_waits_for_conflicts(cx: &mut
             .is_some_and(|job| job.view.pending_question.is_some())
     });
     assert_eq!(fs::read(output.join("first.txt")).unwrap(), b"previous");
-    assert!(!output.join("second.txt").exists() && !output.join("third.txt").exists());
+    assert!(!output.join("second.txt").exists());
     assert!(view.read_with(cx, |b, _| b.standalone_step().as_deref()
         == Some("Archive 1 of 3")));
     click_debug(cx, "conflict-replace");
-    wait_for_job_state(&view, cx, |b| b.desktop_flow.is_none());
-    for name in ["first.txt", "second.txt", "third.txt"] {
+    wait_for_job_state(&view, cx, |b| {
+        b.standalone_step().as_deref() == Some("Archive 3 of 3")
+            && b.jobs
+                .shown()
+                .is_some_and(|job| job.view.pending_question.is_some())
+    });
+    click_debug(cx, "conflict-skip");
+    wait_for_job_state(&view, cx, |b| {
+        b.desktop_flow.is_none() || b.standalone_summary_visible()
+    });
+    for name in ["first.txt", "second.txt"] {
         assert_eq!(fs::read(output.join(name)).unwrap(), [0]);
+    }
+    assert_eq!(fs::read(output.join("third.txt")).unwrap(), b"keep this");
+    #[cfg(windows)]
+    {
+        let notices = cx.shown_system_notifications();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].body.as_ref(), "Completed with issues");
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(cx.delivered_system_notifications().is_empty());
     }
     let mut jobs: Vec<_> = fs::read_dir(records)
         .unwrap()
@@ -1929,6 +2669,66 @@ fn desktop_extract_batch_reuses_one_destination_and_waits_for_conflicts(cx: &mut
             xt_core::engine::job::Status::Succeeded
         );
     }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn opening_and_extracting_a_split_selection_processes_it_once(cx: &mut TestAppContext) {
+    use xt_core::{engine::browse::volumes::piece_name, job_history::JobHistory};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let whole = scratch.path().join("photos.tar");
+    fixture(&whole, &["leaf.txt"]);
+    let bytes = fs::read(&whole).unwrap();
+    let middle = bytes.len() / 2;
+    let first = piece_name(&whole, 1);
+    let second = piece_name(&whole, 2);
+    fs::write(&first, &bytes[..middle]).unwrap();
+    fs::write(&second, &bytes[middle..]).unwrap();
+    let selected = vec![second, first];
+    let records = scratch.path().join("results");
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new(selected.clone(), window, cx);
+        browser.jobs.test_records = Some(records.clone());
+        browser
+    });
+    wait_for_job_state(&view, cx, |b| b.tab().and_then(|t| t.session()).is_some());
+    assert!(view.read_with(cx, |b, _| {
+        b.tabs.len() == 1 && b.tab().unwrap().session().unwrap().info.volumes == 2
+    }));
+    cx.update(|window, app| {
+        view.update(app, |b, cx| {
+            b.begin_desktop(crate::DesktopAction::ExtractToFolder, selected, window, cx);
+        });
+    });
+    wait_for_job_state(&view, cx, |b| {
+        b.jobs
+            .shown()
+            .is_some_and(|job| job.view.status().is_some())
+    });
+    assert_eq!(
+        fs::read(scratch.path().join("photos/leaf.txt")).unwrap(),
+        [0]
+    );
+    let job_files = || {
+        fs::read_dir(&records)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|suffix| suffix == "json")
+            })
+            .collect::<Vec<_>>()
+    };
+    wait_for_job_state(&view, cx, |_| !job_files().is_empty());
+    let jobs = job_files();
+    assert_eq!(jobs.len(), 1);
+    let result = JobHistory::read(&jobs[0].path()).unwrap().result;
+    assert_eq!(result.status, xt_core::engine::job::Status::Succeeded);
+    assert!(!scratch.path().join("photos (2)").exists());
 }
 
 #[cfg(debug_assertions)]
@@ -2018,7 +2818,9 @@ fn desktop_batch_tries_its_opted_in_secret_then_forgets_a_rejected_one(cx: &mut 
     click_debug(cx, "password-input");
     cx.simulate_input(NEXT);
     click_debug(cx, "password-unlock");
-    wait_for_job_state(&view, cx, |b| b.desktop_flow.is_none());
+    wait_for_job_state(&view, cx, |b| {
+        b.desktop_flow.is_none() || b.standalone_summary_visible()
+    });
     let paths: Vec<_> = fs::read_dir(records)
         .unwrap()
         .flatten()
@@ -2094,22 +2896,27 @@ fn conflict_buttons_send_each_resolution_with_the_right_scope(cx: &mut TestAppCo
         modified: None,
     };
     for (i, (_, _, status, accepts)) in cases.iter().enumerate() {
+        let mut steps = Vec::new();
+        if cfg!(windows) && i == 0 {
+            steps.push(FakeStep::Yield);
+        }
+        steps.push(FakeStep::Question {
+            question: Question {
+                id: QuestionId(i as u64 + 1),
+                kind: QuestionKind::Conflict(Conflict {
+                    path: "file.txt".into(),
+                    existing,
+                    incoming: FileState {
+                        size: 2,
+                        ..existing
+                    },
+                    keep_both_name: "file (1).txt".into(),
+                }),
+            },
+            accepts: *accepts,
+        });
         fake.enqueue(FakeScript {
-            steps: vec![FakeStep::Question {
-                question: Question {
-                    id: QuestionId(i as u64 + 1),
-                    kind: QuestionKind::Conflict(Conflict {
-                        path: "file.txt".into(),
-                        existing,
-                        incoming: FileState {
-                            size: 2,
-                            ..existing
-                        },
-                        keep_both_name: "file (1).txt".into(),
-                    }),
-                },
-                accepts: *accepts,
-            }],
+            steps,
             result: if *status == Status::Cancelled {
                 cancelled.clone()
             } else {
@@ -2128,6 +2935,12 @@ fn conflict_buttons_send_each_resolution_with_the_right_scope(cx: &mut TestAppCo
     cx.run_until_parked();
     for (button, all, status, _) in cases {
         cx.simulate_keystrokes("alt-w");
+        let background = cfg!(windows) && button == "conflict-replace" && !all;
+        if background {
+            wait_for_job_state(&view, cx, |browser| browser.jobs.shown().is_some());
+            click_debug(cx, "extract-background");
+            assert!(cx.debug_bounds("archive-jobs-attention").is_none());
+        }
         wait_for_job_state(&view, cx, |browser| {
             browser
                 .jobs
@@ -2135,7 +2948,18 @@ fn conflict_buttons_send_each_resolution_with_the_right_scope(cx: &mut TestAppCo
                 .last()
                 .is_some_and(|card| card.view.pending_question.is_some())
         });
+        if background {
+            assert!(cx.debug_bounds("extract-conflict-dialog").is_none());
+            click_debug(cx, "archive-jobs-attention");
+        }
         assert!(cx.debug_bounds("extract-conflict-dialog").is_some());
+        #[cfg(windows)]
+        assert!(view.read_with(cx, |browser, _| {
+            matches!(
+                browser.taskbar_progress(),
+                xx_winapi::taskbar::Progress::Paused(_)
+            )
+        }));
         if all {
             click_debug(cx, "extract-conflict-all");
         }
@@ -2147,6 +2971,13 @@ fn conflict_buttons_send_each_resolution_with_the_right_scope(cx: &mut TestAppCo
             }));
             assert!(cx.debug_bounds("extract-conflict-dialog").is_none());
             assert!(cx.debug_bounds("extract-progress-dialog").is_some());
+            #[cfg(windows)]
+            assert!(view.read_with(cx, |browser, _| {
+                !matches!(
+                    browser.taskbar_progress(),
+                    xx_winapi::taskbar::Progress::Paused(_)
+                )
+            }));
         }
         wait_for_job_state(&view, cx, |browser| {
             browser
@@ -2156,6 +2987,10 @@ fn conflict_buttons_send_each_resolution_with_the_right_scope(cx: &mut TestAppCo
                 .is_some_and(|card| card.view.status() == Some(status))
         });
         assert!(cx.debug_bounds("extract-conflict-dialog").is_none());
+        #[cfg(windows)]
+        assert!(view.read_with(cx, |browser, _| {
+            browser.taskbar_progress() == xx_winapi::taskbar::Progress::None
+        }));
         click_debug(cx, "extract-result-close");
     }
 }
@@ -2549,6 +3384,19 @@ pub(super) fn fixture(path: &Path, rows: &[&str]) {
     writer.finish().unwrap();
 }
 
+#[cfg(all(debug_assertions, unix))]
+fn test_path_name(bytes: &[u8]) -> &std::ffi::OsStr {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(bytes)
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn test_path_name(bytes: &[u8]) -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+    let wide: Vec<u16> = bytes.iter().copied().map(u16::from).collect();
+    std::ffi::OsString::from_wide(&wide)
+}
+
 fn change(
     view: &Entity<Browser>,
     cx: &mut VisualTestContext,
@@ -2563,7 +3411,15 @@ fn open_and_view_handoff_the_exact_member_and_clean_up_on_close(cx: &mut TestApp
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("xxtract");
     let archive = dir.path().join("Open.tar");
-    fixture(&archive, &["folder/hello world.txt", "picture.png"]);
+    let members = [
+        "folder/hello world.txt",
+        "picture.png",
+        "installer.MsIx",
+        "script.CMD",
+    ];
+    fixture(&archive, &members);
+    #[cfg(windows)]
+    fs::write(zone_identifier(&archive), INTERNET_ZONE).unwrap();
     cx.update(crate::init);
     let (view, cx) = add_browser(cx, |window, cx| {
         let mut browser = Browser::new(vec![archive], window, cx);
@@ -2615,6 +3471,32 @@ fn open_and_view_handoff_the_exact_member_and_clean_up_on_close(cx: &mut TestApp
     assert!(uri.ends_with("/picture.png"));
     let second_copy = url::Url::parse(&uri).unwrap().to_file_path().unwrap();
     assert_eq!(fs::read(&second_copy).unwrap(), b"\0");
+    #[cfg(windows)]
+    {
+        for copy in [&first_copy, &second_copy] {
+            assert_eq!(fs::read(zone_identifier(copy)).unwrap(), INTERNET_ZONE);
+        }
+        for name in ["installer.MsIx", "script.CMD"] {
+            change(&view, cx, |browser, cx| {
+                let row = browser
+                    .tab()
+                    .unwrap()
+                    .session()
+                    .unwrap()
+                    .lookup(name)
+                    .unwrap();
+                browser.select_row(row, Modifiers::default(), cx);
+            });
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(cx.opened_url().as_deref(), Some(uri.as_str()));
+            assert_eq!(
+                view.read_with(cx, |browser, _| browser.notice.clone())
+                    .as_deref(),
+                Some("This file type can run code. Use Extract to…")
+            );
+        }
+    }
     assert!(
         first_copy.exists(),
         "viewers can still be using the first copy"
@@ -2631,6 +3513,16 @@ fn open_and_view_handoff_the_exact_member_and_clean_up_on_close(cx: &mut TestApp
     assert!(!runtime.join(std::process::id().to_string()).exists());
 }
 
+#[cfg(windows)]
+const INTERNET_ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+#[cfg(windows)]
+fn zone_identifier(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(":Zone.Identifier");
+    name.into()
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn dragging_out_hands_the_selected_file_and_folder_to_the_platform(cx: &mut TestAppContext) {
@@ -2641,6 +3533,8 @@ fn dragging_out_hands_the_selected_file_and_folder_to_the_platform(cx: &mut Test
         &archive,
         &["folder/leaf.txt", "selected.txt", "ignored.txt"],
     );
+    #[cfg(windows)]
+    fs::write(zone_identifier(&archive), INTERNET_ZONE).unwrap();
     cx.update(crate::init);
     let (view, cx) = add_browser(cx, |window, cx| {
         let mut browser = Browser::new(vec![archive.clone()], window, cx);
@@ -2670,12 +3564,24 @@ fn dragging_out_hands_the_selected_file_and_folder_to_the_platform(cx: &mut Test
     let selector = Box::leak(format!("member-{}", file.0).into_boxed_str());
     let start = cx.debug_bounds(selector).unwrap().center();
     let mods = Modifiers::default();
+    let inside = start + gpui::point(gpui::px(24.), gpui::px(0.));
+    #[cfg(windows)]
+    {
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+        cx.simulate_mouse_move(inside, gpui::MouseButton::Left, mods);
+        wait_for_job_state(&view, cx, |b| b.staged_drag().is_some());
+        let cancelled = view.read_with(cx, |b, _| {
+            b.staged_drag().unwrap().as_ref().unwrap().paths.clone()
+        });
+        assert!(cancelled.iter().all(|(path, _)| path.exists()));
+        cx.simulate_mouse_up(inside, gpui::MouseButton::Left, mods);
+        change(&view, cx, |b, cx| b.simulate_native_drop_result(false, cx));
+        wait_for_job_state(&view, cx, |b| b.member_drag.pending == 0);
+        assert!(cancelled.iter().all(|(path, _)| !path.exists()));
+        assert!(view.read_with(cx, |b, _| b.handed_off_drag().is_none()));
+    }
     cx.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
-    cx.simulate_mouse_move(
-        start + gpui::point(gpui::px(24.), gpui::px(0.)),
-        gpui::MouseButton::Left,
-        mods,
-    );
+    cx.simulate_mouse_move(inside, gpui::MouseButton::Left, mods);
     wait_for_job_state(&view, cx, |b| b.staged_drag().is_some());
     let staged = view.read_with(cx, |b, _| {
         b.staged_drag().unwrap().as_ref().unwrap().paths.clone()
@@ -2692,6 +3598,10 @@ fn dragging_out_hands_the_selected_file_and_folder_to_the_platform(cx: &mut Test
     };
     assert_eq!(fs::read(folder.join("leaf.txt")).unwrap(), [0]);
     assert_eq!(fs::read(file).unwrap(), [0]);
+    #[cfg(windows)]
+    for path in [folder.join("leaf.txt"), file.clone()] {
+        assert_eq!(fs::read(zone_identifier(&path)).unwrap(), INTERNET_ZONE);
+    }
     assert!(!file.parent().unwrap().join("ignored.txt").exists());
     cx.simulate_mouse_up(outside, gpui::MouseButton::Left, mods);
     assert!(file.exists());
@@ -2918,6 +3828,130 @@ fn menu_keys_dispatch_and_return_focus(cx: &mut TestAppContext) {
     assert!(cx.update(|window, _| list.is_focused(window)));
 }
 
+#[cfg(all(debug_assertions, windows))]
+#[gpui::test]
+fn copying_an_archive_folder_stages_its_marked_members(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("copies");
+    let archive = dir.path().join("Copy.tar");
+    fixture(&archive, &["folder/leaf.txt", "excluded.txt"]);
+    fs::write(zone_identifier(&archive), INTERNET_ZONE).unwrap();
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new(vec![archive], window, cx);
+        browser.members.set_test_root(runtime);
+        browser
+    });
+    wait_for_job_state(&view, cx, |b| {
+        b.tab().and_then(|tab| tab.session()).is_some()
+    });
+    cx.update(|window, app| {
+        view.update(app, |browser, cx| {
+            let folder = browser
+                .tab()
+                .unwrap()
+                .session()
+                .unwrap()
+                .lookup("folder")
+                .unwrap();
+            browser.select_row(folder, Modifiers::default(), cx);
+            browser.list_focus.focus(window, cx);
+        })
+    });
+    cx.simulate_keystrokes("ctrl-c");
+    wait_for_job_state(&view, cx, |browser| browser.handed_off_drag().is_some());
+    let paths = view.read_with(cx, |browser, _| {
+        browser.handed_off_drag().unwrap().paths.clone()
+    });
+    let [(folder, true)] = paths.as_slice() else {
+        panic!("expected one copied folder")
+    };
+    let member = folder.join("leaf.txt");
+    assert_eq!(fs::read(&member).unwrap(), [0]);
+    assert_eq!(fs::read(zone_identifier(&member)).unwrap(), INTERNET_ZONE);
+    assert!(!folder.with_file_name("excluded.txt").exists());
+    assert!(!cx.simulate_close());
+    drop(view);
+    cx.run_until_parked();
+    assert!(!member.exists());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn enter_browses_a_nested_zip_inside_xxtract(cx: &mut TestAppContext) {
+    use xt_core::engine::{
+        archive::Format,
+        job::{Create, Engine, Request},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("nested-copies");
+    let leaf = dir.path().join("searchable.txt");
+    std::fs::write(&leaf, "Contents of the nested ZIP").unwrap();
+    let inner = dir.path().join("inside.zip");
+    let outer = dir.path().join("outer.zip");
+    for (archive, source) in [(&inner, leaf), (&outer, inner.clone())] {
+        Engine::new()
+            .run(Request::Create(Create {
+                archive: archive.clone(),
+                sources: vec![source],
+                format: Some(Format::Zip),
+                level: None,
+                overwrite: false,
+            }))
+            .into_outcome()
+            .unwrap();
+    }
+    fs::remove_file(inner).unwrap();
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        let mut browser = Browser::new(vec![outer], window, cx);
+        browser.members.set_test_root(runtime.clone());
+        browser
+    });
+    wait_for_job_state(&view, cx, |browser| {
+        browser.tab().and_then(|tab| tab.session()).is_some()
+    });
+    cx.update(|window, app| {
+        view.update(app, |browser, cx| {
+            let member = browser
+                .tab()
+                .unwrap()
+                .session()
+                .unwrap()
+                .lookup("inside.zip")
+                .unwrap();
+            browser.select_row(member, Modifiers::default(), cx);
+            browser.list_focus.focus(window, cx);
+        })
+    });
+    cx.simulate_keystrokes("enter");
+    wait_for_job_state(&view, cx, |b| {
+        b.tabs.len() == 2 && b.tab().and_then(|tab| tab.session()).is_some()
+    });
+    assert!(cx.opened_url().is_none());
+    let copy = view.read_with(cx, |b, _| {
+        let nested = b.tab().unwrap();
+        let session = nested.session().unwrap();
+        assert!(session.lookup("searchable.txt").is_some());
+        assert!(session.trash_source().is_none());
+        assert!(session.check_editable().is_err());
+        assert_eq!(
+            nested.nested.as_ref().unwrap().destination,
+            b.tabs[0].path.parent().unwrap()
+        );
+        nested.path.clone()
+    });
+    assert!(
+        copy.canonicalize()
+            .unwrap()
+            .starts_with(runtime.canonicalize().unwrap())
+    );
+    assert!(!cx.simulate_close());
+    drop(view);
+    cx.run_until_parked();
+    assert!(!copy.exists());
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn entry_actions_open_by_keyboard_and_return_to_the_list(cx: &mut TestAppContext) {
@@ -3051,7 +4085,7 @@ fn column_menu_toggles_visibility_without_hiding_name(cx: &mut TestAppContext) {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn file_drops_open_outside_the_list_and_explain_unavailable_archive_edits(cx: &mut TestAppContext) {
+fn file_drops_over_an_archive_offer_edit_and_drops_on_tabs_open(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Dropped.tar");
     let bad = dir.path().join("Plain.txt");
@@ -3074,17 +4108,141 @@ fn file_drops_open_outside_the_list_and_explain_unavailable_archive_edits(cx: &m
     assert!(view.read_with(cx, |browser, _| browser.tab().unwrap().session().is_some()));
     let list = cx.debug_bounds("files-pane").unwrap().center();
     drop_at(cx, list, bad.clone());
-    assert!(view.read_with(cx, |browser, _| {
-        browser.tabs.len() == 1
-            && browser
-                .notice
-                .as_deref()
-                .unwrap()
-                .contains("archive editing support")
-    }));
+    assert!(view.read_with(cx, |browser, _| browser.tabs.len() == 1
+        && browser.edit_dialog.is_some()));
+    click_debug(cx, "edit-cancel");
     drop_at(cx, tabs, bad);
     assert!(view.read_with(cx, |browser, _| browser.tabs.len() == 2
         && matches!(browser.tab().unwrap().state, TabState::Failed(_))));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn editing_a_zip_through_the_browser_reloads_the_members(cx: &mut TestAppContext) {
+    edit_archive_through_browser(cx, xt_core::engine::archive::Format::Zip, "zip");
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn editing_a_seven_zip_through_the_browser_reloads_the_members(cx: &mut TestAppContext) {
+    edit_archive_through_browser(cx, xt_core::engine::archive::Format::SevenZip, "7z");
+}
+
+#[cfg(debug_assertions)]
+fn edit_archive_through_browser(
+    cx: &mut TestAppContext,
+    format: xt_core::engine::archive::Format,
+    extension: &str,
+) {
+    use xt_core::engine::{
+        cancel::CancelToken,
+        job::{Create, Engine, Request, Status},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let initial = dir.path().join("initial");
+    fs::create_dir(&initial).unwrap();
+    let old = initial.join("original.txt");
+    let replace = initial.join("replace.txt");
+    fs::write(&old, "Original contents").unwrap();
+    fs::write(&replace, "Old version").unwrap();
+    let archive = dir.path().join(format!("Editing.{extension}"));
+    Engine::new()
+        .run(Request::Create(Create {
+            archive: archive.clone(),
+            sources: vec![old, replace],
+            format: Some(format),
+            level: None,
+            overwrite: false,
+        }))
+        .into_outcome()
+        .unwrap();
+    let replace = dir.path().join("replace.txt");
+    fs::write(&replace, "New version").unwrap();
+    let added = dir.path().join("new.txt");
+    fs::write(&added, "A new file").unwrap();
+    cx.update(crate::init);
+    let (view, cx) = add_browser(cx, |window, cx| {
+        Browser::new(vec![archive.clone()], window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(900.)));
+    wait_for_job_state(&view, cx, |b| {
+        b.tab().and_then(|tab| tab.session()).is_some()
+    });
+    let member = view.read_with(cx, |b, _| {
+        b.tab()
+            .unwrap()
+            .session()
+            .unwrap()
+            .lookup("original.txt")
+            .unwrap()
+    });
+    let selector = Box::leak(format!("member-{}", member.0).into_boxed_str());
+    let start = cx.debug_bounds(selector).unwrap().center();
+    let mods = Modifiers::default();
+    let moved = start + gpui::point(gpui::px(24.), gpui::px(0.));
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    cx.simulate_mouse_move(moved, gpui::MouseButton::Left, mods);
+    wait_for_job_state(&view, cx, |b| b.staged_drag().is_some());
+    cx.simulate_mouse_up(moved, gpui::MouseButton::Left, mods);
+    let list = cx.debug_bounds("files-pane").unwrap().center();
+    let drop_files = |cx: &mut VisualTestContext| {
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position: list,
+            paths: gpui::ExternalPaths([replace.clone(), added.clone()].into_iter().collect()),
+        });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position: list });
+        cx.run_until_parked();
+    };
+    let original = fs::read(&archive).unwrap();
+    drop_files(cx);
+    click_debug(cx, "edit-cancel");
+    assert_eq!(fs::read(&archive).unwrap(), original);
+    drop_files(cx);
+    click_debug(cx, "edit-submit");
+    let succeeded = |browser: &Browser| {
+        browser.jobs.shown().and_then(|job| job.view.status()) == Some(Status::Succeeded)
+            && browser.tab().and_then(|tab| tab.session()).is_some()
+    };
+    wait_for_job_state(&view, cx, succeeded);
+    let select = |cx: &mut VisualTestContext, name: &str| {
+        cx.update(|window, app| {
+            view.update(app, |browser, cx| {
+                browser.dismiss_modal(window, cx);
+                let tab = browser.tab().unwrap();
+                let member = tab.session().unwrap().lookup(name).unwrap();
+                browser.select_row(member, Modifiers::default(), cx);
+                browser.list_focus.focus(window, cx);
+            })
+        });
+        cx.run_until_parked();
+    };
+    select(cx, "original.txt");
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("renamed.txt");
+    click_debug(cx, "edit-submit");
+    wait_for_job_state(&view, cx, succeeded);
+    select(cx, "new.txt");
+    cx.simulate_keystrokes("delete");
+    click_debug(cx, "edit-submit");
+    wait_for_job_state(&view, cx, succeeded);
+    view.read_with(cx, |browser, _| {
+        let tab = browser.tab().unwrap();
+        let session = tab.session().unwrap();
+        assert!(session.lookup("renamed.txt").is_some());
+        assert!(session.lookup("original.txt").is_none());
+        assert!(session.lookup("new.txt").is_none());
+        let member = session.lookup("replace.txt").unwrap();
+        let entry = tab.view.rows[tab.view.positions[&member]].entry.unwrap();
+        assert_eq!(
+            session
+                .read_small_member(entry, 1024, &CancelToken::new())
+                .unwrap()
+                .as_deref(),
+            Some(b"New version".as_slice())
+        );
+    });
 }
 
 #[cfg(debug_assertions)]

@@ -1,8 +1,13 @@
 //! Add-to-archive state, native choosers, and request dispatch.
 
-use std::path::{Path, PathBuf};
+use std::{
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
 
-use gpui::{Context, Entity, Focusable, PathPromptOptions, Subscription, Window, prelude::*};
+#[cfg(any(not(windows), test))]
+use gpui::PathPromptOptions;
+use gpui::{Context, Entity, Focusable, Subscription, Window, prelude::*};
 use mkit::{
     select::{OptionItem, Select, ValueChanged},
     text_field::{InputChanged, TextField},
@@ -10,7 +15,7 @@ use mkit::{
 use xt_core::{
     archive_output::{ArchiveOutput, SourceSummary, output_exists, suggested_archive, with_format},
     caps::Caps,
-    compression::CompressionPreset,
+    compression::{CompressionPreset, CompressionTuning},
     engine::{
         archive::Format,
         cancel::{self, CancelToken},
@@ -24,12 +29,19 @@ use xt_core::{
 use crate::{
     browser::Browser,
     extract_ui::display_path,
-    job_ui::{CreateStep, JobLaunch},
+    job_ui::{CreateStep, CreateVerification, JobLaunch},
+    password_input::{Changed as PasswordChanged, PasswordInput},
 };
 
 pub(crate) struct PendingCreate {
     pub(crate) request: Request,
     next: CreateStep,
+}
+
+pub(crate) struct CreateEncryption {
+    pub(crate) password: Entity<PasswordInput>,
+    pub(crate) confirmation: Entity<PasswordInput>,
+    _subscriptions: [Subscription; 2],
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -56,12 +68,18 @@ pub(crate) struct CreateDialog {
     pub(crate) formats: Vec<Support>,
     pub(crate) format: Format,
     pub(crate) preset: CompressionPreset,
+    pub(crate) tuning: CompressionTuning,
+    pub(crate) volume_select: Entity<Select>,
+    pub(crate) volume_custom: Entity<TextField>,
+    _volume_subs: [Subscription; 2],
     pub(crate) summary: Option<SourceSummary>,
     pub(crate) summary_error: Option<String>,
     pub(crate) loading_formats: bool,
     pub(crate) picking: bool,
     pub(crate) checking: bool,
     pub(crate) verify_after: bool,
+    verify_before_publish: bool,
+    pub(crate) encryption: Option<CreateEncryption>,
     pub(crate) trash_originals: bool,
     pub(crate) confirm: Option<PendingCreate>,
     pub(crate) error: Option<String>,
@@ -97,24 +115,101 @@ impl CreateDialog {
             .is_some_and(|support| support.test.is_available())
     }
 
-    fn after_create(&self) -> (bool, bool) {
-        let test = self.verify_after && self.can_test();
-        (test, test && self.trash_originals)
+    pub(crate) fn encryption_unavailable(&self) -> Option<&'static str> {
+        match self.support() {
+            None => Some("The archive format is still loading."),
+            Some(support) if !support.write_encrypted.is_available() => {
+                Some("This format or build cannot write password-protected archives.")
+            }
+            Some(_) => None,
+        }
     }
 
-    fn request(&self) -> XcResult<Request> {
+    pub(crate) fn password_error(&self, cx: &gpui::App) -> Option<&'static str> {
+        let encryption = self.encryption.as_ref()?;
+        self.encryption_unavailable().or_else(|| {
+            let first = encryption.password.read(cx).secret();
+            let second = encryption.confirmation.read(cx).secret();
+            if first.expose().is_empty() || second.expose().is_empty() {
+                Some("Enter and confirm the archive password.")
+            } else if first != second {
+                Some("The passwords do not match.")
+            } else {
+                None
+            }
+        })
+    }
+
+    pub(crate) fn will_verify(&self) -> bool {
+        self.encryption.is_some() || self.verify_after && self.can_test()
+    }
+
+    pub(crate) fn split_choice<'a>(&self, cx: &'a gpui::App) -> Option<&'a str> {
+        if !self.support().is_some_and(Support::create_volumes) {
+            return None;
+        }
+        self.volume_select
+            .read(cx)
+            .value()
+            .filter(|choice| *choice != "none")
+    }
+
+    fn volume_size(&self, cx: &gpui::App) -> XcResult<Option<NonZeroU64>> {
+        let Some(choice) = self.split_choice(cx) else {
+            return Ok(None);
+        };
+        let size = if choice == "custom" {
+            self.volume_custom
+                .read(cx)
+                .text()
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .and_then(|mib| mib.checked_mul(1 << 20))
+        } else {
+            choice.parse::<u64>().ok()
+        };
+        size.and_then(NonZeroU64::new).map(Some).ok_or_else(|| {
+            xt_core::engine::Error::invalid_request("Enter a positive volume size in whole MiB.")
+        })
+    }
+
+    fn after_create(&self, cx: &gpui::App) -> (bool, bool) {
+        let test = self.will_verify();
+        (
+            test,
+            test && self.trash_originals && self.split_choice(cx).is_none(),
+        )
+    }
+
+    fn request(&self, cx: &gpui::App) -> XcResult<Request> {
         let Some(support) = self.support() else {
             return Err(xt_core::engine::error::Error::invalid_request(
                 "Choose a writable format.",
             ));
         };
-        ArchiveOutput {
+        let output = ArchiveOutput {
             path: self.path.clone(),
             support,
             preset: self.preset,
             overwrite: false,
+        };
+        let volume_size = self.volume_size(cx)?;
+        if volume_size.is_some()
+            || self.encryption.is_some()
+            || self.verify_before_publish
+            || !self.tuning.is_default()
+        {
+            output.create_tuned(
+                self.sources.clone(),
+                &self.tuning,
+                self.verify_before_publish,
+                self.encryption.is_some(),
+                volume_size,
+            )
+        } else {
+            output.create(self.sources.clone())
         }
-        .create(self.sources.clone())
     }
 
     fn write_path(&mut self, path: PathBuf, cx: &mut Context<Browser>) {
@@ -125,11 +220,13 @@ impl CreateDialog {
     }
 
     pub(crate) fn current_profile(&self, name: String) -> Profile {
-        let (verify, offer_trash) = self.after_create();
+        let verify = self.verify_after && self.can_test();
+        let offer_trash = verify && self.trash_originals;
         Profile {
             name,
             format: self.format,
             level: self.preset,
+            tuning: self.tuning.clone(),
             verify,
             offer_trash,
         }
@@ -183,15 +280,24 @@ impl Browser {
         {
             self.open_create_dialog(paths.to_vec(), window, cx);
         } else {
-            for path in paths {
-                self.open(path.clone(), cx);
-            }
+            self.open_paths(paths.to_vec(), cx);
         }
     }
 
     pub(crate) fn open_create_dialog(
         &mut self,
         sources: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.open_create_in_format(sources, Format::Zip, false, window, cx)
+    }
+
+    pub(crate) fn open_create_in_format(
+        &mut self,
+        sources: Vec<PathBuf>,
+        format: Format,
+        verify_before_publish: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -202,7 +308,7 @@ impl Browser {
         {
             return false;
         }
-        let path = suggested_archive(&sources, Format::Zip);
+        let path = suggested_archive(&sources, format);
         let text = display_path(&path);
         let field = cx.new(|cx| {
             let mut field = TextField::new(cx)
@@ -240,6 +346,31 @@ impl Browser {
             d.sync_profile(cx);
             cx.notify();
         });
+        let volume_select = cx.new(|_| {
+            Select::new(
+                "Split into volumes",
+                vec![
+                    OptionItem::new("none", "Don't split"),
+                    OptionItem::new("4294967295", "4 GB — FAT32"),
+                    OptionItem::new("25000000000", "25 GB — Blu-ray"),
+                    OptionItem::new("custom", "Custom…"),
+                ],
+                Some("none".into()),
+            )
+        });
+        let volume_custom = cx.new(|cx| {
+            TextField::new(cx)
+                .with_label("Volume size in MiB")
+                .with_placeholder("Size in MiB")
+        });
+        let volume_subs = [
+            cx.subscribe(&volume_select, |this, _, _: &ValueChanged, cx| {
+                this.volume_changed(cx)
+            }),
+            cx.subscribe(&volume_custom, |this, _, _: &InputChanged, cx| {
+                this.volume_changed(cx)
+            }),
+        ];
         #[cfg(test)]
         let test_profile_file = self.test_profiles.clone();
         self.create_dialog = Some(CreateDialog {
@@ -249,14 +380,20 @@ impl Browser {
             field: field.clone(),
             _field_sub: field_sub,
             formats: Vec::new(),
-            format: Format::Zip,
+            format,
             preset: CompressionPreset::Normal,
+            tuning: CompressionTuning::default(),
+            volume_select,
+            volume_custom,
+            _volume_subs: volume_subs,
             summary: None,
             summary_error: None,
             loading_formats: true,
             picking: false,
             checking: false,
             verify_after: true,
+            verify_before_publish,
+            encryption: None,
             trash_originals: false,
             confirm: None,
             error: None,
@@ -353,6 +490,9 @@ impl Browser {
         if d.preset.level(support.levels).is_none() {
             d.preset = CompressionPreset::Normal;
         }
+        if d.format != format {
+            d.tuning = CompressionTuning::default();
+        }
         d.format = format;
         let path = if d.path.as_os_str().is_empty() {
             suggested_archive(&d.sources, format)
@@ -366,8 +506,11 @@ impl Browser {
 
     pub(crate) fn set_create_preset(&mut self, preset: CompressionPreset, cx: &mut Context<Self>) {
         if let Some(d) = &mut self.create_dialog
-            && d.support()
-                .is_some_and(|s| preset.level(s.levels).is_some())
+            && d.support().is_some_and(|s| {
+                preset
+                    .level(s.create_levels_for(d.tuning.method.as_deref()))
+                    .is_some()
+            })
         {
             d.preset = preset;
             d.error = None;
@@ -376,12 +519,52 @@ impl Browser {
         }
     }
 
+    fn volume_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.create_dialog {
+            d.error = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_create_tuning(&mut self, tuning: CompressionTuning, cx: &mut Context<Self>) {
+        let Some(d) = self
+            .create_dialog
+            .as_mut()
+            .filter(|d| !d.checking && !d.picking)
+        else {
+            return;
+        };
+        let Some(support) = d.support() else {
+            return;
+        };
+        let preferred = if support
+            .create_levels_for(tuning.method.as_deref())
+            .is_some_and(|levels| levels.max == 0)
+        {
+            CompressionPreset::Store
+        } else {
+            d.preset
+        };
+        let Some(preset) = [preferred, CompressionPreset::Normal]
+            .into_iter()
+            .find(|&preset| tuning.encoding(support, preset).is_ok())
+        else {
+            return;
+        };
+        d.preset = preset;
+        d.tuning = tuning;
+        d.error = None;
+        d.sync_profile(cx);
+        cx.notify();
+    }
+
     pub(crate) fn pick_create_sources(&mut self, directories: bool, cx: &mut Context<Self>) {
         let Some(d) = self.create_dialog.as_mut().filter(|d| !d.picking) else {
             return;
         };
         d.picking = true;
         let field = d.field.clone();
+        #[cfg(any(not(windows), test))]
         let picker = cx.prompt_for_paths(PathPromptOptions {
             directories,
             files: !directories,
@@ -396,14 +579,19 @@ impl Browser {
             ),
         });
         cx.spawn(async move |this, cx| {
-            let result = picker.await;
+            #[cfg(any(not(windows), test))]
+            let result = picker.await.unwrap_or(Ok(None));
+            #[cfg(all(windows, not(test)))]
+            let result: gpui::Result<Option<Vec<PathBuf>>> = crate::chooser::sources(directories)
+                .map(|paths| (!paths.is_empty()).then_some(paths))
+                .map_err(|error| std::io::Error::other(error.to_string()).into());
             let _ = this.update(cx, |this, cx| {
                 let Some(d) = this.create_dialog.as_mut().filter(|d| d.field == field) else {
                     return;
                 };
                 d.picking = false;
                 match result {
-                    Ok(Ok(Some(paths))) => {
+                    Ok(Some(paths)) => {
                         for path in paths {
                             if !d.sources.contains(&path) {
                                 d.sources.push(path);
@@ -414,8 +602,8 @@ impl Browser {
                         }
                         this.scan_create_sources(cx);
                     }
-                    Ok(Err(err)) => d.error = Some(err.to_string()),
-                    Ok(Ok(None)) | Err(_) => {}
+                    Err(err) => d.error = Some(err.to_string()),
+                    Ok(None) => {}
                 }
                 cx.notify();
             });
@@ -447,19 +635,23 @@ impl Browser {
                 .background_spawn(async move {
                     let parent = path.parent().unwrap_or(Path::new(""));
                     let dir = std::path::absolute(parent).or_else(|_| std::env::current_dir());
-                    (
-                        dir,
-                        path.file_name()
-                            .and_then(|name| name.to_str())
-                            .map(str::to_owned),
-                    )
+                    (dir, path.file_name().map(std::ffi::OsStr::to_owned))
                 })
                 .await;
             let result: gpui::Result<Option<PathBuf>> = match dir {
+                #[cfg(any(not(windows), test))]
                 Ok(dir) => cx
-                    .update(|cx| cx.prompt_for_new_path(&dir, name.as_deref()))
+                    .update(|cx| {
+                        cx.prompt_for_new_path(
+                            &dir,
+                            name.as_deref().and_then(std::ffi::OsStr::to_str),
+                        )
+                    })
                     .await
                     .unwrap_or(Ok(None)),
+                #[cfg(all(windows, not(test)))]
+                Ok(dir) => crate::chooser::save_at(&dir, name.as_deref())
+                    .map_err(|error| std::io::Error::other(error.to_string()).into()),
                 Err(err) => Err(err.into()),
             };
             let _ = this.update(cx, |this, cx| {
@@ -521,6 +713,7 @@ impl Browser {
 
     pub(crate) fn toggle_verify_after(&mut self, cx: &mut Context<Self>) {
         if let Some(d) = &mut self.create_dialog
+            && d.encryption.is_none()
             && d.can_test()
         {
             d.verify_after = !d.verify_after;
@@ -535,12 +728,64 @@ impl Browser {
 
     pub(crate) fn toggle_create_trash(&mut self, cx: &mut Context<Self>) {
         if let Some(d) = &mut self.create_dialog
-            && d.verify_after
-            && d.can_test()
+            && d.will_verify()
+            && d.split_choice(cx).is_none()
         {
             d.trash_originals = !d.trash_originals;
             d.error = None;
             d.sync_profile(cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_create_encryption(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.create_dialog.as_mut().filter(|d| !d.checking) else {
+            return;
+        };
+        if d.encryption.take().is_some() {
+            if !d.will_verify() {
+                d.trash_originals = false;
+            }
+            d.error = None;
+            cx.notify();
+            return;
+        }
+        if d.encryption_unavailable().is_some() {
+            return;
+        }
+        let password = cx.new(|cx| PasswordInput::labeled("Password", "create-password", cx));
+        let confirmation =
+            cx.new(|cx| PasswordInput::labeled("Confirm password", "create-confirm-password", cx));
+        let subscriptions = [&password, &confirmation].map(|field| {
+            cx.subscribe(field, |this, _, _: &PasswordChanged, cx| {
+                if let Some(d) = &mut this.create_dialog {
+                    d.error = None;
+                }
+                cx.notify();
+            })
+        });
+        password.focus_handle(cx).focus(window, cx);
+        d.encryption = Some(CreateEncryption {
+            password,
+            confirmation,
+            _subscriptions: subscriptions,
+        });
+        d.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_create_password_visibility(&mut self, cx: &mut Context<Self>) {
+        if let Some(encryption) = self
+            .create_dialog
+            .as_ref()
+            .and_then(|d| d.encryption.as_ref())
+        {
+            encryption
+                .password
+                .update(cx, |field, cx| field.toggle_reveal(cx));
+            encryption
+                .confirmation
+                .update(cx, |field, cx| field.toggle_reveal(cx));
             cx.notify();
         }
     }
@@ -611,6 +856,7 @@ impl Browser {
         };
         d.format = profile.format;
         d.preset = profile.level;
+        d.tuning = profile.tuning;
         d.verify_after = profile.verify;
         d.trash_originals = profile.offer_trash;
         d.write_path(path, cx);
@@ -708,9 +954,15 @@ impl Browser {
         else {
             return;
         };
+        if let Some(error) = d.password_error(cx) {
+            d.page = AddPage::Encryption;
+            d.error = Some(error.into());
+            cx.notify();
+            return;
+        }
         let path = with_format(&d.path, d.format);
         d.write_path(path.clone(), cx);
-        let request = match d.request() {
+        let request = match d.request(cx) {
             Ok(request) => request,
             Err(err) => {
                 d.error = Some(err.to_string());
@@ -718,7 +970,8 @@ impl Browser {
                 return;
             }
         };
-        let options = d.after_create();
+        let options = d.after_create(cx);
+        let encrypted = d.encryption.is_some();
         let sources = options.1.then(|| d.sources.clone());
         d.checking = true;
         let field = d.field.clone();
@@ -733,10 +986,16 @@ impl Browser {
                             .map(|paths| TrashBatch::capture(&paths, &path))
                             .transpose()
                             .map_err(|e| {
-                                format!("Could not prepare to move the originals to Trash. {e}")
+                                format!(
+                                    "Could not prepare to move the originals to {}. {e}",
+                                    crate::job_ui::TRASH_DESTINATION
+                                )
                             })?;
                         let next = if options.0 {
-                            CreateStep::Verify(originals)
+                            CreateStep::Verify(CreateVerification {
+                                originals,
+                                already_verified: encrypted,
+                            })
                         } else {
                             CreateStep::None
                         };
@@ -749,20 +1008,23 @@ impl Browser {
                     return;
                 };
                 d.checking = false;
-                if d.after_create() != options
-                    || !d.request().is_ok_and(|current| current == request)
+                if d.after_create(cx) != options
+                    || !d.request(cx).is_ok_and(|current| current == request)
                 {
                     cx.notify();
                     return;
                 }
+                if let Some(error) = d.password_error(cx) {
+                    d.error = Some(error.into());
+                    cx.notify();
+                    return;
+                }
                 match preparation {
-                    Ok((true, next)) => {
+                    Ok((true, next)) if matches!(request, Request::Create(_)) => {
                         d.confirm = Some(PendingCreate { request, next });
                         this.capture_modal_focus(window, cx);
                     }
-                    Ok((false, next)) => {
-                        this.start_create(PendingCreate { request, next }, window, cx)
-                    }
+                    Ok((_, next)) => this.start_create(PendingCreate { request, next }, window, cx),
                     Err(err) => d.error = Some(err),
                 }
                 cx.notify();
@@ -788,21 +1050,27 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Request::Create(options) = &pending.request else {
-            return;
+        let path = match &pending.request {
+            Request::Create(options) => &options.archive,
+            Request::CreateMapped(options) => &options.archive,
+            _ => return,
         };
-        let name = options
-            .archive
+        let name = path
             .file_name()
             .map(Path::new)
             .map(display_path)
-            .unwrap_or_else(|| display_path(&options.archive));
+            .unwrap_or_else(|| display_path(path));
         let estimate = self
             .create_dialog
             .as_ref()
             .and_then(|d| d.summary)
             .map(|summary| (summary.files.saturating_add(summary.folders), summary.bytes));
-        match self.launch_job(
+        let password = self
+            .create_dialog
+            .as_ref()
+            .and_then(|d| d.encryption.as_ref())
+            .map(|encryption| encryption.password.read(cx).secret().clone());
+        match self.launch_job_with_password(
             JobLaunch {
                 request: pending.request,
                 name,
@@ -812,6 +1080,7 @@ impl Browser {
                 trash: None,
                 create_step: pending.next,
             },
+            password,
             window,
             cx,
         ) {

@@ -77,22 +77,29 @@ impl Expected {
         file.rewind()?;
         let quiet = Progress::default();
         let members = &mut self.members;
-        archive::visit_with_progress(path, Some(file), &quiet, Phase::Reading, |entry, data| {
-            let mut data: &mut dyn Read = data;
-            let size = crate::copy(&mut data, &mut io::sink())?;
-            // A name that is not Unicode can come back in another form from a ZIP.
-            if let Some((count, expected)) = members.get_mut(&entry.path) {
-                *count = count.saturating_sub(1);
-                let expected = expected.filter(|_| *count == 0);
-                if matches!(entry.kind, Kind::File)
-                    && (size != entry.size || expected.is_some_and(|expected| size != expected))
-                {
-                    return Err(Error::corrupt("the member has another size than its file")
-                        .at_member(&entry.path));
+        archive::visit_integrity(
+            path,
+            Some(file),
+            &quiet,
+            false,
+            |_| true,
+            |entry, data| {
+                let mut data: &mut dyn Read = data;
+                let size = crate::copy(&mut data, &mut io::sink())?;
+                // A name that is not Unicode can come back in another form from a ZIP.
+                if let Some((count, expected)) = members.get_mut(&entry.path) {
+                    *count = count.saturating_sub(1);
+                    let expected = expected.filter(|_| *count == 0);
+                    if matches!(entry.kind, Kind::File)
+                        && (size != entry.size || expected.is_some_and(|expected| size != expected))
+                    {
+                        return Err(Error::corrupt("the member has another size than its file")
+                            .at_member(&entry.path));
+                    }
                 }
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         let missing = members
             .iter()
             .filter(|(path, (count, _))| *count > 0 && path.to_str().is_some())
@@ -127,10 +134,10 @@ mod tests {
     use crate::ErrorKind;
     use crate::archive::Format;
     use crate::codec::Filter;
-    use crate::job::{CreateMapped, Edit, Request, SourceMapping, run};
+    use crate::job::{CheckedEdit, CreateMapped, Edit, Request, SourceMapping, run};
     use crate::progress::Progress;
     use std::fs;
-    use std::os::unix::fs::FileExt;
+    use std::io::{Read, Seek, SeekFrom, Write};
 
     #[test]
     fn a_write_that_goes_wrong_is_found_and_publishes_nothing() {
@@ -139,7 +146,10 @@ mod tests {
         fs::create_dir(&source).unwrap();
         fs::write(source.join("a"), "contents").unwrap();
         fs::hard_link(source.join("a"), source.join("b")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink("a", source.join("link")).unwrap();
+        #[cfg(windows)]
+        fs::write(source.join("link"), "contents").unwrap();
         let mut formats = vec![Format::Tar(Filter::None), Format::Tar(Filter::Zstd)];
         if cfg!(feature = "libarchive") {
             formats.extend([Format::Zip, Format::SevenZip]);
@@ -163,11 +173,15 @@ mod tests {
             let create = Request::CreateMapped(create);
             let go = |request: &Request| run(request, None, &Progress::default());
             let fault = || {
-                crate::STAGED_FAULT.set(Some(|file| {
+                crate::STAGED_FAULT.set(Some(|mut file| {
                     let at = file.metadata().unwrap().len() / 2;
+                    let position = file.stream_position().unwrap();
                     let mut byte = [0];
-                    file.read_exact_at(&mut byte, at).unwrap();
-                    file.write_all_at(&[byte[0] ^ 1], at).unwrap();
+                    file.seek(SeekFrom::Start(at)).unwrap();
+                    file.read_exact(&mut byte).unwrap();
+                    file.seek(SeekFrom::Start(at)).unwrap();
+                    file.write_all(&[byte[0] ^ 1]).unwrap();
+                    file.seek(SeekFrom::Start(position)).unwrap();
                 }));
             };
 
@@ -181,17 +195,30 @@ mod tests {
             go(&create).unwrap();
 
             let before = fs::read(&archive).unwrap();
-            let edit = Request::Edit(Edit {
-                archive: archive.clone(),
-                add: vec![],
-                add_as: vec![],
-                remove: vec!["source/link".into()],
-                rename: vec![],
-                comment: None,
-                verify: true,
-            });
+            let index = crate::browse::ArchiveIndex::open(&archive).unwrap();
+            let edit = Request::CheckedEdit(
+                CheckedEdit::new(
+                    &index,
+                    Edit {
+                        archive: archive.clone(),
+                        add: vec![],
+                        add_as: vec![],
+                        remove: vec!["source/link".into()],
+                        rename: vec![],
+                        comment: None,
+                        verify: true,
+                    },
+                )
+                .unwrap(),
+            );
+            drop(index);
             fault();
             assert!(go(&edit).is_err(), "{format:?}");
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            let cancel = crate::cancel::CancelToken::new();
+            crate::STAGED_FAULT.set(Some(|_| crate::cancel::current().unwrap().cancel()));
+            let error = crate::cancel::scope(&cancel, || go(&edit)).unwrap_err();
+            assert!(error.is_cancelled(), "{format:?}: {error:#}");
             assert_eq!(fs::read(&archive).unwrap(), before);
             go(&edit).unwrap();
             assert_ne!(fs::read(&archive).unwrap(), before);

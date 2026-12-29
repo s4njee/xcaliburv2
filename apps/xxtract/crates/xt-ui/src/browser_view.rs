@@ -128,8 +128,17 @@ impl Render for BrowserOverlay {
         let p = *cx.global::<Palette>();
         self.0
             .update(cx, |browser, cx| {
+                #[cfg(windows)]
+                if let Some(setup) = browser.render_explorer_setup(p, cx) {
+                    return Some(setup);
+                }
+                #[cfg(windows)]
+                if let Some(checksums) = browser.render_checksums(p, cx) {
+                    return Some(checksums);
+                }
                 browser
                     .render_create(p, cx)
+                    .or_else(|| browser.render_edit(p, cx))
                     .or_else(|| browser.render_convert(p, cx))
                     .or_else(|| browser.render_info(p, cx))
                     .or_else(|| browser.render_extract(p, cx))
@@ -205,6 +214,14 @@ impl Render for Browser {
             .track_focus(&self.focus)
             .tab_group()
             .key_context("ArchiveBrowser")
+            .when(cfg!(all(windows, not(test))), |browser| {
+                #[cfg(all(windows, not(test)))]
+                {
+                    browser.on_drag_move(cx.listener(Self::promote_member_drag))
+                }
+                #[cfg(any(not(windows), test))]
+                browser
+            })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, w, cx| {
                 this.receive_source_drop(paths.paths(), w, cx);
             }))
@@ -232,6 +249,13 @@ impl Render for Browser {
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
             .on_action(cx.listener(|this, _: &CopyPath, _, cx| this.copy_path(cx)))
+            .when(cfg!(windows), |d| {
+                #[cfg(windows)]
+                let d = d.on_action(cx.listener(|this, _: &CopyArchiveMembers, window, cx| {
+                    this.copy_archive_members(window, cx);
+                }));
+                d
+            })
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &SelectNone, _, cx| this.clear_selection(cx)))
             .on_action(cx.listener(|this, _: &InvertSelection, _, cx| this.invert_selection(cx)))
@@ -360,6 +384,80 @@ impl Browser {
             Some(TabState::Loading) => self
                 .placeholder("Reading archive…", tab.map(Tab::name), None, recents, p, cx)
                 .into_any_element(),
+            Some(TabState::Locked(locked)) => {
+                let id = tab.expect("locked archive has a tab").id;
+                div()
+                    .id("locked-archive")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(20.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(12.))
+                            .max_w(px(560.))
+                            .child(widgets::empty_state(locked.message.title, p))
+                            .child(
+                                div()
+                                    .text_center()
+                                    .text_color(p.text_secondary)
+                                    .child(locked.message.body.clone()),
+                            )
+                            .child(div().w(px(320.)).child(locked.field.clone()))
+                            .when(
+                                cfg!(windows)
+                                    && self.use_keyring
+                                    && tab.is_some_and(|tab| tab.nested.is_none()),
+                                |d| {
+                                    d.child(crate::extract_view::checkbox(
+                                        "unlock-remember",
+                                        "Save this password in Windows Credential Manager",
+                                        locked.remember,
+                                        None,
+                                        p,
+                                        cx,
+                                        move |this, _, cx| {
+                                            if let Some(tab) = this.tab_mut()
+                                                && tab.id == id
+                                                && let TabState::Locked(locked) = &mut tab.state
+                                            {
+                                                locked.remember = !locked.remember;
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                },
+                            )
+                            .child(crate::extract_view::button(
+                                "unlock-archive",
+                                "Unlock",
+                                Button::Primary,
+                                true,
+                                p,
+                                cx,
+                                move |this, _, cx| this.unlock_archive(id, cx),
+                            ))
+                            .when_some(tab.filter(|tab| tab.nested.is_none()), |d, _| {
+                                #[cfg(windows)]
+                                let d = d.child(crate::extract_view::button(
+                                    "unlock-forget-password",
+                                    "Forget saved password",
+                                    Button::Ghost,
+                                    true,
+                                    p,
+                                    cx,
+                                    move |this, _, cx| this.forget_windows_password(id, cx),
+                                ));
+                                d
+                            }),
+                    )
+                    .into_any_element()
+            }
             Some(TabState::Failed(error)) => self
                 .placeholder(
                     error.title,
@@ -859,8 +957,14 @@ impl Browser {
                     .when_some(message, |d, value| {
                         d.child(
                             div()
+                                .id("archive-open-status")
                                 .text_center()
                                 .text_color(p.text_secondary)
+                                .when_some(action.as_ref(), |message, action| {
+                                    message
+                                        .role(Role::Alert)
+                                        .aria_label(format!("{title}. {value} {action}"))
+                                })
                                 .child(value),
                         )
                     })
@@ -1376,6 +1480,12 @@ impl Browser {
             .on_action(cx.listener(|this, _: &ShowEntryActions, window, cx| {
                 this.show_entry_actions(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &RenameArchiveMember, window, cx| {
+                this.rename_archive_member(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteArchiveMembers, window, cx| {
+                this.delete_archive_members(window, cx);
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 let stroke = &event.keystroke;
                 let mods = stroke.modifiers;
@@ -1390,18 +1500,16 @@ impl Browser {
                     this.type_ahead(ch, cx);
                 }
             }))
-            .on_drop(cx.listener(|this, _: &ExternalPaths, _, cx| {
-                this.notice = Some(
-                    "Adding to an open archive needs xc archive editing support (CRT-4). Drop on the title or tabs to open it."
-                        .into(),
-                );
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.add_to_open_archive(paths.paths().to_vec(), window, cx);
                 cx.stop_propagation();
-                cx.notify();
             }))
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(details, |d| d.overflow_x_scroll().track_scroll(&self.column_scroll))
+            .when(details, |d| {
+                d.overflow_x_scroll().track_scroll(&self.column_scroll)
+            })
             .on_action(cx.listener(|this, _: &RowUp, w, cx| {
                 let step = this.tab().map_or(1, |tab| tab.visual_columns) as isize;
                 this.move_cursor(-step, w.modifiers(), cx);
@@ -1410,18 +1518,31 @@ impl Browser {
                 let step = this.tab().map_or(1, |tab| tab.visual_columns) as isize;
                 this.move_cursor(step, w.modifiers(), cx);
             }))
-            .when(!details, |d| d
-                .on_action(cx.listener(|this, _: &RowLeft, w, cx| this.move_cursor(-1, w.modifiers(), cx)))
-                .on_action(cx.listener(|this, _: &RowRight, w, cx| this.move_cursor(1, w.modifiers(), cx))))
-            .on_action(cx.listener(|this, _: &RowFirst, w, cx| this.move_cursor(isize::MIN, w.modifiers(), cx)))
-            .on_action(cx.listener(|this, _: &RowLast, w, cx| this.move_cursor(isize::MAX, w.modifiers(), cx)))
+            .when(!details, |d| {
+                d.on_action(
+                    cx.listener(|this, _: &RowLeft, w, cx| this.move_cursor(-1, w.modifiers(), cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &RowRight, w, cx| this.move_cursor(1, w.modifiers(), cx)),
+                )
+            })
+            .on_action(cx.listener(|this, _: &RowFirst, w, cx| {
+                this.move_cursor(isize::MIN, w.modifiers(), cx)
+            }))
+            .on_action(cx.listener(|this, _: &RowLast, w, cx| {
+                this.move_cursor(isize::MAX, w.modifiers(), cx)
+            }))
             .on_action(cx.listener(|this, _: &RowPageUp, w, cx| {
                 this.move_cursor(-this.tab().map_or(20, Tab::cursor_page), w.modifiers(), cx);
             }))
             .on_action(cx.listener(|this, _: &RowPageDown, w, cx| {
                 this.move_cursor(this.tab().map_or(20, Tab::cursor_page), w.modifiers(), cx);
             }))
-            .child(if details { self.archive_table(tab, p, window, cx).into_any_element() } else { self.archive_grid(tab, p, cx).into_any_element() })
+            .child(if details {
+                self.archive_table(tab, p, window, cx).into_any_element()
+            } else {
+                self.archive_grid(tab, p, cx).into_any_element()
+            })
     }
 
     fn archive_table(
@@ -2023,8 +2144,10 @@ impl Browser {
                     ))
                     .child(property(
                         "Volumes",
-                        if session.info.multi_volume {
-                            "Multi-volume".into()
+                        if session.info.volumes > 1 {
+                            fmt::count(session.info.volumes)
+                        } else if session.info.multi_volume {
+                            "Incomplete set".into()
                         } else {
                             UNKNOWN.into()
                         },
@@ -2292,7 +2415,7 @@ impl Browser {
                         .when(info.encrypted_entries > 0 || info.encrypted_headers, |d| {
                             d.child(bb::chip("encrypted", "Encrypted", Tone::Accent, false, p))
                         })
-                        .when(info.multi_volume, |d| {
+                        .when(info.is_split(), |d| {
                             d.child(bb::chip("volumes", "Multi-volume", Tone::Cyan, false, p))
                         }),
                 )
@@ -2784,6 +2907,8 @@ enum Command {
     Clear,
     Invert,
     Copy,
+    #[cfg(windows)]
+    CopyFiles,
     Find,
     FolderPane,
     DetailsPane,
@@ -2791,6 +2916,8 @@ enum Command {
     Info,
     TestArchive,
     AddArchive,
+    RenameMember,
+    DeleteMembers,
     ConvertArchive,
     Details,
     ListMode,
@@ -2821,6 +2948,8 @@ impl Command {
             Self::Clear => Box::new(SelectNone),
             Self::Invert => Box::new(InvertSelection),
             Self::Copy => Box::new(CopyPath),
+            #[cfg(windows)]
+            Self::CopyFiles => Box::new(CopyArchiveMembers),
             Self::Find => Box::new(Find),
             Self::FolderPane => Box::new(ToggleFolderPane),
             Self::DetailsPane => Box::new(ToggleDetails),
@@ -3341,9 +3470,13 @@ impl Browser {
                     self.command_item("Extract To", "Alt+E"),
                     self.command_item("Extract Here", "Alt+W"),
                     self.command_item("Test", "Alt+T"),
+                    self.command_item("Rename…", "F2"),
+                    self.command_item("Delete", "Del"),
+                    #[cfg(windows)]
+                    E::item("Copy files", "Ctrl+C", CopyFiles)
+                        .if_available(selected, "Select an archive member first"),
                     E::item("Copy path", "Ctrl+Shift+C", Copy)
                         .if_available(selected, "Select an entry"),
-                    self.command_item("Delete", "Del"),
                     E::item("Properties", "Alt+Enter", Info)
                         .if_available(open, "No archive is open"),
                 ]
@@ -3369,6 +3502,8 @@ impl Browser {
         }
         match action {
             Command::ConvertArchive => self.show_convert(window, cx),
+            Command::RenameMember => self.rename_archive_member(window, cx),
+            Command::DeleteMembers => self.delete_archive_members(window, cx),
             Command::AddFavorite => self.add_favorite(cx),
             Command::ManageFavorites => {
                 self.managing_favorites = !self.managing_favorites;
@@ -3487,7 +3622,19 @@ impl Browser {
                             }),
                         )
                         .role(Role::MenuItem)
-                        .aria_expanded(open),
+                        .aria_expanded(open)
+                        .on_a11y_action(AccessibleAction::Expand, {
+                            let show = button_action(cx, move |this, w, cx| {
+                                this.open_menu(which, None, w, cx);
+                            });
+                            move |_, window, app| show(window, app)
+                        })
+                        .on_a11y_action(AccessibleAction::Collapse, {
+                            let hide = button_action(cx, |this, w, cx| {
+                                this.dismiss_menu(w, cx);
+                            });
+                            move |_, window, app| hide(window, app)
+                        }),
                     )
                     .when_some(self.menu.filter(|_| open), |d, menu| {
                         d.child(self.menu_popup(menu, p, cx))
@@ -3653,13 +3800,22 @@ impl Browser {
                 key,
                 "Writing archive comments is not supported by xc",
             ),
-            "Delete" => E::unavailable(
-                label,
-                key,
-                session
-                    .and_then(|s| unavailable_reason(&s.support.edit))
-                    .unwrap_or_else(|| "Editing archive members needs xc (CRT-4)".into()),
-            ),
+            "Delete" | "Rename…" => match self.edit_unavailable() {
+                Some(reason) => E::unavailable(label, key, reason),
+                None => E::item(
+                    label,
+                    key,
+                    if label == "Delete" {
+                        Command::DeleteMembers
+                    } else {
+                        Command::RenameMember
+                    },
+                )
+                .if_available(
+                    self.tab().and_then(Tab::current).is_some(),
+                    "Select an archive member first",
+                ),
+            },
             "Add" => E::item(label, key, Command::AddArchive),
             "Convert" => match self.cannot_convert() {
                 Some(reason) => E::unavailable(label, key, reason),

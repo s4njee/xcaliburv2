@@ -1,6 +1,6 @@
 # xxtract — plan
 
-A 7-Zip / WinRAR-class archive manager for Linux, written in Rust on GPUI with the **mkit**
+A desktop archive manager written in Rust on GPUI with the **mkit**
 component kit, on top of the **xc** archive engine (`xc-core`). It is a sister app to
 **xxplorer** (the owner's GPUI file manager) and shares its look (the Blackbird theme, here with a
 red accent), its window chrome and its conventions.
@@ -99,7 +99,7 @@ and cancellation — never blocking the UI and never trusting the archive. It sh
 - A general file manager (that is xxplorer). xxtract browses *inside* archives only; the outside
   world is reached through the system file chooser, the Extract destination tree and drag and drop.
 - Archive engine work. Engine changes are made in the xc repository under its backlog IDs.
-- Mounting archives, remote (SFTP/SMB) archives, Windows. (The macOS port started on 2026-12-27; see
+- Mounting archives and remote (SFTP/SMB) archives. (The macOS and Windows ports are tracked in
   §11.)
 - Creating self-extracting executables (an explicit xc non-goal; §10 Q3).
 
@@ -564,7 +564,7 @@ Legend: ✅ works on today's engine · 🟡 interim in xt-core until the xc stor
 | Delete archive afterwards | GUI: move to Trash (freedesktop trash spec) | ✅ |
 | Needs N GB / free | listing sum + `statvfs`; EXT-2 later | 🟡 |
 | Overwrite dialog | API-6 `QuestionKind::Conflict` → `Answer::Conflict { resolution, scope }` | ✅ API available; total conflict count still needs EXT-2 |
-| Password dialog / inline password | API-6 `QuestionKind::Password`, ENC-1 | ⛔ (build and test with FakeEngine) |
+| Password dialog / inline password | API-6 `QuestionKind::Password`, ENC-1 | ✅ prompts during Test and Extract, with a separate browser prompt for encrypted headers |
 | Progress: bytes, %, rate, ETA, phase, now-file | `Event::{Totals, Phase, EntryStarted, Bytes, EntryFinished}`, `progress::Meter` | ✅ |
 | Progress: Items x / N | `EntryFinished.entries_done`; N from listing (Totals.entries not filled yet) | 🟡 |
 | Progress: volume bar | FMT-1 | ⛔ hidden when single-volume |
@@ -577,14 +577,14 @@ Legend: ✅ works on today's engine · 🟡 interim in xt-core until the xc stor
 | Add: Format list | `capabilities::all()` where `create.is_available()` | ✅ (wim absent → not shown) |
 | Add: Compression level | `Support.levels` mapped by xt-core (§8 XC-2); CRT-2 later | 🟡 |
 | Add: Method, Dictionary, Word size, Solid block, CPU threads | CRT-1, CRT-3 | ⛔ |
-| Add: Split into volumes | FMT-1 | ⛔ |
+| Add: Split into volumes | FMT-1 | ✅ new ZIP and 7z sets through the job API |
 | Add: Update mode, add to existing archive, drop-to-add, Delete | CRT-4 | ⛔ |
 | Add: Paths (relative/full/absolute/none) | CRT-1 mappings | ⛔ (today: relative to each source's parent) |
 | Add: Test after compressing | VER-2 (interim: chain a `Test` job) | 🟡 |
 | Add: symlinks, owner/permissions, times | engine defaults; `Support` metadata | ⛔ as options |
 | Add: Move originals to Trash | GUI after a passing test | 🟡 only offered with Test after compressing |
 | Add: Exclude, store-without-compressing | CRT-1 | ⛔ |
-| Add: Encryption tab | ENC-2 | ⛔ |
+| Add: Encryption tab | `CreateEncoding::encrypt_with_password`, `Engine::start_with_password` | ✅ AES ZIP and 7z with encrypted headers when advertised by the engine |
 | Add: Comment tab, Comment command | BRW-5 read, write — | 🚫 write |
 | Add: Memory / Estimate | CRT-7 | ⛔ |
 | Add: Recovery (PAR2), lock archive, volume naming | — | 🚫 |
@@ -1067,6 +1067,10 @@ Real password prompts remain pending xc ENC-1. See `docs/m2-verification.md`.
 M3 passed local creation, Test, Info, conversion, and drag-out acceptance.
 See `docs/m3-verification.md`.
 M4 progress and acceptance evidence are tracked in `docs/m4-verification.md`.
+Windows is part of M4 desktop integration. Its acceptance covers a native launch, opening an
+archive from Explorer, and creating, testing, and extracting archives on a Windows volume.
+The [Windows shipping backlog](backlog-windows.md) proposes release criteria for Explorer
+actions, interoperability with 7-Zip, and installation beyond that initial port.
 
 | Milestone | Stories | Exit criteria |
 |---|---|---|
@@ -1174,3 +1178,38 @@ tree (XR-1) vs list (XR-2) vs details (XR-3) once XB-3 exists; dialogs XE-4/XE-5
 | 2026-12-11 | Record the single-root-folder check when opening the archive index. Two private Wayland replays on a flat 100,000-entry ZIP reduced median warm Extract To response from 38.43 and 40.07 ms to 23.63 and 30.11 ms. |
 | 2026-12-27 | macOS port started at the owner's request. The Linux-only parts (Wayland activation, D-Bus instance, portals, Secret Service, GIO Trash) are behind `cfg`; on a Mac the native chooser and NSFileManager's Trash stand in, and the keyring setting shows disabled. Finder's right-click menu gets Extract Here and Extract To… as system Services, answered by the one running app in the standalone windows of XD-1. `scripts/install-macos.sh` builds with xc's vendored libarchive and installs into `~/Applications` without changing which app opens archives. Open: Keychain, notifications, a Mac CI job, menu labels that say Cmd. |
 | 2026-12-27 | The default look is xxplorer's design system (owner): Dark with the red background tint, accent `#e5484d` and 85 % scale, in place of Blackbird. The sidebar stands on the window and stays without an archive; the content is one rounded panel with xxplorer's 48 px header, "/" breadcrumbs, tabs, menu row, 28 px toolbar buttons, neutral rounded selections and sentence-case captions. The tabs are above the menu row (owner). `xt-ui/src/chrome.rs` holds the shape. Blackbird keeps its bars and the artboard's metrics behind `XCAL_XXTRACT_THEME=blackbird`. The tint rule moved from xx-ui into the kit (`Palette::with_tint`), so both apps share it. This replaces the theme line of §3.2 for the default look; the artboards still show Blackbird. Open: a KWin screenshot of the new look. |
+| 2026-12-28 | Use Windows shell file dialogs, the native window frame, and the Recycle Bin. Scope browse activation to the same Windows account and sign-in session with the suite's named-pipe transport. Keep Extract Here, Extract To and Compress as standalone actions. Explorer registration is per user and leaves default associations alone. The Windows app shares xc's engine, including its bundled libarchive and Windows extraction path checks. |
+| 2026-12-28 | Verified the x64 MSVC debug build on Windows with two ZIP archives in one browser, the native Open dialog, a standalone ZIP creation and integrity check, and three byte-for-byte matches from a standalone Extract Here job. Tested Explorer registration and removal in an isolated registry key and checked that the existing default association survived. In xc-core, native tests cover junction confinement, hard links, archive marks, directory timestamps, overwrite and rollback. The KWin artboard comparison remains open. |
+| 2026-12-28 | Prototype the first Explorer menu as an MSIX COM surrogate. The handler uses cached Shell metadata and hands a bounded UTF-16 path list to one xxtract process on an inherited handle. Keep the registry script for classic menus. Quick ZIP and 7z use the engine's verify-before-publish job, and the Windows ZIP writer explicitly emits UTF-8 names. |
+| 2026-12-28 | Encrypted creation is opt-in in Add to archive. The request records the encryption choice and takes its password separately as a Secret. The engine verifies AES ZIP and 7z outputs before publication. ZIP names stay visible and 7z hides them. Locked archives can use the Extract To form before the engine asks for the password. |
+| 2026-12-28 | Windows Open and View check the extracted copy's file type before invoking the Shell. Scripts, executables and installer packages can be extracted without running them from the browser. Windows extraction reports the destination path for a sharing violation and offers a retry after the user closes the file. |
+| 2026-12-28 | Group file selections with the engine's split archive discovery. Keep the first selected part as the input and preserve the order of other archives. Show the volume count and disable moving source parts to the Recycle Bin after extraction. Explorer shows archive actions for recognised numbered parts using the same extension list as the package. |
+| 2026-12-28 | Verified Windows ZIP and 7z edit jobs against locked originals and Unicode member names. Release the browser's old index before publishing an edit on Windows. Carry the source archive's download mark to the verified replacement. |
+| 2026-12-28 | Dropping files onto the member list, Rename and Delete send a `CheckedEdit` job. Confirm replacements before starting. Bind the edit to the open index's file revision, verify the output before publishing, and reopen the edited tab when the job finishes. |
+| 2026-12-28 | Open supported nested archives in temporary read-only tabs. Default their extraction and conversion output to the outer archive's folder. Copy selected members for Explorer using the bounded native drag staging and preserve any newer clipboard write. |
+| 2026-12-28 | Windows Credential Manager starts disabled and requires consent for each saved password. Keep one local credential per archive path and tie it to a file revision. Windows completion notifications publish an opaque tag and resolve it to a result inside the running app. |
+| 2026-12-28 | Populate Add's method, level, dictionary size and thread controls from xc's capabilities. Keep the format's fixed solid mode visible. Extend named profiles with compression choices and keep the existing per-job overwrite confirmation. |
+| 2026-12-28 | Verify the bytes of the Windows candidate by unpacking its MSIX, checking the advertised archive extensions and querying the enclosed COM server for six Explorer selections. The optional portable ZIP shares the executable, runtime and notices. Its marker keeps notification registration off, and classic Explorer commands are opt-in. |
+| 2026-12-28 | Classic RAR fixtures on Windows are checked against 7-Zip's stored local times because classic RAR does not record a UTC offset. Keep their 100 ns timestamp fractions in the pinned shared libarchive build. |
+| 2026-12-29 | Windows Settings controls each of the eight MSIX Explorer commands per user. The COM handler reads the preferences during menu discovery, hides empty menus and rejects invocation of a disabled command. Keep Windows Default apps in charge of file associations. The portable registration script accepts a separate list of classic commands to omit. |
+| 2026-12-29 | Offer Copy for staged archive member drags on Windows so dropped items remain usable after xxtract removes its staging folder. Send one completion notification after a standalone batch reaches its summary. Its opaque tag activates the summary window, and closing that window dismisses its notification. |
+| 2026-12-29 | Name the attempted output path when archive extraction or stream decompression cannot prepare a destination. Surface the alert to Windows accessibility tools and provide permission, storage or network recovery guidance. Keep unavailable shares distinct from missing folders in destination previews and overwrite checks. |
+| 2026-12-29 | Send Windows taskbar progress to the window that owns the job. Mark a window paused while an engine question needs an answer, and let the browser's Needs attention control reopen that question. Expose the progress phase as an accessible status, including cancellation. |
+| 2026-12-29 | Request deferred MSIX updates on Windows 11 24H2 and later. Include the Windows release and recovery guide in both packages and emit it with its own checksum. Verify the timestamps and signatures on the exact signed MSIX and its unpacked executable and Explorer DLL. |
+| 2026-12-29 | Preview quick ZIP and 7z filenames in Explorer using cached item paths and attributes. Use generic titles when the selection spans folders or includes the suggested output. Check the destination and file identities in the app before offering a write. |
+| 2026-12-29 | Keep a warning in each batch result and its copied details, prioritizing a Mark of the Web warning when present. Use the engine's completed status for an archive that finished before a stop took effect, and leave the remaining selections unstarted. |
+| 2026-12-29 | Apply the per-input folder choice to both archives and bare streams in an Extract To batch. Preview the next numbered folder without creating it, expose the full output path to assistive technology, and reserve the folder when the job starts. |
+| 2026-12-29 | Whole-archive Test uses xc's existing interactive authentication before the integrity pass. Keep the regular archive open through both steps, use the integrity reader's diagnostics when indexing cannot read a damaged archive, and identify the operation as testing in its password prompt. |
+| 2026-12-29 | Keep staged Windows drag copies for asynchronous consumers only after the Shell accepts the drop. Release staging on a worker after a cancelled or rejected drop and wait for the native drag during window cleanup. |
+| 2026-12-29 | Add a Windows PowerShell smoke test for signed per-user install, upgrade during an active extraction and uninstall. Check the release files before deployment and record evidence after testing the saved Explorer preference, ZIP default and extracted files. |
+| 2026-12-29 | Exercise Explorer menu discovery against a real dehydrated Windows Cloud Files placeholder and prove the provider is live with a control read. Distinguish disconnected cloud providers from missing paths and tell users how to recover the affected file or choose a local destination. Expose the browser's failed-open message and recovery action as one accessibility alert. |
+| 2026-12-29 | Restore keyboard focus when a stopped job shows its result and when the batch summary opens. Give each archive result an accessible name with its outcome and output path, and identify the archive on each Open folder action. |
+| 2026-12-29 | Report an explicitly skipped password as Skipped in the app when authentication leaves the archive unreadable. Continue with the next selected archive and retain the engine's original error in the job receipt. |
+| 2026-12-29 | Offer the Explorer menu choice on first launch from Start for an installed MSIX account without a saved preference. Reuse the Settings command mask so either choice survives upgrades. Direct archive and standalone launches keep their normal flow. |
+| 2026-12-29 | Match the menu headers' accessible expanded state with expand and collapse actions. The installed package check uses a window-targeted click to open Tools when testing an older version. |
+| 2026-12-29 | Use the archive browser's own native window handle as the owner for its clipboard handoff. A selection can finish staging after focus has moved to another window. |
+| 2026-12-29 | Write split ZIP and 7z sets beside the archive path using `.001`, `.002` and later names. Publish through the engine's recovery journal and refuse occupied archive names and existing parts. Use the first part for testing and revealing the result. Keep the originals when creating a split set. |
+| 2026-12-29 | Give the extraction conflict prompt, both file comparisons and the Keep both output name explicit accessibility labels. Preserve the existing dialog layout and conflict controls. |
+| 2026-12-29 | Exercise ZIP and 7z edits through the same browser replay and cancel a staged rewrite at verification in the Windows engine test. Exercise XZ dictionary and thread profiles separately because the encoder accepts one of those controls per request. |
+| 2026-12-29 | Keep the Explorer SHA-256 command off until enabled in Settings. Use cached selection attributes when showing it. Verify references against the files the user selected, and copy calculated hashes with filenames. |
+| 2026-12-29 | Check whether Windows can preserve file permissions before creating a private extraction staging directory. Report unsupported destination operations as filesystem errors. Include the output path in write failures and expose the explanation and recovery action together to Windows accessibility tools. |

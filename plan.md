@@ -1191,6 +1191,7 @@ dependencies do.
 | 2026-12-24 | Pages for language models (backlog-LLM.md, D1 to D5): hand-written once, in `docs/llm/`, one short file per tool; `llms.txt` and the combined file are made from them; each tool will print its own page with `--help-llm`. |
 | 2026-12-26 | `xsum` separates "differs" (1) from "could not check" (3, 65 to 77). `xt` refuses to wait more than 24 hours without `-y` also for a duration, and its stopwatch needs a terminal. `xdis run` still exits 0 when only files that failed earlier are left (LLM-G1, G2, G12). |
 | 2026-12-27 | zbus 5.19 is built from a patched copy in `xxplorer/vendor/` (`xxplorer/scripts/patch-gpui.sh`): it carries the fix for RUSTSEC-2026-0724 over from zbus 6.9, as zbus 5 has no release with it and ashpd, accesskit, ksni and oo7 need zbus 5. The advisory isn't ignored in `deny.toml`; cargo-deny doesn't look at copies. The copy goes once nothing needs zbus 5. |
+| 2026-12-28 | xxtract and xc-core use the suite's existing Windows libarchive build in `xx-archive`. xxtract's Windows browse activation uses the same sign-in-scoped named-pipe transport as xxplorer, with its own endpoint. Desktop integration and acceptance are tracked in [xxtract's M4 plan](apps/xxtract/plan.md#9-milestones). |
 
 ### Open questions
 

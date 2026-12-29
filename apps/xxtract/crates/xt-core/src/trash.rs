@@ -2,13 +2,12 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{self, File, OpenOptions},
     io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
-use rustix::fs::OFlags;
+use crate::filesystem::{self, Stamp};
 use serde::{Deserialize, Serialize};
 use xc_core::cancel;
 use xc_core::job::{JobResult, Outcome, Status};
@@ -29,11 +28,8 @@ pub struct TrashSource {
 }
 
 impl TrashSource {
-    pub(crate) fn new(path: PathBuf, metadata: &Metadata) -> Self {
-        Self {
-            path,
-            stamp: Stamp::of(metadata),
-        }
+    pub(crate) fn new(path: PathBuf, stamp: Stamp) -> Self {
+        Self { path, stamp }
     }
 
     pub fn path(&self) -> &Path {
@@ -41,8 +37,8 @@ impl TrashSource {
     }
 
     pub(crate) fn check_identity(&self) -> io::Result<()> {
-        let metadata = fs::metadata(&self.path)?;
-        if !metadata.is_file() || Stamp::of(&metadata) != self.stamp {
+        let (metadata, stamp) = filesystem::path_stamp(&self.path, true)?;
+        if !metadata.is_file() || stamp != self.stamp {
             return Err(io::Error::other(
                 "The source archive changed since it was opened.",
             ));
@@ -50,31 +46,22 @@ impl TrashSource {
         Ok(())
     }
 
-    /// The portal takes an open, read/write descriptor and does the move.
-    /// The descriptor pins the verified file. No direct unlink fallback.
+    /// Verify the file again through the open handle before handing it to Trash.
     pub fn checked_file(&self) -> io::Result<File> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-            .open(&self.path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || Stamp::of(&metadata) != self.stamp {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        // The Trash portal requests a read/write descriptor.
+        #[cfg(unix)]
+        options.write(true);
+        let file = filesystem::nofollow(&mut options).open(&self.path)?;
+        let (metadata, stamp) = filesystem::file_stamp(&file)?;
+        if !metadata.is_file() || filesystem::is_reparse_point(&metadata) || stamp != self.stamp {
             return Err(io::Error::other(
                 "The source archive changed since it was opened.",
             ));
         }
         Ok(file)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stamp {
-    dev: u64,
-    ino: u64,
-    bytes: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
 }
 
 /// Identity at the start of verification. Do not remove originals if the
@@ -86,13 +73,13 @@ pub struct CreatedArchive {
 
 impl CreatedArchive {
     pub fn capture(path: &Path) -> io::Result<Self> {
-        let meta = fs::symlink_metadata(path)?;
-        if !meta.is_file() {
+        let (meta, stamp) = filesystem::path_stamp(path, false)?;
+        if !meta.is_file() || filesystem::is_reparse_point(&meta) {
             return Err(io::Error::other("The archive is not a regular file."));
         }
         Ok(Self {
             path: path.to_owned(),
-            stamp: Stamp::of(&meta),
+            stamp,
         })
     }
 
@@ -126,12 +113,15 @@ impl SourceTree {
             cancel::check()?;
             let item = path.join(&relative);
             // Preserve links as links, including in directories.
-            let meta = fs::symlink_metadata(if relative.as_os_str().is_empty() {
-                path
-            } else {
-                &item
-            })?;
-            if meta.is_dir() {
+            let (meta, stamp) = filesystem::path_stamp(
+                if relative.as_os_str().is_empty() {
+                    path
+                } else {
+                    &item
+                },
+                false,
+            )?;
+            if meta.is_dir() && !filesystem::is_reparse_point(&meta) {
                 for child in fs::read_dir(&item)? {
                     cancel::check()?;
                     pending.push(relative.join(child?.file_name()));
@@ -142,7 +132,7 @@ impl SourceTree {
                     item.display()
                 )));
             }
-            entries.insert(relative, Stamp::of(&meta));
+            entries.insert(relative, stamp);
         }
         Ok(entries)
     }
@@ -175,6 +165,15 @@ impl TrashBatch {
             Ok(fs::canonicalize(parent)?.join(name))
         }
         let archive = normalized(archive)?;
+        #[cfg(windows)]
+        let archive_ancestors = archive
+            .ancestors()
+            .map(|path| match filesystem::path_stamp(path, false) {
+                Ok((_, stamp)) => Ok(Some(stamp.identity)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            })
+            .collect::<io::Result<Vec<_>>>()?;
         let mut candidates = sources
             .iter()
             .map(|path| normalized(path))
@@ -190,8 +189,20 @@ impl TrashBatch {
             {
                 continue;
             }
-            let directory = fs::symlink_metadata(&path)?.is_dir();
-            if path == archive || (directory && archive.starts_with(&path)) {
+            let metadata = fs::symlink_metadata(&path)?;
+            let directory = metadata.is_dir() && !filesystem::is_reparse_point(&metadata);
+            let inside_source = path == archive || (directory && archive.starts_with(&path));
+            #[cfg(windows)]
+            let inside_source = {
+                let (_, stamp) = filesystem::path_stamp(&path, false)?;
+                inside_source
+                    || archive_ancestors
+                        .iter()
+                        .take(if directory { usize::MAX } else { 1 })
+                        .flatten()
+                        .any(|id| *id == stamp.identity)
+            };
+            if inside_source {
                 return Err(io::Error::other(
                     "Choose an archive outside the sources before moving them to Trash.",
                 ));
@@ -207,6 +218,26 @@ impl TrashBatch {
 
     pub fn paths(&self) -> impl ExactSizeIterator<Item = &Path> {
         self.roots.iter().map(|tree| tree.path.as_path())
+    }
+
+    /// Bind the desktop handoff to the captured root, even if the path is
+    /// replaced after the full-tree check in move_checked.
+    #[cfg(windows)]
+    pub fn checked_root(&self, path: &Path) -> io::Result<File> {
+        let original = self
+            .roots
+            .iter()
+            .find(|root| root.path == path)
+            .and_then(|root| root.entries.get(Path::new("")))
+            .ok_or_else(|| io::Error::other("Path was not included in the Trash batch."))?;
+        let file = filesystem::open_for_stamp(path, false)?;
+        if filesystem::file_stamp(&file)?.1 != *original {
+            return Err(io::Error::other(format!(
+                "{} changed since creation started.",
+                path.display()
+            )));
+        }
+        Ok(file)
     }
 
     /// Check every source before the first move. Recheck the archive and the
@@ -249,18 +280,6 @@ pub fn safe_verification(result: &JobResult) -> bool {
         && matches!(result.outcome, Some(Outcome::Tested { .. }))
 }
 
-impl Stamp {
-    fn of(metadata: &Metadata) -> Self {
-        Self {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            bytes: metadata.size(),
-            modified: (metadata.mtime(), metadata.mtime_nsec()),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-        }
-    }
-}
-
 /// A conflict answered with Skip can still have a successful engine status.
 /// Preserve the archive in that case so it still holds the skipped contents.
 pub fn extracted_everything_requested(result: &JobResult) -> bool {
@@ -270,14 +289,14 @@ pub fn extracted_everything_requested(result: &JobResult) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink};
+    use std::fs;
 
     #[test]
     fn hands_over_the_unchanged_regular_file_only() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("source.tar");
         fs::write(&path, b"archive").unwrap();
-        let source = TrashSource::new(path.clone(), &fs::metadata(&path).unwrap());
+        let source = TrashSource::new(path.clone(), filesystem::path_stamp(&path, true).unwrap().1);
         assert!(source.checked_file().is_ok());
 
         let other = root.path().join("other.tar");
@@ -285,9 +304,12 @@ mod tests {
         fs::write(&path, b"archive").unwrap();
         assert!(source.checked_file().is_err());
         assert_eq!(fs::read(&path).unwrap(), b"archive");
-        fs::remove_file(&path).unwrap();
-        symlink(&other, &path).unwrap();
-        assert!(source.checked_file().is_err());
+        #[cfg(unix)]
+        {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&other, &path).unwrap();
+            assert!(source.checked_file().is_err());
+        }
         assert_eq!(fs::read(other).unwrap(), b"archive");
     }
 

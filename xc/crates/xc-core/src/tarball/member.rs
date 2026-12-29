@@ -3,12 +3,13 @@
 use super::metadata::{Fields, NameKind, local_name, pax_time};
 use super::sparse::SparseMap;
 use super::{Attributes, Pax, PaxOptions, SparseOptions, Style, append_pax, reader, set_name};
+use crate::archive::{member_bytes, stored_member_bytes};
 use crate::entry::{Entry, Kind, Source};
 use crate::error::{Error, Result, require};
+use crate::platform::Metadata;
 use crate::stream::meta::{MemberKind, MemberMeta, Timestamp, file_time, own_record, stamp};
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::ops::Range;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use tar::{Builder, EntryType, Header};
 
@@ -79,15 +80,14 @@ pub(crate) fn encode(meta: &MemberMeta) -> Result<Head> {
     valid!(meta.mode <= 0o7777, "the mode has more than permissions");
     // `xc create` stores the type of the file too, as stat gives it.
     let bits = match meta.kind {
-        MemberKind::File | MemberKind::Hardlink(_) => libc::S_IFREG,
-        MemberKind::Directory => libc::S_IFDIR,
-        MemberKind::Symlink(_) => libc::S_IFLNK,
-        MemberKind::Fifo => libc::S_IFIFO,
-        MemberKind::CharacterDevice { .. } => libc::S_IFCHR,
-        MemberKind::BlockDevice { .. } => libc::S_IFBLK,
+        MemberKind::File | MemberKind::Hardlink(_) => 0o100000,
+        MemberKind::Directory => 0o040000,
+        MemberKind::Symlink(_) => 0o120000,
+        MemberKind::Fifo => 0o010000,
+        MemberKind::CharacterDevice { .. } => 0o020000,
+        MemberKind::BlockDevice { .. } => 0o060000,
     };
-    #[allow(clippy::useless_conversion, reason = "macOS has 16 bits for them")]
-    header.set_mode(meta.mode | u32::from(bits));
+    header.set_mode(meta.mode | bits);
     for (id, key) in [(meta.uid, &b"uid"[..]), (meta.gid, b"gid")] {
         if id > ID_MAX {
             pax.push((key.to_vec(), id.to_string().into_bytes()));
@@ -124,7 +124,7 @@ pub(crate) fn encode(meta: &MemberMeta) -> Result<Head> {
         }
     }
 
-    let mut path = meta.path.as_os_str().as_bytes().to_vec();
+    let mut path = stored_member_bytes(&meta.path).into_owned();
     valid!(
         !path.is_empty() && !path.contains(&0),
         "a member needs a name"
@@ -156,25 +156,18 @@ pub(crate) fn encode(meta: &MemberMeta) -> Result<Head> {
         path.push(b'/');
     }
     let plain = |name: &[u8]| name.len() <= 100 && name.is_ascii();
-    if !plain(&path)
-        || set_name(
-            &mut header,
-            Path::new(std::ffi::OsStr::from_bytes(&path)),
-            Style::Pax,
-        )
-        .is_err()
-    {
+    if !plain(&path) || set_name(&mut header, &path, Style::Pax).is_err() {
         pax.push((b"path".to_vec(), path.clone()));
         let len = path.len().min(100);
         header.as_old_mut().name[..len].copy_from_slice(&path[..len]);
     }
     if let Some(link) = link {
-        let link = link.as_os_str().as_bytes();
+        let link = stored_member_bytes(link);
         valid!(
             !link.is_empty() && !link.contains(&0),
             "a link needs a target"
         );
-        if !plain(link) {
+        if !plain(&link) {
             pax.push((b"linkpath".to_vec(), link.to_vec()));
         }
         let len = link.len().min(100);
@@ -277,10 +270,10 @@ pub(crate) fn decode(
         (!name.is_empty()).then(|| name.to_vec())
     };
     let time = |key: &[u8]| pax.get(key).map(reader::parse_time).transpose();
-    let path = entry.path.as_os_str().as_bytes();
+    let path = member_bytes(entry.path.as_os_str());
     let trimmed = match path.iter().rposition(|&byte| byte != b'/') {
         Some(last) if kind == MemberKind::Directory => &path[..=last],
-        _ => path,
+        _ => &path,
     };
     let mut meta = MemberMeta {
         size: if kind == MemberKind::File {
@@ -298,7 +291,7 @@ pub(crate) fn decode(
         changed: time(b"ctime")?.map(stamp),
         created: time(b"LIBARCHIVE.creationtime")?.map(stamp),
         data,
-        ..MemberMeta::new(Path::new(std::ffi::OsStr::from_bytes(trimmed)), kind)
+        ..MemberMeta::new(Path::new(&crate::platform::os_str(trimmed)), kind)
     };
     for (key, value) in pax.records() {
         if !meta.set_attribute(key.to_vec(), value.to_vec()) && own_record(key) {

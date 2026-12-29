@@ -1,13 +1,13 @@
 //! Parts of the tar that some sources would become, without writing the rest of it.
 
-use super::inode;
 use super::volume::BLOCK;
+use super::{inode, set_source_metadata};
+use crate::archive::stored_member_bytes;
 use crate::codec::{Choice, Estimate, Filter};
 use crate::entry::{Kind, Source};
 use crate::error::Result;
+use crate::platform::FileReadAt;
 use std::collections::HashSet;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileExt;
 use std::time::Duration;
 use tar::{EntryType, Header};
 
@@ -21,7 +21,7 @@ struct Sample<'a> {
 const NAME: usize = 100;
 
 fn head(source: &Source) -> u64 {
-    let name = source.entry.path.as_os_str().len() as u64;
+    let name = stored_member_bytes(&source.entry.path).len() as u64;
     // A longer one is a member of its own.
     let long = if name > NAME as u64 {
         BLOCK + name.next_multiple_of(BLOCK)
@@ -55,7 +55,7 @@ impl<'a> Sample<'a> {
     fn head(&self, index: usize) -> Vec<u8> {
         let source = &self.sources[index];
         let mut header = Header::new_gnu();
-        header.set_metadata(&source.metadata);
+        set_source_metadata(&mut header, source);
         let stored = self.starts[index].1;
         header.set_size(if stored { source.entry.size } else { 0 });
         header.set_entry_type(match &source.entry.kind {
@@ -64,11 +64,11 @@ impl<'a> Sample<'a> {
             _ if stored => EntryType::Regular,
             _ => EntryType::Link,
         });
-        let name = source.entry.path.as_os_str().as_bytes();
+        let name = stored_member_bytes(&source.entry.path);
         let mut data = Vec::new();
         if name.len() > NAME {
             data.extend_from_slice(header.as_bytes());
-            data.extend_from_slice(name);
+            data.extend_from_slice(&name);
             data.resize(data.len().next_multiple_of(BLOCK as usize), 0);
         }
         let short = &name[..name.len().min(NAME)];

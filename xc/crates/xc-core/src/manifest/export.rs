@@ -1,13 +1,14 @@
 //! Portable verification files for the restored filesystem.
 
 use super::tree::{ExpectedTree, RestoredEntry};
-use super::{Algorithm, Kind, Member, MemberOptions, Reader, decode_path, encode_path, scan};
+use super::{
+    Algorithm, Kind, Member, MemberOptions, Reader, decode_path, encode_path, path_bytes, scan,
+};
 use crate::error::{Error, Result};
 use crate::progress::Progress;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -82,7 +83,7 @@ pub fn export_manifest(
                 format.hash_name()
             ))
         })?;
-        write_checksum_line(output, digest, archive.as_bytes())?;
+        write_checksum_line(output, digest, &path_bytes(archive))?;
         return Ok(());
     }
     export_records(reader, output, format)
@@ -125,9 +126,7 @@ fn export_records(
             }
         }
         if format == ExportFormat::Mtree {
-            if path
-                .as_os_str()
-                .as_bytes()
+            if path_bytes(path.as_os_str())
                 .iter()
                 .any(|byte| b"?*[".contains(byte))
             {
@@ -171,7 +170,7 @@ fn export_records(
                 write_checksum_line(
                     &mut *output,
                     &file.digests[&format.algorithm()],
-                    name.as_os_str().as_bytes(),
+                    &path_bytes(name.as_os_str()),
                 )?;
             }
         }
@@ -210,11 +209,11 @@ fn write_mtree(
     entry: RestoredEntry<'_>,
     nlink: Option<usize>,
 ) -> Result<()> {
-    let path = entry.path.as_os_str().as_bytes();
+    let path = path_bytes(entry.path.as_os_str());
     output.write_all(b".")?;
     if !path.is_empty() {
         output.write_all(b"/")?;
-        write_mtree_name(output, path)?;
+        write_mtree_name(output, &path)?;
     }
     let kind = entry.member.map_or(Kind::Directory, |member| member.kind);
     let name = match kind {
@@ -247,7 +246,7 @@ fn write_mtree(
             .expect("validated link");
         let target = decode_path(target)?;
         output.write_all(b" link=")?;
-        write_mtree_name(output, target.as_os_str().as_bytes())?;
+        write_mtree_name(output, &path_bytes(target.as_os_str()))?;
     }
     writeln!(output)?;
     Ok(())

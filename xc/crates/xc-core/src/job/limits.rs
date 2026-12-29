@@ -210,8 +210,44 @@ impl Limits {
 /// assert_eq!(xc_core::job::free_bytes("/no/such/folder".as_ref()), None);
 /// ```
 pub fn free_bytes(path: &Path) -> Option<u64> {
-    let stat = rustix::fs::statvfs(path).ok()?;
-    Some(stat.f_bavail.saturating_mul(stat.f_frsize))
+    free_bytes_at(path).ok()
+}
+
+#[cfg(unix)]
+pub(super) fn free_bytes_at(path: &Path) -> std::io::Result<u64> {
+    let stat = rustix::fs::statvfs(path).map_err(std::io::Error::from)?;
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
+#[cfg(windows)]
+pub(super) fn free_bytes_at(path: &Path) -> std::io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path = path.canonicalize()?;
+    let directory = if path.is_dir() {
+        &path
+    } else {
+        crate::parent_of(&path)
+    };
+    let mut wide: Vec<_> = directory.as_os_str().encode_wide().collect();
+    if !wide.ends_with(&[u16::from(b'\\')]) {
+        wide.push(u16::from(b'\\'));
+    }
+    wide.push(0);
+    let mut free = 0;
+    // SAFETY: the directory is NUL terminated and the only requested output is writable.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(free)
 }
 
 /// The names [`ErrorKind::LimitExceeded`] gives each limit, for frontends to name their flags.

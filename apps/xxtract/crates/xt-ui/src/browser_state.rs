@@ -8,9 +8,7 @@ use xt_core::state::{SavedState, SavedTab, Session, Settings, Store};
 impl Browser {
     pub(crate) fn restore_state(&mut self, args: Vec<PathBuf>, cx: &mut Context<Self>) {
         if cfg!(test) {
-            for path in args {
-                self.open(path, cx);
-            }
+            self.open_paths(args, cx);
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -41,9 +39,8 @@ impl Browser {
                         reopen = saved.session.tabs.into_iter().map(|tab| tab.path).collect();
                     }
                 }
-                for path in reopen.into_iter().chain(args) {
-                    this.open(path, cx);
-                }
+                reopen.extend(args);
+                this.open_paths(reopen, cx);
                 cx.notify();
             });
         })
@@ -93,6 +90,7 @@ impl Browser {
                 tabs: if self.reopen {
                     self.tabs
                         .iter()
+                        .filter(|tab| tab.nested.is_none())
                         .filter(|tab| matches!(tab.state, TabState::Ready(_) | TabState::Stream(_)))
                         .map(|tab| SavedTab {
                             path: tab.path.clone(),

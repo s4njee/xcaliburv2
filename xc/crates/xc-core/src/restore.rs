@@ -312,7 +312,9 @@ impl<'a> Restorer<'a> {
         path: &Path,
         data: &mut dyn Read,
     ) -> Result<RestoreOutcome> {
+        #[cfg(unix)]
         let node = |kind, (major, minor)| Some((kind, libc::makedev(major as _, minor as _)));
+        #[cfg(unix)]
         let (kind, node) = match &meta.kind {
             MemberKind::File => (Kind::File, None),
             MemberKind::Directory => (Kind::Directory, None),
@@ -326,6 +328,25 @@ impl<'a> Restorer<'a> {
                 (Kind::File, node(libc::S_IFBLK, (*major, *minor)))
             }
         };
+        #[cfg(windows)]
+        let kind = match &meta.kind {
+            MemberKind::File => Kind::File,
+            MemberKind::Directory => Kind::Directory,
+            MemberKind::Symlink(target) => Kind::Symlink(target.clone()),
+            MemberKind::Hardlink(target) => Kind::Hardlink(target.clone()),
+            MemberKind::Fifo
+            | MemberKind::CharacterDevice { .. }
+            | MemberKind::BlockDevice { .. } => {
+                return Err(Error::new(
+                    crate::ErrorKind::UnsupportedFormat,
+                    "Windows cannot restore POSIX special files",
+                ));
+            }
+        };
+        #[cfg(unix)]
+        let special_node = node.is_some();
+        #[cfg(windows)]
+        let special_node = false;
         let is_file = meta.kind == MemberKind::File;
         let size = if is_file { meta.size } else { 0 };
         let mut entry = Entry {
@@ -377,7 +398,7 @@ impl<'a> Restorer<'a> {
 
         let stored = Pax::from_fields(meta.attributes());
         let has_link = matches!(entry.kind, Kind::Hardlink(_));
-        let mut restore = if node.is_some() || has_link || self.policy.keep == Keep::None {
+        let mut restore = if special_node || has_link || self.policy.keep == Keep::None {
             Default::default()
         } else {
             let attributes = self.policy.keep.attributes();
@@ -390,7 +411,10 @@ impl<'a> Restorer<'a> {
         if self.policy.times && self.policy.keep == Keep::All && node.is_none() && !has_link {
             restore.created = meta.created.map(file_time);
         }
-        restore.node = node;
+        #[cfg(unix)]
+        {
+            restore.node = node;
+        }
         #[cfg(target_os = "linux")]
         if self.policy.keep == Keep::All && node.is_none() && !has_link {
             restore.selinux = meta

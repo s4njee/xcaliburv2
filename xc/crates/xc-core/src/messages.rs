@@ -431,7 +431,9 @@ mod tests {
     #[test]
     fn the_documented_catalogue_is_current() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/messages.md");
-        let docs = std::fs::read_to_string(&path).unwrap();
+        let docs = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n");
         let start = docs.find("| ID |").unwrap();
         let current = format!("{}{}", &docs[..start], markdown_table());
         if std::env::var_os("XC_BLESS").is_some() {

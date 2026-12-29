@@ -11,19 +11,25 @@ use crate::entry::{Entry, Kind, Restore, Source, selinux};
 use crate::error::{Context, Result};
 #[cfg(target_os = "linux")]
 use crate::error::{bail, ensure};
+use crate::platform::MetadataExt;
 use filetime::FileTime;
+#[cfg(unix)]
 use std::cell::RefCell;
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{CStr, CString, OsStr, OsString};
+#[cfg(target_os = "linux")]
+use std::ffi::OsString;
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::ptr;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 use tar::Header;
+#[cfg(unix)]
 use xattr::FileExt;
 
 #[cfg(target_os = "linux")]
@@ -58,6 +64,7 @@ pub struct Attributes {
 
 /// The most that the attributes of one member may take in an archive that xc makes. A reader refuses
 /// a header of more than 16 MiB.
+#[cfg(unix)]
 const MAX_ATTRIBUTES: usize = 8 << 20;
 
 /// What `xc` stores and restores without being asked (XS-1). The names that say where a file was
@@ -158,7 +165,7 @@ impl Attributes {
     }
 
     pub fn mask(&mut self, pattern: &OsStr, include: bool) -> Result<()> {
-        let pattern = CString::new(pattern.as_bytes()).context("NUL in xattr mask")?;
+        let pattern = CString::new(pattern.as_encoded_bytes()).context("NUL in xattr mask")?;
         self.xattrs = true;
         if include {
             self.include.push(pattern);
@@ -235,14 +242,13 @@ impl Attributes {
     }
 
     fn permits(&self, name: &[u8], writing: bool) -> bool {
-        let Ok(c_name) = CString::new(name) else {
+        if name.contains(&0) {
             return false;
-        };
+        }
         let matches = |masks: &[CString]| {
-            masks.iter().any(|mask| {
-                // SAFETY: Both inputs are live, NUL-terminated strings.
-                unsafe { libc::fnmatch(mask.as_ptr(), c_name.as_ptr(), 0) == 0 }
-            })
+            masks
+                .iter()
+                .any(|mask| super::pax_options::matches(mask, name))
         };
         (if self.include.is_empty() {
             writing
@@ -259,6 +265,7 @@ impl Attributes {
         }) && !matches(&self.exclude)
     }
 
+    #[cfg(unix)]
     pub(super) fn gather(
         &self,
         source: &Source,
@@ -344,7 +351,7 @@ impl Attributes {
             match names {
                 Ok(names) => {
                     for name in names {
-                        if !self.permits(name.as_bytes(), true) {
+                        if !self.permits(name.as_encoded_bytes(), true) {
                             continue;
                         }
                         let value = match get(&name) {
@@ -364,7 +371,7 @@ impl Attributes {
                         }
                         {
                             let mut key = PAX_XATTR.to_vec();
-                            key.extend_from_slice(name.as_bytes());
+                            key.extend_from_slice(name.as_encoded_bytes());
                             fields.push((key, value));
                         }
                     }
@@ -375,6 +382,24 @@ impl Attributes {
                 }
                 Err(error) => return Err(error).context("listing extended attributes"),
             }
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn gather(
+        &self,
+        source: &Source,
+        _: Option<&File>,
+        _: bool,
+        _: &mut Fields,
+    ) -> Result<()> {
+        if self.active() {
+            diagnostics::warn(Warning::AttributeNotStored {
+                path: source.disk.clone(),
+                name: "POSIX filesystem attributes".to_owned(),
+                reason: "Windows does not provide these attributes".to_owned(),
+            });
         }
         Ok(())
     }
@@ -404,6 +429,7 @@ impl Attributes {
         Ok(result)
     }
 
+    #[cfg(unix)]
     fn restore_into(&self, kind: &Kind, pax: &Pax, result: &mut Restore) -> Result<()> {
         if !matches!(kind, Kind::File | Kind::Directory) {
             return Ok(());
@@ -443,16 +469,22 @@ impl Attributes {
                     .strip_prefix(PAX_XATTR)
                     .filter(|name| self.permits(name, false))
                 {
-                    values.insert(OsString::from_vec(name.to_vec()), value.to_vec());
+                    values.insert(crate::platform::os_string(name), value.to_vec());
                 }
             }
         }
         result.xattrs = values.into_iter().collect();
         Ok(())
     }
+
+    #[cfg(windows)]
+    fn restore_into(&self, _: &Kind, _: &Pax, _: &mut Restore) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// How many of the attributes in `stored` are ones that `attributes` restores.
+#[cfg(unix)]
 fn restore_count(stored: &Pax, attributes: &Attributes, kind: &Kind) -> usize {
     if !matches!(kind, Kind::File | Kind::Directory) {
         return 0;
@@ -474,6 +506,11 @@ fn restore_count(stored: &Pax, attributes: &Attributes, kind: &Kind) -> usize {
         .count()
 }
 
+#[cfg(windows)]
+fn restore_count(_: &Pax, _: &Attributes, _: &Kind) -> usize {
+    0
+}
+
 #[derive(Clone, Debug)]
 pub struct Account {
     id: Option<u32>,
@@ -488,7 +525,7 @@ pub enum NameKind {
 
 impl Account {
     pub fn parse(arg: &OsStr, kind: NameKind, previous: Option<&Self>) -> Result<Self> {
-        let bytes = arg.as_bytes();
+        let bytes = arg.as_encoded_bytes();
         let parse_numeric = |number: &[u8]| {
             if number.is_empty() || number.trim_ascii_start().starts_with(b"-") {
                 return Err(mapping::IdError::Invalid);
@@ -763,12 +800,14 @@ fn parse_id(bytes: &[u8]) -> Option<u32> {
 }
 
 /// Answers of the account database, which can take longer than archiving a small file.
+#[cfg(unix)]
 struct Accounts {
     names: HashMap<(NameKind, u32), Option<Vec<u8>>>,
     ids: HashMap<(NameKind, Vec<u8>), Option<u32>>,
     since: Instant,
 }
 
+#[cfg(unix)]
 impl Accounts {
     /// A program can run for days, and accounts change.
     const LIFETIME: Duration = Duration::from_secs(5);
@@ -793,6 +832,7 @@ impl Accounts {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
     Accounts::with(|known| {
         known
@@ -803,6 +843,12 @@ pub(crate) fn local_name(id: u32, kind: NameKind) -> Option<Vec<u8>> {
     })
 }
 
+#[cfg(windows)]
+pub(crate) fn local_name(_: u32, _: NameKind) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(unix)]
 pub(crate) fn local_id(name: &[u8], kind: NameKind) -> Option<u32> {
     let text = CString::new(name).ok()?;
     Accounts::with(|known| {
@@ -813,6 +859,12 @@ pub(crate) fn local_id(name: &[u8], kind: NameKind) -> Option<u32> {
     })
 }
 
+#[cfg(windows)]
+pub(crate) fn local_id(_: &[u8], _: NameKind) -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
 fn lookup(kind: NameKind, name: Option<&CStr>, id: u32) -> Option<(u32, Vec<u8>)> {
     let mut buffer = vec![0; 4096];
     loop {

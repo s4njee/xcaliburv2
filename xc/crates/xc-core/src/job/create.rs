@@ -6,6 +6,7 @@ use crate::archive::Format;
 use crate::capabilities::{Build, Solid};
 use crate::codec::{ArchiveCompression, Filter};
 use crate::entry::{self, Kind, WalkDecision, WalkSettings};
+use crate::error::Context;
 use crate::progress::{Phase, Progress};
 use crate::questions::{Action, Answer, FileKind, QuestionKind, Snapshot};
 use crate::{Error, ErrorKind, Result};
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 /// A file or directory to store under an explicit name in the archive.
@@ -120,6 +122,14 @@ pub struct CreateEncoding {
     /// written, and to hold every source with its size. Otherwise the job fails, and leaves what was
     /// there. Not for a stream.
     pub verify: bool,
+    /// Write AES-256 encryption. A 7z also protects its headers. Supply the password
+    /// separately with `Engine::start_with_password`. Publication always verifies the output.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub encrypt_with_password: bool,
+    /// Write a new ZIP or 7z set as `.001`, `.002`, and so on. Each part has at
+    /// most this many bytes. The destination must support recovery journals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_size: Option<NonZeroU64>,
 }
 
 /// Publication policy for an archive whose output name is already taken.
@@ -182,6 +192,45 @@ impl CreateMapped {
             .build()
             .map_err(|error| Error::invalid_request(error.to_string()))?;
         let format = archive_format(self.encoding.format, &self.archive)?;
+        if self.encoding.volume_size.is_some() {
+            if self.overwrite != OverwritePolicy::Refuse {
+                return Err(Error::invalid_request(
+                    "choose an unused archive name for split creation",
+                ));
+            }
+            if self
+                .archive
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_none()
+                || Format::from_path(&self.archive) != Some(format)
+            {
+                return Err(Error::invalid_request(
+                    "choose a named archive with the format's filename extension for split creation",
+                ));
+            }
+        }
+        if self.encoding.encrypt_with_password {
+            if !format
+                .support_with(&Build::compiled())
+                .write_encrypted
+                .is_available()
+            {
+                return Err(Error::unsupported_format(
+                    "this format cannot write a password-protected archive",
+                ));
+            }
+            if self.archive == Path::new("-") {
+                return Err(Error::invalid_request(
+                    "choose a file for the verified encrypted archive",
+                ));
+            }
+            if self.encoding.reproducible.is_some() {
+                return Err(Error::invalid_request(
+                    "password encryption cannot produce a reproducible archive",
+                ));
+            }
+        }
         let (level, compression) = self.encoding.prepare(format)?;
         Ok(Validated {
             format,
@@ -199,6 +248,29 @@ impl CreateMapped {
         asker: Option<&Asker>,
         ledger: &mut Ledger,
     ) -> Result<Outcome> {
+        if self.encoding.encrypt_with_password {
+            let password = crate::archive_secret::current().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::PasswordRequired,
+                    "enter a password to create this archive",
+                )
+            })?;
+            return crate::archive_secret::with(
+                Some(password),
+                Some(crate::archive_secret::ZipEncryption::Aes),
+                || self.run_create(stdout, progress, asker, ledger),
+            );
+        }
+        self.run_create(stdout, progress, asker, ledger)
+    }
+
+    fn run_create(
+        &self,
+        stdout: &mut Option<&mut Stdout<'_>>,
+        progress: &Progress,
+        asker: Option<&Asker>,
+        ledger: &mut Ledger,
+    ) -> Result<Outcome> {
         let request = self.prepare()?;
         let canonical = crate::canonical_output(&self.archive)?;
         if self.encoding.verify && canonical.is_none() {
@@ -207,13 +279,19 @@ impl CreateMapped {
             ));
         }
         let destination = sink(stdout, canonical.as_deref().unwrap_or(&self.archive))?;
+        let volume_output = canonical.as_deref().zip(self.encoding.volume_size);
+        if let Some((path, _)) = volume_output {
+            entry::volume_output::prepare(path)?;
+        }
         let outputs = canonical.as_deref().into_iter().collect::<Vec<_>>();
         let mut approval = Approval {
             policy: self.overwrite,
             asker,
             prior: None,
+            inputs: request.roots.iter().map(|(path, _)| path.clone()).collect(),
         };
-        if let Some(path) = &canonical
+        if volume_output.is_none()
+            && let Some(path) = &canonical
             && !approval.check(path)?
             && fs::symlink_metadata(path).is_ok()
         {
@@ -250,41 +328,56 @@ impl CreateMapped {
             crate::reproducible::normalize(&mut sources, stamp);
         }
         progress.start(request.format.payload_total(&sources)?);
-        let expected = RefCell::new(Expected::new(self.encoding.verify));
+        let expected = RefCell::new(Expected::new(
+            self.encoding.verify || self.encoding.encrypt_with_password,
+        ));
         for source in &sources {
             let entry = &source.entry;
             expected
                 .borrow_mut()
                 .member(&entry.path, &entry.kind, entry.size);
         }
-        crate::write_output_verified(
-            destination,
-            |path| approval.check(path),
-            None,
-            None,
-            |output| {
-                expected.borrow_mut().write(output, |_, output| {
-                    crate::capabilities::with_rar(self.encoding.rar.as_deref(), || {
-                        let mut output = progress.writer(output);
-                        let comment = self.encoding.comment.as_deref();
-                        crate::zip_comment::write(&mut output, comment, |output| {
-                            request.format.encode_with(
-                                output,
-                                request.level,
-                                request.compression,
-                                stamp,
-                                &sources,
-                                progress,
-                            )
-                        })
+        let write = |output: &mut dyn std::io::Write| {
+            expected.borrow_mut().write(output, |_, output| {
+                crate::capabilities::with_rar(self.encoding.rar.as_deref(), || {
+                    let mut output = progress.writer(output);
+                    let comment = self.encoding.comment.as_deref();
+                    crate::zip_comment::write(&mut output, comment, |output| {
+                        request.format.encode_with(
+                            output,
+                            request.level,
+                            request.compression,
+                            stamp,
+                            &sources,
+                            progress,
+                        )
                     })
-                    .map(|_| ())
                 })
-            },
-            |file| expected.borrow_mut().check(&self.archive, file, progress),
-        )?;
+                .map(|_| ())
+            })
+        };
+        let check = |file: &fs::File| expected.borrow_mut().check(&self.archive, file, progress);
+        if let Some((path, size)) = volume_output {
+            let mut staged = crate::stage_output(path, None)
+                .with_context(|| format!("creating temporary output for {}", path.display()))?;
+            crate::encode_staged(staged.as_file_mut(), write, check)?;
+            progress.phase(Phase::FinalizingArchive);
+            let count = entry::volume_output::publish(staged.as_file_mut(), path, size)?;
+            for n in 1..=count {
+                ledger.wrote(&crate::browse::volumes::piece_name(&self.archive, n));
+            }
+        } else {
+            crate::write_output_verified(
+                destination,
+                |path| approval.check(path),
+                None,
+                None,
+                write,
+                check,
+            )?;
+            ledger.wrote(&self.archive);
+        }
         progress.finish();
-        ledger.wrote(&self.archive);
         Ok(Outcome::Created {
             format: request.format,
         })
@@ -292,8 +385,16 @@ impl CreateMapped {
 }
 
 impl CreateEncoding {
+    /// Check the encoding for a format before a caller has selected its sources or output path.
+    pub fn validate_for(&self, format: Format) -> Result<()> {
+        self.prepare(format).map(drop)
+    }
+
     fn prepare(&self, format: Format) -> Result<(Option<u32>, ArchiveCompression)> {
         let support = format.support_with(&Build::compiled());
+        if self.volume_size.is_some() && !support.create_volumes() {
+            return Err(unsupported_setting(format, "numbered volumes"));
+        }
         let mut level = self.level;
         if let Some(method) = &self.method {
             if !support
@@ -332,10 +433,10 @@ impl CreateEncoding {
             return Err(unsupported_setting(format, "solid mode"));
         }
         if let Some(bytes) = self.dictionary_bytes {
-            if format != Format::Tar(Filter::Xz) {
-                return Err(unsupported_setting(format, "dictionary size"));
-            }
-            if !(4096..=64 << 20).contains(&bytes) {
+            let range = support
+                .create_dictionary_bytes()
+                .ok_or_else(|| unsupported_setting(format, "dictionary size"))?;
+            if !range.contains(&bytes) {
                 return Err(Error::invalid_request(
                     "the XZ dictionary must be between 4 KiB and 64 MiB",
                 ));
@@ -381,9 +482,7 @@ impl CreateEncoding {
             }
         }
         if let Some(threads) = self.threads {
-            if !matches!(format, Format::Tar(filter) if filter != Filter::None)
-                || self.dictionary_bytes.is_some()
-            {
+            if !support.create_thread_limit() || self.dictionary_bytes.is_some() {
                 return Err(unsupported_setting(format, "compression threads"));
             }
             if threads == 0 {
@@ -455,6 +554,7 @@ struct Approval<'a> {
     policy: OverwritePolicy,
     asker: Option<&'a Asker>,
     prior: Option<Snapshot>,
+    inputs: Vec<PathBuf>,
 }
 
 impl Approval<'_> {
@@ -472,6 +572,16 @@ impl Approval<'_> {
                     ErrorKind::Conflict,
                     format!("{} is not a regular archive destination", path.display()),
                 ));
+            }
+            for input in &self.inputs {
+                if destination_state(input)?
+                    .is_some_and(|source| source.identity() == current.identity())
+                {
+                    return Err(Error::invalid_request(
+                        "Choose a different output. Creation cannot replace a selected source.",
+                    )
+                    .at_member(input));
+                }
             }
             if self.policy == OverwritePolicy::Replace || self.prior == Some(current) {
                 return Ok(true);
@@ -500,8 +610,5 @@ impl Approval<'_> {
 }
 
 fn destination_state(path: &Path) -> Result<Option<Snapshot>> {
-    Snapshot::from_metadata(
-        fs::symlink_metadata(path).map(cap_std::fs::Metadata::from_just_metadata),
-        path,
-    )
+    Snapshot::from_metadata(crate::platform::cap_metadata(path, false), path)
 }

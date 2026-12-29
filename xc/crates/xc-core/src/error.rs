@@ -906,27 +906,35 @@ mod tests {
     #[test]
     fn diagnostic_layers_keep_context_without_repeating_the_member_or_os_reason() {
         let member = Path::new("p/a.txt");
-        let io = || io::Error::from_raw_os_error(libc::EEXIST);
+        #[cfg(unix)]
+        let exists = libc::EEXIST;
+        #[cfg(windows)]
+        let exists = windows_sys::Win32::Foundation::ERROR_FILE_EXISTS as i32;
+        let io = || io::Error::from_raw_os_error(exists);
+        let reason = io().to_string();
+        let reason = reason
+            .rsplit_once(" (os error ")
+            .map_or(reason.as_str(), |(message, _)| message);
         let error = Error::from(io())
-            .context("p/a.txt: Cannot open: File exists")
+            .context(format!("p/a.txt: Cannot open: {reason}"))
             .context("archive member p/a.txt")
             .at_member(member);
-        assert_eq!(error.layers(), ["p/a.txt: Cannot open: File exists"]);
+        assert_eq!(error.layers(), [format!("p/a.txt: Cannot open: {reason}")]);
         assert_eq!(
             error.downcast_ref::<io::Error>().unwrap().raw_os_error(),
-            Some(libc::EEXIST)
+            Some(exists)
         );
         assert!(error.message().contains("archive member p/a.txt"));
 
         let another_dir = Error::from(io())
-            .context("out/p/a.txt: Cannot open: File exists")
+            .context(format!("out/p/a.txt: Cannot open: {reason}"))
             .context("archive member p/a.txt")
             .at_member(member);
         assert_eq!(
             another_dir.layers(),
             [
-                "archive member p/a.txt",
-                "out/p/a.txt: Cannot open: File exists"
+                "archive member p/a.txt".to_owned(),
+                format!("out/p/a.txt: Cannot open: {reason}")
             ]
         );
     }

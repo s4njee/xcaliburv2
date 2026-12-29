@@ -4,10 +4,6 @@
 use std::{
     ffi::{OsStr, OsString},
     fmt, fs, io,
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::MetadataExt,
-    },
     path::{Path, PathBuf},
 };
 
@@ -18,6 +14,9 @@ use crate::{
         job::{Extract, ExtractSelected, Request},
         questions::OnConflict,
     },
+    filesystem::{self, Identity},
+    messages::destination_error,
+    native_path,
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -72,7 +71,25 @@ impl ExtractOptions {
         }
     }
 
+    /// Place all members inside a fresh sibling folder, even for a single-root archive.
+    pub fn beside_in_archive_folder(session: &ArchiveSession) -> Self {
+        Self {
+            archive_folder: true,
+            ..Self::here(session)
+        }
+    }
+
     pub fn plan(self, session: &ArchiveSession) -> Result<ExtractPlan, InvalidOptions> {
+        self.plan_for(&session.info.path, session.has_single_top_directory())
+    }
+
+    /// Plan an archive whose headers require a password. Keep member paths
+    /// intact until the engine authenticates and reads the index.
+    pub fn plan_locked(self, archive: &Path) -> Result<ExtractPlan, InvalidOptions> {
+        self.plan_for(archive, false)
+    }
+
+    fn plan_for(self, archive: &Path, single_top: bool) -> Result<ExtractPlan, InvalidOptions> {
         if self.destination.as_os_str().is_empty() {
             return Err(InvalidOptions::NoDestination);
         }
@@ -84,14 +101,13 @@ impl ExtractOptions {
             }
             Members::Selected(members) => members,
         };
-        if self.strip_top_directory && !session.has_single_top_directory() {
+        if self.strip_top_directory && !single_top {
             return Err(InvalidOptions::NoSingleTopDirectory);
         }
-        let archive = session.info.path.clone();
-        let child = self.archive_folder.then(|| archive_folder_name(&archive));
+        let child = self.archive_folder.then(|| archive_folder_name(archive));
         Ok(ExtractPlan {
             options: Extract {
-                archive,
+                archive: archive.to_owned(),
                 destination: self.destination,
                 conflicts: self.conflicts,
                 strip_components: usize::from(self.strip_top_directory),
@@ -118,18 +134,20 @@ pub struct ExtractPlan {
 #[derive(Debug)]
 pub struct DestinationReservation {
     path: PathBuf,
-    device: u64,
-    inode: u64,
+    identity: Identity,
 }
 
 impl DestinationReservation {
     pub fn release(self) -> io::Result<()> {
-        let metadata = match fs::symlink_metadata(&self.path) {
-            Ok(metadata) => metadata,
+        let (metadata, stamp) = match filesystem::path_stamp(&self.path, false) {
+            Ok(current) => current,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
-        if metadata.is_dir() && metadata.dev() == self.device && metadata.ino() == self.inode {
+        if metadata.is_dir()
+            && !filesystem::is_reparse_point(&metadata)
+            && stamp.identity == self.identity
+        {
             match fs::remove_dir(self.path) {
                 Err(error)
                     if matches!(
@@ -178,81 +196,120 @@ impl ExtractPlan {
         &self,
         reserve: bool,
     ) -> io::Result<(PathBuf, Option<DestinationReservation>)> {
-        cancel::check()?;
         let base = &self.options.destination;
         let Some(child) = &self.child else {
+            cancel::check()?;
             return Ok((base.clone(), None));
         };
-        if reserve {
-            fs::create_dir_all(base)?;
-        }
-        for ordinal in 1.. {
-            cancel::check()?;
-            let mut name = child.clone();
-            if ordinal > 1 {
-                name.push(format!(" ({ordinal})"));
-            }
-            let candidate = base.join(name);
-            if reserve {
-                match fs::create_dir(&candidate) {
-                    Ok(()) => {
-                        let reservation = fs::symlink_metadata(&candidate)
-                            .ok()
-                            .filter(|metadata| metadata.is_dir())
-                            .map(|metadata| DestinationReservation {
-                                path: candidate.clone(),
-                                device: metadata.dev(),
-                                inode: metadata.ino(),
-                            });
-                        return Ok((candidate, reservation));
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(error) => return Err(error),
-                }
-            } else {
-                match fs::symlink_metadata(&candidate) {
-                    Ok(_) => continue,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        return Ok((candidate, None));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        unreachable!()
+        choose_archive_folder(base, child, reserve)
     }
 }
 
+/// Preview the next available folder for a bare stream without creating it.
+pub fn preview_archive_folder(base: &Path, source: &Path) -> io::Result<PathBuf> {
+    choose_archive_folder(base, &archive_folder_name(source), false).map(|(path, _)| path)
+}
+
+/// Reserve a named folder for a bare stream using the same rule as archives.
+pub fn reserve_archive_folder(
+    base: &Path,
+    source: &Path,
+) -> io::Result<(PathBuf, Option<DestinationReservation>)> {
+    choose_archive_folder(base, &archive_folder_name(source), true)
+}
+
+fn choose_archive_folder(
+    base: &Path,
+    child: &OsStr,
+    reserve: bool,
+) -> io::Result<(PathBuf, Option<DestinationReservation>)> {
+    cancel::check()?;
+    if reserve {
+        fs::create_dir_all(base).map_err(|error| destination_error(base, error))?;
+    }
+    for ordinal in 1.. {
+        cancel::check()?;
+        let mut name = child.to_owned();
+        if ordinal > 1 {
+            name.push(format!(" ({ordinal})"));
+        }
+        let candidate = base.join(name);
+        if reserve {
+            match fs::create_dir(&candidate) {
+                Ok(()) => {
+                    let reservation = filesystem::path_stamp(&candidate, false)
+                        .ok()
+                        .filter(|(metadata, _)| {
+                            metadata.is_dir() && !filesystem::is_reparse_point(metadata)
+                        })
+                        .map(|(_, stamp)| DestinationReservation {
+                            path: candidate.clone(),
+                            identity: stamp.identity,
+                        });
+                    return Ok((candidate, reservation));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(destination_error(&candidate, error)),
+            }
+        } else {
+            match fs::symlink_metadata(&candidate) {
+                Ok(_) => continue,
+                Err(error) if filesystem::path_missing(&error) => {
+                    return Ok((candidate, None));
+                }
+                Err(error) => return Err(destination_error(&candidate, error)),
+            }
+        }
+    }
+    unreachable!()
+}
+
 fn archive_folder_name(path: &Path) -> OsString {
-    let name = path.file_name().unwrap_or(OsStr::new("Archive"));
-    let name_bytes = name.as_bytes();
-    let tar_suffix = [
-        b".tar.gz".as_slice(),
-        b".tar.xz",
-        b".tar.bz2",
-        b".tar.bz3",
-        b".tar.zst",
-        b".tar.zstd",
-        b".tar.lzma",
-    ]
-    .into_iter()
-    .find(|suffix| {
-        name_bytes.len() > suffix.len()
-            && name_bytes[name_bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-    });
-    let stem = if let Some(suffix) = tar_suffix {
-        OsString::from_vec(name_bytes[..name_bytes.len() - suffix.len()].to_vec())
-    } else {
-        Path::new(name).file_stem().unwrap_or(name).to_owned()
+    use xc_core::{archive::Format, browse::volumes, codec::Filter};
+
+    let stem = match volumes::whole_name(path) {
+        Some(whole)
+            if path
+                .extension()
+                .is_some_and(|ext| ext.as_encoded_bytes().iter().all(u8::is_ascii_digit))
+                && (Format::from_path(Path::new(whole)).is_some()
+                    || Filter::from_suffix(Path::new(whole)).is_some()) =>
+        {
+            archive_stem(whole)
+        }
+        Some(whole) => whole.to_owned(),
+        None => archive_stem(path.file_name().unwrap_or(OsStr::new("Archive"))),
     };
     // Names like "..zip" and "...zip" have "." and ".." as their
     // stems. The wrapper must be a new child, not the base or its parent.
-    if !matches!(
-        Path::new(&stem).components().next(),
-        Some(std::path::Component::Normal(_))
-    ) {
+    let mut components = Path::new(&stem).components();
+    if !matches!(components.next(), Some(std::path::Component::Normal(name)) if name == stem)
+        || components.next().is_some()
+        || !native_path::valid_filename(&stem)
+    {
         "Archive".into()
     } else {
         stem
+    }
+}
+
+fn archive_stem(name: &OsStr) -> OsString {
+    use xc_core::{archive::Format, codec::Filter};
+    let name_bytes = name.as_encoded_bytes();
+    let tar_suffix = Filter::STREAMS
+        .into_iter()
+        .flat_map(|filter| Format::Tar(filter).suffixes())
+        .copied()
+        .chain([".tar.lzma"])
+        .filter(|suffix| suffix.starts_with(".tar."))
+        .find(|suffix| {
+            name_bytes.len() > suffix.len()
+                && name_bytes[name_bytes.len() - suffix.len()..]
+                    .eq_ignore_ascii_case(suffix.as_bytes())
+        });
+    if let Some(suffix) = tar_suffix {
+        native_path::prefix(name, name_bytes.len() - suffix.len()).to_owned()
+    } else {
+        Path::new(name).file_stem().unwrap_or(name).to_owned()
     }
 }

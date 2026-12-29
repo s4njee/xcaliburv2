@@ -1,12 +1,11 @@
 //! Durable archive job requests and results. Interactive answers do not enter
 //! history: only the request that started the job and its terminal result do.
 
+use crate::native_path;
 use serde::{Deserialize, Serialize};
 use std::{
-    ffi::OsString,
     fs::{self, File},
     io::{self, BufReader, BufWriter, Write},
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
 use xc_core::{
@@ -16,7 +15,10 @@ use xc_core::{
 };
 
 const VERSION: u32 = 1;
+#[cfg(unix)]
 const RAW_PATH: &str = "\0xxtract-path:";
+#[cfg(windows)]
+const RAW_PATH: &str = "\0xxtract-path-utf16:";
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct JobHistory {
@@ -62,7 +64,7 @@ impl JobHistory {
     }
 
     // xc's JSON path fields are strings. Keep ordinary paths readable and
-    // escape arbitrary Unix bytes in those same fields, preserving retries.
+    // escape native non-Unicode names in those fields, preserving retries.
     fn map_paths(&mut self, map: fn(&mut PathBuf) -> io::Result<()>) -> io::Result<()> {
         match &mut self.request {
             Request::Extract(request) => map_extraction_paths(request, map)?,
@@ -80,9 +82,34 @@ impl JobHistory {
                     map(source)?;
                 }
             }
+            Request::CreateMapped(request) => {
+                map(&mut request.archive)?;
+                for source in &mut request.sources {
+                    map(&mut source.source)?;
+                    map(&mut source.member)?;
+                }
+                if let Some(rar) = &mut request.encoding.rar {
+                    map(rar)?;
+                }
+            }
             Request::Convert(request) => {
                 map(&mut request.archive)?;
                 map(&mut request.output)?;
+            }
+            Request::CheckedEdit(request) => {
+                let edit = &mut request.edit;
+                map(&mut edit.archive)?;
+                for path in edit.add.iter_mut().chain(&mut edit.remove) {
+                    map(path)?;
+                }
+                for source in &mut edit.add_as {
+                    map(&mut source.source)?;
+                    map(&mut source.member)?;
+                }
+                for rename in &mut edit.rename {
+                    map(&mut rename.from)?;
+                    map(&mut rename.to)?;
+                }
             }
             Request::Test(request) => map(&mut request.archive)?,
             Request::Decompress(request) => {
@@ -162,7 +189,7 @@ fn map_error_paths(
 fn encode_path(path: &mut PathBuf) -> io::Result<()> {
     if path.to_str().is_none_or(|text| text.starts_with(RAW_PATH)) {
         use std::fmt::Write as _;
-        let bytes = path.as_os_str().as_bytes();
+        let bytes = native_path::encode(path.as_os_str());
         let mut encoded = String::with_capacity(RAW_PATH.len() + bytes.len() * 2);
         encoded.push_str(RAW_PATH);
         for byte in bytes {
@@ -190,14 +217,16 @@ fn decode_path(path: &mut PathBuf) -> io::Result<()> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).map_err(|_| invalid()))
         .collect::<io::Result<Vec<_>>>()?;
-    *path = OsString::from_vec(bytes).into();
+    *path = native_path::decode(bytes).ok_or_else(invalid)?.into();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
     use xc_core::{
         job::{EntryReport, ExtractSelected, Outcome, Status},
         questions::OnConflict,
@@ -207,11 +236,27 @@ mod tests {
     fn round_trips_partial_result_and_retry_with_raw_paths() {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("job.json");
-        let raw = |bytes: &[u8]| PathBuf::from(OsString::from_vec(bytes.to_vec()));
+        #[cfg(unix)]
+        let raw = |bytes: &[u8]| PathBuf::from(native_path::decode(bytes.to_vec()).unwrap());
+        #[cfg(windows)]
+        let raw = |bytes: &[u8]| {
+            let units = bytes
+                .iter()
+                .flat_map(|&byte| {
+                    let unit = if byte.is_ascii() {
+                        u16::from(byte)
+                    } else {
+                        0xd800 + u16::from(byte)
+                    };
+                    unit.to_le_bytes()
+                })
+                .collect();
+            PathBuf::from(native_path::decode(units).unwrap())
+        };
         let archive = raw(b"/archive-\xff.tar");
         let destination = raw(b"/destination-\xfe");
         let failed = raw(b"folder/member-\xfd");
-        let second = raw(b"\x00xxtract-path:beef");
+        let second = PathBuf::from(format!("{RAW_PATH}beef"));
         let request = Request::Extract(Extract {
             archive: archive.clone(),
             destination: destination.clone(),
@@ -253,6 +298,7 @@ mod tests {
         };
 
         JobHistory::write(&file, &request, &result).unwrap();
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600

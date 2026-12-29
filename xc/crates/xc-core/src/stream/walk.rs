@@ -23,16 +23,18 @@
 use super::meta::{Keep, MemberKind, MemberMeta};
 use crate::entry::atime::Mode;
 use crate::error::{Context, Error, Result};
+use crate::platform::{self, Metadata, MetadataExt};
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+#[cfg(unix)]
 use rustix::fs::{Dir, OFlags};
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 /// A file, folder or link on disk that can go into an archive.
@@ -79,7 +81,7 @@ impl WalkItem {
     /// a backup needs them only for files that changed.
     pub fn read_attributes(&mut self, keep: Keep) -> Result<()> {
         self.keep = keep;
-        let metadata = std::fs::symlink_metadata(&self.disk)
+        let metadata = platform::symlink_metadata(&self.disk)
             .with_context(|| format!("{}: Cannot stat", self.disk.display()))?;
         self.meta
             .read_attributes(&self.disk, None, &metadata, self.keep)
@@ -88,19 +90,18 @@ impl WalkItem {
     /// Open the file, and bring `meta` up to date with it.
     pub(crate) fn open(&self, meta: &mut MemberMeta) -> Result<(File, Metadata)> {
         let opening = || format!("opening {}", self.disk.display());
-        let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW;
         // Only the owner may leave the time of the last access alone.
         let file = Mode::System
-            .open(&self.disk, flags)
+            .open_file(&self.disk, false)
             .or_else(|error| match error.kind() {
                 io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied => {
-                    Mode::Default.open(&self.disk, flags)
+                    Mode::Default.open_file(&self.disk, false)
                 }
                 _ => Err(error),
             })
             .with_context(opening)?;
-        let metadata = file.metadata().with_context(opening)?;
-        if !metadata.is_file() {
+        let metadata = platform::file_metadata(&file).with_context(opening)?;
+        if !metadata.is_file() || metadata.is_symlink() {
             return Err(Error::source_changed(format!(
                 "{} is no longer a file",
                 self.disk.display()
@@ -146,7 +147,8 @@ impl Patterns {
         let mut wrong = Vec::new();
         for line in text.split(|&byte| byte == b'\n') {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
-            let line = OsStr::from_bytes(line).to_string_lossy();
+            let line = platform::os_str(line);
+            let line = line.to_string_lossy();
             if let Err(error) = patterns.add_line(None, &line) {
                 wrong.push(error.to_string());
             }
@@ -290,8 +292,7 @@ type Report<'a> = dyn FnMut(LeftOut<'_>) + Send + 'a;
 /// # Example
 ///
 /// ```
-/// use std::os::unix::fs::MetadataExt;
-/// use xc_core::stream::meta::{Keep, MemberKind};
+/// use xc_core::stream::meta::{Keep, MemberKind, MemberMeta};
 /// use xc_core::stream::walk::{Follow, Reason, Walker};
 ///
 /// # fn main() -> xc_core::Result<()> {
@@ -300,7 +301,9 @@ type Report<'a> = dyn FnMut(LeftOut<'_>) + Send + 'a;
 ///     std::fs::write(folder.path().join(name), contents)?;
 /// }
 /// std::fs::write(folder.path().join(".backupignore"), "*.tmp\n")?;
-/// let archive = std::fs::File::create(folder.path().join("backup.tar"))?.metadata()?;
+/// let output = folder.path().join("backup.tar");
+/// std::fs::File::create(&output)?;
+/// let archive = MemberMeta::read(&output, "backup.tar", Keep::None)?.identity.unwrap();
 ///
 /// let mut left_out = Vec::new();
 /// let mut names = Vec::new();
@@ -313,7 +316,7 @@ type Report<'a> = dyn FnMut(LeftOut<'_>) + Send + 'a;
 ///     .leave_out_larger(8)
 ///     .one_file_system()
 ///     // The archive that is being written.
-///     .without(archive.dev(), archive.ino())
+///     .without(archive.device, archive.inode)
 ///     // Decide by name, or by what is known about a file.
 ///     .filter_path(|_, path| path != std::path::Path::new("private"))
 ///     .filter_item(|item| item.meta.kind != MemberKind::Fifo)
@@ -529,7 +532,7 @@ impl<'a> Walker<'a> {
 
     fn find(&mut self, mut disk: PathBuf, path: PathBuf, root: bool) -> Result<Option<WalkItem>> {
         let stat = |disk: &Path| {
-            std::fs::symlink_metadata(disk)
+            platform::symlink_metadata(disk)
                 .with_context(|| format!("{}: Cannot stat", disk.display()))
         };
         let mut metadata = stat(&disk)?;
@@ -546,8 +549,8 @@ impl<'a> Walker<'a> {
         {
             (disk, metadata) = (target, found);
         }
-        let folder = metadata.is_dir();
-        let reason = if metadata.file_type().is_socket() {
+        let folder = metadata.is_dir() && !metadata.is_symlink();
+        let reason = if is_socket(&metadata) {
             Some(Reason::Socket)
         } else if self.without.contains(&identity(&metadata)) {
             Some(Reason::Identity)
@@ -588,7 +591,11 @@ impl<'a> Walker<'a> {
             if self.one_file_system && metadata.dev() != self.device {
                 self.left_out(&item.disk, &path, Reason::FileSystem);
             } else {
-                let mut name = path.file_name().unwrap_or_default().as_bytes().to_vec();
+                let mut name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .as_encoded_bytes()
+                    .to_vec();
                 name.push(b'/');
                 let folder = Folder {
                     disk: item.disk.clone(),
@@ -707,7 +714,7 @@ impl Iterator for Walker<'_> {
             };
             let below = level.below.first_key_value().map(|(name, _)| name);
             let below_first = match (level.names.peek(), below) {
-                (Some(name), Some(below)) => below.as_slice() < name.as_bytes(),
+                (Some(name), Some(below)) => below.as_slice() < name.as_encoded_bytes(),
                 (None, Some(_)) => true,
                 (_, None) => false,
             };
@@ -730,7 +737,18 @@ fn identity(metadata: &Metadata) -> Identity {
     (metadata.dev(), metadata.ino())
 }
 
+#[cfg(unix)]
+fn is_socket(metadata: &Metadata) -> bool {
+    metadata.file_type().is_socket()
+}
+
+#[cfg(windows)]
+fn is_socket(_: &Metadata) -> bool {
+    false
+}
+
 /// The names in `folder`, which has to be the one that was found.
+#[cfg(unix)]
 fn list(folder: &Folder, names: &mut Vec<OsString>) -> Result<()> {
     let opening = || format!("{}: Cannot open", folder.disk.display());
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -752,20 +770,57 @@ fn list(folder: &Folder, names: &mut Vec<OsString>) -> Result<()> {
         let entry = entry.map_err(io::Error::from).with_context(reading)?;
         let name = entry.file_name().to_bytes();
         if !matches!(name, b"." | b"..") {
-            names.push(OsString::from_vec(name.to_vec()));
+            names.push(crate::platform::os_string(name));
         }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn list(folder: &Folder, names: &mut Vec<OsString>) -> Result<()> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    };
+
+    let opening = || format!("{}: Cannot open", folder.disk.display());
+    let file = OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&folder.disk)
+        .with_context(opening)?;
+    let metadata = platform::file_metadata(&file).with_context(opening)?;
+    if !metadata.is_dir()
+        || cap_std::fs::MetadataExt::file_attributes(&metadata) & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || identity(&metadata) != folder.identity
+    {
+        return Err(Error::source_changed(format!(
+            "{} is another folder now",
+            folder.disk.display()
+        )));
+    }
+    let reading = || format!("{}: Cannot read", folder.disk.display());
+    let directory = cap_std::fs::Dir::from_std_file(file);
+    for entry in directory.entries().with_context(reading)? {
+        names.push(entry.with_context(reading)?.file_name());
     }
     Ok(())
 }
 
 /// Open a file that others put there. It can be a pipe that nobody writes to.
 fn open_small(path: &Path) -> io::Result<File> {
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file: File = rustix::fs::open(path, flags, rustix::fs::Mode::empty())?.into();
+    let file = Mode::Default.open_file(path, true)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("not a file"));
     }
     Ok(file)
+}
+
+#[cfg(windows)]
+fn has_nodump(_: &Path, _: &Metadata) -> bool {
+    false
 }
 
 fn is_cache(tag: &Path) -> bool {

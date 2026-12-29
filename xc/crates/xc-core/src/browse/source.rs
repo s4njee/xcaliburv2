@@ -3,10 +3,12 @@
 
 use crate::Error;
 use crate::error::Result;
+#[cfg(unix)]
+use crate::platform::FileReadAt as _;
+use crate::platform::{MetadataExt as _, file_metadata};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::sync::Arc;
 
 /// Bytes an index can read at any offset, from any thread.
@@ -54,15 +56,59 @@ pub(crate) struct Identity {
     pub inode: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct EditRevision {
+    identity: [u64; 5],
+    changed: (i64, i64),
+}
+
+impl EditRevision {
+    pub(crate) fn of(file: &File, metadata: &crate::platform::Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        let changed = {
+            let _ = file;
+            (metadata.ctime(), metadata.ctime_nsec())
+        };
+        #[cfg(windows)]
+        let changed = {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+            };
+            let mut info = FILE_BASIC_INFO::default();
+            // SAFETY: the file owns the live handle and the output matches FileBasicInfo.
+            if unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    FileBasicInfo,
+                    (&raw mut info).cast(),
+                    size_of_val(&info) as u32,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            (info.ChangeTime, 0)
+        };
+        Ok(Self {
+            identity: Identity::from_metadata(metadata).numbers(),
+            changed,
+        })
+    }
+}
+
 impl Identity {
     pub fn of(file: &File) -> io::Result<Self> {
-        let metadata = file.metadata()?;
-        Ok(Self {
+        Ok(Self::from_metadata(&file_metadata(file)?))
+    }
+
+    pub(crate) fn from_metadata(metadata: &crate::platform::Metadata) -> Self {
+        Self {
             len: metadata.len(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
             device: metadata.dev(),
             inode: metadata.ino(),
-        })
+        }
     }
 
     /// All of it, to be stored.
@@ -80,20 +126,40 @@ impl Identity {
 /// An open archive file, as it was when indexed.
 #[derive(Debug)]
 pub(crate) struct FileSource {
-    pub file: File,
-    pub identity: Identity,
+    file: File,
+    identity: Identity,
+    #[cfg(windows)]
+    _original: File,
 }
 
 impl FileSource {
     /// The archive in `file`, from its start wherever its offset is.
     pub fn open(file: File) -> io::Result<Arc<dyn Source>> {
         let identity = Identity::of(&file)?;
-        Ok(Arc::new(Self { file, identity }))
+        Ok(Arc::new(Self::with_identity(file, identity)?))
+    }
+
+    pub(super) fn with_identity(file: File, identity: Identity) -> io::Result<Self> {
+        // Keep Windows positioned reads on a cursor that nobody reads from sequentially.
+        #[cfg(windows)]
+        let original = file;
+        #[cfg(windows)]
+        let file = crate::platform::reopen_for_read(&original)?;
+        Ok(Self {
+            file,
+            identity,
+            // The original may own delete-on-close for this file.
+            #[cfg(windows)]
+            _original: original,
+        })
     }
 }
 
 impl Source for FileSource {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        #[cfg(windows)]
+        return std::os::windows::fs::FileExt::seek_read(&self.file, buf, offset);
+        #[cfg(unix)]
         self.file.read_at(buf, offset)
     }
 
@@ -102,7 +168,10 @@ impl Source for FileSource {
     }
 
     fn duplicate_file(&self) -> io::Result<Option<File>> {
-        self.file.try_clone().map(Some)
+        #[cfg(unix)]
+        return self.file.try_clone().map(Some);
+        #[cfg(windows)]
+        return Ok(crate::platform::reopen_for_read(&self.file).ok());
     }
 
     fn check(&self) -> Result<()> {

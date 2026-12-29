@@ -12,21 +12,29 @@ use crate::error::{Context, Result, fail, require};
 #[cfg(target_os = "macos")]
 use crate::macos_metadata::Last;
 use crate::manifest::{ExtractionDigest, VerifiedContent};
+use crate::platform;
+#[cfg(windows)]
+use crate::platform::MetadataExt;
 use crate::times::set_file_handle_times;
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 use filetime::FileTime;
 use std::collections::HashSet;
-use std::ffi::{CString, OsString};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 #[cfg(target_os = "macos")]
 use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
 use xattr::FileExt;
 
 #[cfg(target_os = "macos")]
@@ -34,7 +42,7 @@ fn no_xattr_error() -> i32 {
     libc::ENOATTR
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn no_xattr_error() -> i32 {
     libc::ENODATA
 }
@@ -48,7 +56,7 @@ pub fn check_symlink(path: &Path, target: &Path) -> Result<()> {
     for component in target.components() {
         match component {
             Component::CurDir => {}
-            Component::Normal(_) => depth += 1,
+            Component::Normal(name) if super::safe_component(name) => depth += 1,
             Component::ParentDir if depth > 0 => depth -= 1,
             _ => fail!(
                 ErrorKind::UnsafePath {
@@ -158,15 +166,21 @@ struct Replacement {
 
 impl Replacement {
     fn new(parent: Dir) -> io::Result<Self> {
-        use cap_std::fs::{DirBuilder, DirBuilderExt};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let mut builder = DirBuilder::new();
-        builder.mode(0o700);
         loop {
             crate::check_interrupt()?;
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let name = OsString::from(format!(".xc-replace-{}-{sequence}", std::process::id()));
-            match parent.create_dir_with(&name, &builder) {
+            #[cfg(unix)]
+            let created = {
+                use cap_std::fs::{DirBuilder, DirBuilderExt};
+                let mut builder = DirBuilder::new();
+                builder.mode(0o700);
+                parent.create_dir_with(&name, &builder)
+            };
+            #[cfg(windows)]
+            let created = platform::create_private_directory(&parent, &name);
+            match created {
                 Ok(()) => match open_directory(&parent, Path::new(&name)) {
                     Ok(directory) => {
                         return Ok(Self {
@@ -187,19 +201,11 @@ impl Replacement {
     }
 
     fn open(&self, mode: u32) -> io::Result<File> {
-        use cap_std::fs::OpenOptionsExt;
-        let mut options = OpenOptions::new();
-        options
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(mode);
-        self.staging
-            .open_with("member", &options)
-            .map(cap_std::fs::File::into_std)
+        open_file(&self.staging, Path::new("member"), false, mode)
     }
 
     /// Make a pipe or a device where a file would be.
+    #[cfg(unix)]
     fn make_node(&self, mode: libc::mode_t, device: libc::dev_t) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         // SAFETY: the folder is open, and the name ends in a zero.
@@ -226,6 +232,7 @@ impl Replacement {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn publish(&self, leaf: &Path, original: Option<&Metadata>) -> io::Result<()> {
         use cap_std::fs::MetadataExt;
         crate::check_interrupt()?;
@@ -250,6 +257,18 @@ impl Replacement {
         self.staging.rename("member", &self.parent, leaf)
     }
 
+    #[cfg(windows)]
+    fn publish(&self, leaf: &Path, original: Option<&Metadata>) -> io::Result<()> {
+        crate::check_interrupt()?;
+        if original.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "replacing an existing entry on Windows requires extraction recovery",
+            ));
+        }
+        self.publish_new(leaf)
+    }
+
     fn publish_new(&self, leaf: &Path) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
         match rustix::fs::renameat_with(
@@ -265,10 +284,18 @@ impl Replacement {
             ) => {}
             Err(error) => return Err(error.into()),
         }
-        self.staging.hard_link("member", &self.parent, leaf)
+        #[cfg(unix)]
+        {
+            self.staging.hard_link("member", &self.parent, leaf)
+        }
+        #[cfg(windows)]
+        {
+            platform::rename_checked(&self.staging, Path::new("member"), &self.parent, leaf, None)
+        }
     }
 
     fn publish_link(&self, leaf: &Path, original: &Metadata) -> io::Result<()> {
+        #[cfg(unix)]
         use cap_std::fs::MetadataExt;
         let current = self.parent.symlink_metadata(leaf)?;
         // Publishing a target or staging an alias can change the old inode's ctime.
@@ -301,10 +328,11 @@ impl Drop for Replacement {
 impl Destination {
     pub(crate) fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
         match self {
+            #[cfg(unix)]
             Self::Confined(dir) => dir.symlink_metadata(path),
-            Self::Ambient(base) => {
-                fs::symlink_metadata(base.join(path)).map(Metadata::from_just_metadata)
-            }
+            #[cfg(windows)]
+            Self::Confined(dir) => platform::relative_metadata(dir, path),
+            Self::Ambient(base) => platform::cap_metadata(&base.join(path), false),
         }
     }
 
@@ -325,20 +353,26 @@ impl Destination {
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         match self {
             Self::Confined(dir) => dir.metadata(path),
-            Self::Ambient(base) => fs::metadata(base.join(path)).map(Metadata::from_just_metadata),
+            Self::Ambient(base) => platform::cap_metadata(&base.join(path), true),
         }
     }
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         match self {
+            #[cfg(unix)]
             Self::Confined(dir) => dir.create_dir(path),
+            #[cfg(windows)]
+            Self::Confined(dir) => platform::create_relative_directory(dir, path),
             Self::Ambient(base) => fs::create_dir(base.join(path)),
         }
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         match self {
+            #[cfg(unix)]
             Self::Confined(dir) => dir.create_dir_all(path),
+            #[cfg(windows)]
+            Self::Confined(dir) => platform::create_relative_directories(dir, path),
             Self::Ambient(base) => fs::create_dir_all(base.join(path)),
         }
     }
@@ -366,7 +400,10 @@ impl Destination {
 
     fn open_dir(&self, path: &Path) -> io::Result<Dir> {
         match self {
+            #[cfg(unix)]
             Self::Confined(dir) => dir.open_dir(path),
+            #[cfg(windows)]
+            Self::Confined(dir) => open_directory(dir, path).map(Dir::from_std_file),
             Self::Ambient(base) => Dir::open_ambient_dir(base.join(path), ambient_authority()),
         }
     }
@@ -374,6 +411,7 @@ impl Destination {
     fn open_directory(&self, path: &Path) -> io::Result<File> {
         match self {
             Self::Confined(dir) => open_directory(dir, path),
+            #[cfg(unix)]
             Self::Ambient(base) => {
                 use std::os::unix::fs::OpenOptionsExt;
                 fs::OpenOptions::new()
@@ -381,12 +419,19 @@ impl Destination {
                     .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
                     .open(base.join(path))
             }
+            #[cfg(windows)]
+            Self::Ambient(base) => {
+                let path = base.join(path);
+                let parent = Dir::open_ambient_dir(crate::parent_of(&path), ambient_authority())?;
+                open_directory(&parent, Path::new(path.file_name().unwrap_or_default()))
+            }
         }
     }
 
     fn open_file(&self, path: &Path, in_place: bool, mode: u32) -> io::Result<File> {
         match self {
             Self::Confined(dir) => open_file(dir, path, in_place, mode),
+            #[cfg(unix)]
             Self::Ambient(base) => {
                 use std::os::unix::fs::OpenOptionsExt;
                 fs::OpenOptions::new()
@@ -396,26 +441,58 @@ impl Destination {
                     .mode(mode)
                     .open(base.join(path))
             }
+            #[cfg(windows)]
+            Self::Ambient(base) => {
+                let path = base.join(path);
+                let parent = Dir::open_ambient_dir(crate::parent_of(&path), ambient_authority())?;
+                open_file(
+                    &parent,
+                    Path::new(path.file_name().unwrap_or_default()),
+                    in_place,
+                    mode,
+                )
+            }
         }
     }
 
+    #[cfg(unix)]
     fn symlink_contents(&self, target: &Path, path: &Path) -> io::Result<()> {
         match self {
-            Self::Confined(dir) => dir.symlink_contents(target, path),
+            Self::Confined(dir) => symlink_at(dir, target, path),
             Self::Ambient(base) => std::os::unix::fs::symlink(target, base.join(path)),
         }
     }
 
     fn hard_link(&self, target: &Path, path: &Path) -> io::Result<()> {
         match self {
-            Self::Confined(dir) => dir.hard_link(target, dir, path),
+            Self::Confined(dir) => hard_link_at(dir, target, dir, path),
             Self::Ambient(base) => fs::hard_link(base.join(target), base.join(path)),
         }
     }
 
-    fn backup(&self, policy: &backup::Policy, path: &Path) -> Result<Option<backup::Saved>> {
+    fn backup(
+        &self,
+        policy: &backup::Policy,
+        path: &Path,
+        #[cfg(windows)] archive: Option<(u64, u64)>,
+    ) -> Result<Option<backup::Saved>> {
         match self {
+            #[cfg(unix)]
             Self::Confined(dir) => policy.make(dir, path, false),
+            #[cfg(windows)]
+            Self::Confined(dir) => {
+                policy.make_checked_identity(dir, path, false, |_, _, metadata| {
+                    if archive == Some(cap_identity(metadata)) {
+                        return Err(Error::new(
+                            ErrorKind::UnsafePath {
+                                entry: path.to_owned(),
+                            },
+                            "extraction would replace the input archive",
+                        ));
+                    }
+                    Ok(())
+                })
+            }
             Self::Ambient(_) => {
                 let Some(leaf) = path.file_name() else {
                     // A root, "." or ".." names a directory, which is never backed up.
@@ -527,17 +604,25 @@ impl std::error::Error for DestinationError {
 fn at_destination<T>(result: io::Result<T>, path: &Path, operation: &'static str) -> Result<T> {
     result.map_err(|source| {
         // cap-std's own refusal to follow a path out of the destination has no system error code.
-        let escapes =
-            source.kind() == io::ErrorKind::PermissionDenied && source.raw_os_error().is_none();
+        let kind = match (source.kind(), source.raw_os_error()) {
+            (io::ErrorKind::PermissionDenied, None) => Some(ErrorKind::UnsafePath {
+                entry: path.to_owned(),
+            }),
+            // An unsupported filesystem operation says nothing about the archive format.
+            (io::ErrorKind::Unsupported, os_error) => Some(ErrorKind::Io {
+                path: Some(path.to_owned()),
+                op: Some(operation),
+                os_error,
+            }),
+            _ => None,
+        };
         let error = Error::from(anyhow::Error::new(DestinationError {
             path: path.to_owned(),
             operation,
             source,
         }));
-        if escapes {
-            error.with_kind(ErrorKind::UnsafePath {
-                entry: path.to_owned(),
-            })
+        if let Some(kind) = kind {
+            error.with_kind(kind)
         } else {
             error
         }
@@ -609,6 +694,7 @@ pub struct Restore {
     pub(crate) lenient: bool,
     pub owner: Option<(u32, u32)>,
     /// Make a pipe or a device instead of a file, of this type and number.
+    #[cfg(unix)]
     pub(crate) node: Option<(libc::mode_t, libc::dev_t)>,
     pub xattrs: Vec<(OsString, Vec<u8>)>,
     pub clear_xattrs: Vec<OsString>,
@@ -647,9 +733,20 @@ impl Restore {
             return false;
         }
         self.owner.is_none()
-            && self.node.is_none()
+            && !self.has_node()
             && self.xattrs.is_empty()
             && self.clear_xattrs.is_empty()
+    }
+
+    fn has_node(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.node.is_some()
+        }
+        #[cfg(windows)]
+        {
+            false
+        }
     }
 }
 
@@ -778,6 +875,10 @@ impl Extractor {
     /// Refuse to replace the archive being read.
     pub(crate) fn protect_archive(&mut self, archive: Option<(u64, u64)>) {
         self.archive = archive;
+        #[cfg(windows)]
+        if let Some(transaction) = &mut self.transaction {
+            transaction.protect_archive(archive);
+        }
     }
 
     /// Whether what the next entries replace is kept under a backup name.
@@ -955,7 +1056,11 @@ impl Extractor {
         {
             return Some((dir.clone(), leaf));
         }
-        let dir = Arc::new(root.open_dir(parent).ok()?);
+        #[cfg(unix)]
+        let dir = root.open_dir(parent).ok()?;
+        #[cfg(windows)]
+        let dir = Dir::from_std_file(open_directory(root, parent).ok()?);
+        let dir = Arc::new(dir);
         self.folder = Some((parent.to_owned(), dir.clone()));
         Some((dir, leaf))
     }
@@ -1142,11 +1247,7 @@ impl Extractor {
         if self.archive.is_some()
             && self.policy.existing == Existing::Replace
             && let Some(existing) = self.existing_entry(&path).ok().flatten()
-            && self.archive
-                == Some((
-                    cap_std::fs::MetadataExt::dev(&existing),
-                    cap_std::fs::MetadataExt::ino(&existing),
-                ))
+            && self.archive == Some(cap_identity(&existing))
         {
             fail!(
                 ErrorKind::UnsafePath {
@@ -1188,11 +1289,16 @@ impl Extractor {
                 let Destination::Confined(root) = &self.root else {
                     unreachable!("transactional extraction is confined");
                 };
-                backup.make_checked(root, &path, false, |backup, _| {
-                    transaction.record_backup(&path, backup)
+                backup.make_checked_identity(root, &path, false, |backup, _, metadata| {
+                    transaction.record_backup(&path, backup, metadata)
                 })
             } else {
-                self.root.backup(backup, &path)
+                self.root.backup(
+                    backup,
+                    &path,
+                    #[cfg(windows)]
+                    self.archive,
+                )
             }
             .map_err(transaction_io);
             at_destination(before, &visible, "Was unable to backup this file")?
@@ -1261,6 +1367,23 @@ impl Extractor {
             }
             other => at_destination(other, visible, operation)?,
         };
+        #[cfg(windows)]
+        if self.transaction.is_none()
+            && self.staged.is_none()
+            && self.policy.existing == Existing::Replace
+            && existing
+                .as_ref()
+                .is_some_and(|metadata| !(directory && metadata.is_dir()))
+        {
+            return at_destination(
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "replacing an existing entry on Windows requires extraction recovery. Choose a different destination.",
+                )),
+                visible,
+                operation,
+            );
+        }
         if let Some(target) = &hardlink
             && data.extraction_digest().is_none()
             && let Some(files) = &mut self.published_files
@@ -1288,7 +1411,9 @@ impl Extractor {
         }
         // Verified entries and replacements of regular files are written
         // in private until their bytes and metadata are ready to publish.
-        let checked = (data.extraction_digest().is_some() || restore.node.is_some())
+        let checked = (data.extraction_digest().is_some()
+            || restore.has_node()
+            || cfg!(windows) && matches!(entry.kind, Kind::File))
             && (self.staged.is_none() || hardlink.is_some())
             && (existing.is_none() || self.policy.existing == Existing::Replace);
         let replace_file = self.policy.existing == Existing::Replace
@@ -1298,7 +1423,7 @@ impl Extractor {
         if self.transaction.is_none()
             && !self.policy.gnu
             && matches!(self.root, Destination::Confined(_))
-            && (checked || replace_file)
+            && (checked || replace_file && (!cfg!(windows) || self.staged.is_none()))
         {
             if existing.is_none() {
                 at_destination(
@@ -1320,7 +1445,7 @@ impl Extractor {
                 (&hardlink, data.extraction_digest(), &self.root)
             {
                 at_destination(
-                    root.hard_link(target, &workspace.staging, "member"),
+                    hard_link_at(root, target, &workspace.staging, Path::new("member")),
                     visible,
                     operation,
                 )?;
@@ -1330,13 +1455,24 @@ impl Extractor {
                     operation,
                 )?;
                 digest.verify_reader(file)?;
-            } else if let Some((kind, device)) = restore.node {
-                let made = workspace.make_node(kind | (entry.mode & 0o777) as libc::mode_t, device);
-                at_destination(made, visible, "Cannot mknod")?;
-                self.node_metadata(&workspace.staging, entry, &restore)?;
             } else {
-                let file = at_destination(workspace.open(entry.mode & 0o777), visible, operation)?;
-                self.write_file_contents(file, entry, data, restore, visible)?;
+                #[cfg(unix)]
+                let made_node = if let Some((kind, device)) = restore.node {
+                    let made =
+                        workspace.make_node(kind | (entry.mode & 0o777) as libc::mode_t, device);
+                    at_destination(made, visible, "Cannot mknod")?;
+                    self.node_metadata(&workspace.staging, entry, &restore)?;
+                    true
+                } else {
+                    false
+                };
+                #[cfg(windows)]
+                let made_node = false;
+                if !made_node {
+                    let file =
+                        at_destination(workspace.open(entry.mode & 0o777), visible, operation)?;
+                    self.write_file_contents(file, entry, data, restore, visible)?;
+                }
             }
             at_destination(
                 workspace.publish(Path::new(leaf), existing.as_ref()),
@@ -1531,7 +1667,11 @@ impl Extractor {
                 if let (Some(transaction), Some(slot)) = (&mut self.transaction, slot) {
                     crate::check_interrupt()?;
                     if swap {
-                        transaction.replace_file(&slot, path)?;
+                        transaction.replace_file(
+                            &slot,
+                            path,
+                            existing.as_ref().expect("a file is replaced"),
+                        )?;
                     } else {
                         transaction.publish_file(&slot, path)?;
                     }
@@ -1540,12 +1680,33 @@ impl Extractor {
             }
             Kind::Symlink(target) => {
                 self.forget_links(path);
+                #[cfg(windows)]
+                let directory = self.symlink_target_is_directory(path, target)?;
                 if let Some(transaction) = &mut self.transaction {
-                    transaction.publish_symlink(target, path)?;
+                    transaction.publish_symlink(
+                        target,
+                        path,
+                        #[cfg(windows)]
+                        directory,
+                    )?;
                 } else {
+                    #[cfg(unix)]
                     let result = match self.folder(path) {
-                        Some((dir, leaf)) => dir.symlink_contents(target, leaf),
+                        Some((dir, leaf)) => symlink_at(&dir, target, leaf),
                         None => self.root.symlink_contents(target, path),
+                    };
+                    #[cfg(windows)]
+                    let result = if self.staged.is_some() {
+                        let parent = self.root.open_dir(crate::parent_of(path))?;
+                        let leaf = path
+                            .file_name()
+                            .ok_or_else(|| Error::corrupt("missing symlink name"))?;
+                        symlink_at(&parent, target, Path::new(leaf), directory)
+                    } else {
+                        Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "restoring Windows symbolic links requires a private extraction stage",
+                        ))
                     };
                     at_destination(result, visible, operation)?;
                 }
@@ -1570,6 +1731,29 @@ impl Extractor {
             Kind::Unsupported => unreachable!(),
         }
         Ok(ExtractOutcome::default())
+    }
+
+    #[cfg(windows)]
+    fn symlink_target_is_directory(&self, path: &Path, target: &Path) -> Result<bool> {
+        check_symlink(path, target)?;
+        let mut joined = path.parent().unwrap_or(Path::new("")).to_owned();
+        for part in target.components() {
+            match part {
+                Component::Normal(name) => joined.push(name),
+                Component::ParentDir => {
+                    joined.pop();
+                }
+                _ => {}
+            }
+        }
+        match self.root.symlink_metadata(&joined) {
+            Ok(metadata) if metadata.is_dir() => Ok(true),
+            Ok(metadata) if metadata.is_file() => Ok(false),
+            Ok(_) | Err(_) => Err(Error::new(
+                ErrorKind::UnsupportedFormat,
+                "Windows needs an existing file or directory to determine the archive symbolic link type",
+            ).at_member(path)),
+        }
     }
 
     fn forget_links(&mut self, path: &Path) {
@@ -1635,7 +1819,7 @@ impl Extractor {
             None => self.root.open_directory(path),
         };
         let file = at_destination(file, visible, "Cannot open directory")?;
-        let metadata = file.metadata()?;
+        let metadata = platform::file_metadata(&file)?;
         self.directories.push(DirectoryRestore {
             path: path.to_owned(),
             device: metadata.dev(),
@@ -1685,7 +1869,7 @@ impl Extractor {
                     });
                 }
             };
-            let meta = file.metadata()?;
+            let meta = platform::file_metadata(&file)?;
             require!(
                 (meta.dev(), meta.ino()) == (queued.device, queued.inode),
                 ErrorKind::Conflict,
@@ -1737,7 +1921,7 @@ impl Extractor {
         } else if let (Some(original), Destination::Confined(root)) = (original, &self.root) {
             let parent = self.root.open_dir(crate::parent_of(path))?;
             let workspace = Replacement::new(parent)?;
-            root.hard_link(target, &workspace.staging, "member")?;
+            hard_link_at(root, target, &workspace.staging, Path::new("member"))?;
             require!(
                 workspace.staging.symlink_metadata("member")?.is_file(),
                 ErrorKind::Corrupt {
@@ -1761,6 +1945,7 @@ impl Extractor {
         Ok(true)
     }
 
+    #[cfg(unix)]
     fn metadata(&self, file: File, entry: &Entry, restore: Restore, visible: &Path) -> Result<()> {
         #[cfg(all(target_os = "macos", feature = "libarchive"))]
         if let Some(metadata) = restore.macos_metadata {
@@ -1887,8 +2072,44 @@ impl Extractor {
         Ok(())
     }
 
+    #[cfg(windows)]
+    fn metadata(&self, file: File, entry: &Entry, restore: Restore, visible: &Path) -> Result<()> {
+        if !restore.xattrs.is_empty() || !restore.clear_xattrs.is_empty() {
+            self.without_attributes
+                .set(self.without_attributes.get() + 1);
+        }
+        if restore.owner.is_some() {
+            self.without_owner.set(self.without_owner.get() + 1);
+        }
+        if self.policy.special_permissions && entry.mode & 0o7000 != 0 {
+            self.without_set_id.set(self.without_set_id.get() + 1);
+        }
+        if let Some(mark) = &self.mark
+            && matches!(entry.kind, Kind::File)
+        {
+            mark.put(&file)?;
+        }
+        if self.policy.restore_times
+            && let Some(mtime) = entry.mtime
+        {
+            set_file_handle_times(&file, None, Some(mtime)).with_context(|| {
+                format!("restoring modification time for {}", visible.display())
+            })?;
+            if let Some(report) = self.policy.report_timestamp {
+                report(visible, mtime);
+            }
+        }
+        if matches!(entry.kind, Kind::File) && self.policy.preserve_permissions {
+            let mut permissions = file.metadata()?.permissions();
+            permissions.set_readonly(entry.mode & 0o200 == 0);
+            file.set_permissions(permissions)?;
+        }
+        Ok(())
+    }
+
     /// Give something its owner. If that is not allowed and `lenient`, give it as much of that as is, and
     /// count it. False if it then belongs to someone else than its setuid and setgid bits were meant for.
+    #[cfg(unix)]
     fn change_owner(
         &self,
         lenient: bool,
@@ -1914,6 +2135,7 @@ impl Extractor {
     }
 
     /// Which bits of the mode count.
+    #[cfg(unix)]
     fn mode_mask(&self, entry: &Entry, own_set_id: bool) -> u32 {
         if !self.policy.special_permissions {
             return 0o777;
@@ -1929,6 +2151,7 @@ impl Extractor {
 
     /// Give the pipe or device in `folder`, where nobody else can get, its owner, mode and time. It
     /// can't be opened for that, which could wait or do something.
+    #[cfg(unix)]
     fn node_metadata(&self, folder: &Dir, entry: &Entry, restore: &Restore) -> Result<()> {
         let (folder, name) = (folder.as_raw_fd(), c"member".as_ptr());
         let mut own_set_id = true;
@@ -1957,6 +2180,7 @@ impl Extractor {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn symlink_metadata(&mut self, path: &Path, entry: &Entry, restore: &Restore) -> Result<()> {
         #[cfg(target_os = "linux")]
         let has_security_label = restore.selinux.is_some();
@@ -2072,9 +2296,40 @@ impl Extractor {
         Ok(())
     }
 
+    #[cfg(windows)]
+    fn symlink_metadata(&mut self, path: &Path, entry: &Entry, restore: &Restore) -> Result<()> {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES;
+        if restore.owner.is_some() {
+            self.without_owner.set(self.without_owner.get() + 1);
+        }
+        if self.policy.restore_times
+            && let Some(mtime) = entry.mtime
+        {
+            let parent = self.root.open_dir(crate::parent_of(path))?;
+            let leaf = path
+                .file_name()
+                .ok_or_else(|| Error::corrupt("missing symlink name"))?;
+            let mut options = OpenOptions::new();
+            options.access_mode(FILE_WRITE_ATTRIBUTES);
+            platform::no_follow(&mut options, true);
+            let file = parent.open_with(leaf, &options)?.into_std();
+            set_file_handle_times(&file, None, Some(mtime))?;
+            if let Some(report) = self.policy.report_timestamp {
+                report(&self.display_path(path), mtime);
+            }
+        }
+        Ok(())
+    }
+
     /// Finish, but leave it to the caller to roll back after an error.
     pub(crate) fn complete(&mut self) -> Result<()> {
         self.finish_entries()?;
+        #[cfg(windows)]
+        {
+            // The cached member parent can be open below a staged directory that now moves.
+            self.folder = None;
+        }
         if let Some(transaction) = &mut self.transaction {
             transaction.commit()?;
             self.transaction = None;
@@ -2208,6 +2463,7 @@ impl Extractor {
 }
 
 /// For `utimensat`: this modification time, and the access time as it is.
+#[cfg(unix)]
 fn only_modified(time: FileTime) -> [libc::timespec; 2] {
     [
         libc::timespec {
@@ -2228,24 +2484,26 @@ fn transaction_io(error: Error) -> io::Error {
         .unwrap_or_else(io::Error::other)
 }
 
+#[cfg(unix)]
 pub(super) fn open_file(dir: &Dir, path: &Path, in_place: bool, mode: u32) -> io::Result<File> {
-    use cap_std::fs::OpenOptionsExt;
     let mut options = OpenOptions::new();
-    options
-        .write(true)
-        .create_new(!in_place)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .mode(mode);
+    options.write(true).create_new(!in_place);
+    no_follow(&mut options, false);
+    cap_std::fs::OpenOptionsExt::mode(&mut options, mode);
     dir.open_with(path, &options)
         .map(cap_std::fs::File::into_std)
 }
 
+#[cfg(windows)]
+pub(super) fn open_file(dir: &Dir, path: &Path, in_place: bool, _: u32) -> io::Result<File> {
+    platform::open_relative_file(dir, path, true, !in_place)
+}
+
+#[cfg(unix)]
 pub(crate) fn open_comparison_file(root: &Dir, path: &Path) -> io::Result<File> {
-    use cap_std::fs::OpenOptionsExt;
     let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    options.read(true);
+    no_follow(&mut options, false);
     let file = root.open_with(path, &options)?.into_std();
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("comparison needs a regular file"));
@@ -2253,21 +2511,91 @@ pub(crate) fn open_comparison_file(root: &Dir, path: &Path) -> io::Result<File> 
     Ok(file)
 }
 
+#[cfg(windows)]
+pub(crate) fn open_comparison_file(root: &Dir, path: &Path) -> io::Result<File> {
+    platform::open_relative_file(root, path, false, false)
+}
+
+#[cfg(unix)]
 pub(crate) fn open_directory(root: &Dir, path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
-    cap_std::fs::OpenOptionsExt::custom_flags(
-        &mut options,
-        libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-    );
+    no_follow(&mut options, true);
     root.open_with(path, &options)
         .map(cap_std::fs::File::into_std)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_directory(root: &Dir, path: &Path) -> io::Result<File> {
+    platform::open_relative_directory(root, path)
+}
+
+#[cfg(unix)]
+fn no_follow(options: &mut OpenOptions, directory: bool) {
+    cap_std::fs::OpenOptionsExt::custom_flags(
+        options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK | if directory { libc::O_DIRECTORY } else { 0 },
+    );
+}
+
+fn cap_identity(metadata: &Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    use cap_std::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
+pub(super) fn symlink_at(
+    dir: &Dir,
+    target: &Path,
+    path: &Path,
+    #[cfg(windows)] directory: bool,
+) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        dir.symlink_contents(target, path)
+    }
+    #[cfg(windows)]
+    if directory {
+        dir.symlink_dir(target, path)
+    } else {
+        dir.symlink_file(target, path)
+    }
+}
+
+pub(super) fn hard_link_at(from: &Dir, source: &Path, to: &Dir, target: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        from.hard_link(source, to, target)
+    }
+    #[cfg(windows)]
+    {
+        platform::hard_link_relative(from, source, to, target)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn unsupported_destination_operations_keep_the_path_and_io_diagnosis() {
+        let path = Path::new("out/report.txt");
+        let error = at_destination::<()>(
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "private staging is unavailable",
+            )),
+            path,
+            "Cannot open",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::Io { path: Some(failed), op: Some("Cannot open"), os_error: None } if failed == path)
+        );
+        assert!(error.message().contains("private staging is unavailable"));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn replacement_refuses_to_publish_over_a_changed_destination() {
         let root = tempfile::tempdir().unwrap();
@@ -2297,6 +2625,7 @@ mod tests {
         assert_eq!(parent.entries().unwrap().count(), 2);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_hardlink_keeps_the_version_of_its_target_already_restored() {
         let root = tempfile::tempdir().unwrap();
@@ -2323,6 +2652,7 @@ mod tests {
         assert_eq!(fs::read(root.path().join("alias")).unwrap(), b"old");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_transaction_replaces_files_with_hardlinks_and_can_undo_it() {
         for (forward, commit) in [(false, true), (false, false), (true, true), (true, false)] {
@@ -2388,10 +2718,18 @@ mod tests {
             }
         }
 
-        for errno in [libc::ENOSPC, libc::EIO] {
+        #[cfg(unix)]
+        let (disk_full, write_fault) = (libc::ENOSPC, libc::EIO);
+        #[cfg(windows)]
+        let (disk_full, write_fault) = {
+            use windows_sys::Win32::Foundation::{ERROR_DISK_FULL, ERROR_WRITE_FAULT};
+            (ERROR_DISK_FULL as i32, ERROR_WRITE_FAULT as i32)
+        };
+        for code in [disk_full, write_fault] {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("out");
             fs::create_dir(&root).unwrap();
+            fs::write(root.join("first"), b"old first").unwrap();
             fs::write(root.join("second"), b"old").unwrap();
             let mut extractor = Extractor::transactional(&root, true, 0).unwrap();
             let mut member = Entry {
@@ -2402,17 +2740,27 @@ mod tests {
                 mtime: None,
             };
             extractor.entry(&member, &mut b"new".as_slice()).unwrap();
+            assert_eq!(fs::read(root.join("first")).unwrap(), b"new");
+            member.path = "added".into();
+            extractor.entry(&member, &mut b"new".as_slice()).unwrap();
             member.path = "second".into();
             let error = extractor
-                .restore_entry(&member, &mut InterruptedWrite(errno), Restore::default())
+                .restore_entry(&member, &mut InterruptedWrite(code), Restore::default())
                 .err()
                 .expect("fault was injected");
-            if errno == libc::ENOSPC {
+            if code == disk_full {
                 assert_eq!(error.kind(), &ErrorKind::NoSpace);
             }
             extractor.rollback().unwrap();
-            assert!(!root.join("first").exists());
+            assert_eq!(fs::read(root.join("first")).unwrap(), b"old first");
+            assert!(!root.join("added").exists());
             assert_eq!(fs::read(root.join("second")).unwrap(), b"old");
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+
+            let mut retry = Extractor::transactional(&root, true, 0).unwrap();
+            retry.entry(&member, &mut b"new".as_slice()).unwrap();
+            retry.finish().unwrap();
+            assert_eq!(fs::read(root.join("second")).unwrap(), b"new");
             assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
         }
     }

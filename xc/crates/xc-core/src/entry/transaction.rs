@@ -4,39 +4,83 @@
 
 use crate::error::Context;
 use crate::manifest::ExtractionDigest;
+#[cfg(windows)]
+use crate::platform::{self, MetadataExt};
 use crate::{Error, ErrorKind, Result};
 use cap_std::ambient_authority;
-use cap_std::fs::{
-    Dir, DirBuilder, DirBuilderExt, Metadata, MetadataExt, OpenOptions, OpenOptionsExt,
-};
+use cap_std::fs::{Dir, Metadata, OpenOptions};
+#[cfg(unix)]
+use cap_std::fs::{DirBuilder, DirBuilderExt, MetadataExt, OpenOptionsExt};
 use filetime::FileTime;
+#[cfg(unix)]
 use rustix::fs::{FlockOperation, RenameFlags, flock, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+#[cfg(unix)]
+use std::fs;
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::ffi::OsStrExt;
+#[cfg(windows)]
+use std::io::{Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 const PREFIX: &str = ".xc-extract-";
 const LOG: &str = "undo.jsonl";
+#[cfg(windows)]
+const LOCK: &str = "undo.lock";
 const RETIRED_PREFIX: &str = ".xc-extract-done-";
 const MAX_RECORD: usize = 128 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-struct Name(Vec<u8>);
+struct Name(#[serde(with = "path_bytes")] PathBuf);
+
+mod path_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::path::{Path, PathBuf};
+
+    pub(super) fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        #[cfg(unix)]
+        {
+            path.as_os_str().as_encoded_bytes().serialize(serializer)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            path.as_os_str()
+                .encode_wide()
+                .collect::<Vec<_>>()
+                .serialize(serializer)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PathBuf, D::Error> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            Vec::deserialize(deserializer).map(|bytes| std::ffi::OsString::from_vec(bytes).into())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            Vec::deserialize(deserializer).map(|wide| std::ffi::OsString::from_wide(&wide).into())
+        }
+    }
+}
 
 impl Name {
     fn new(path: &Path) -> Self {
-        Self(path.as_os_str().as_bytes().to_vec())
+        Self(path.to_owned())
     }
 
     fn path(&self) -> &Path {
-        Path::new(OsStr::from_bytes(&self.0))
+        &self.0
     }
 
     fn relative(&self) -> io::Result<&Path> {
@@ -44,7 +88,7 @@ impl Name {
         if path.as_os_str().is_empty()
             || !path
                 .components()
-                .all(|part| matches!(part, Component::Normal(_)))
+                .all(|part| matches!(part, Component::Normal(name) if super::safe_component(name)))
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -123,6 +167,8 @@ enum Undo {
         new: Identity,
     },
     Checkpoint,
+    #[cfg(windows)]
+    Retired,
     /// The tree in the stage is complete, and is being moved to the destination. From here on a
     /// killed extraction is finished and not undone.
     Publish {
@@ -153,20 +199,191 @@ const TREE: &str = "tree";
 /// and whether it traded places with something.
 type Moved = (Dir, Dir, PathBuf, bool);
 
+#[cfg(unix)]
+struct PendingStage(tempfile::TempDir);
+
+#[cfg(unix)]
+impl PendingStage {
+    fn name(&self) -> &OsStr {
+        self.0.path().file_name().expect("staging directory name")
+    }
+
+    fn keep(self) {
+        let _ = self.0.keep();
+    }
+}
+
+#[cfg(unix)]
+fn create_stage(path: &Path, _: &Dir) -> io::Result<PendingStage> {
+    tempfile::Builder::new()
+        .prefix(PREFIX)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(path)
+        .map(PendingStage)
+}
+
+#[cfg(windows)]
+struct PendingStage<'a> {
+    anchor: &'a Dir,
+    name: OsString,
+    keep: bool,
+}
+
+#[cfg(windows)]
+impl PendingStage<'_> {
+    fn name(&self) -> &OsStr {
+        &self.name
+    }
+
+    fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PendingStage<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = clear_retired(self.anchor, &self.name);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_stage<'a>(_: &Path, anchor: &'a Dir) -> io::Result<PendingStage<'a>> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        crate::check_interrupt()?;
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = OsString::from(format!(
+            "{PREFIX}{}-{time:x}-{sequence:x}",
+            std::process::id()
+        ));
+        match platform::create_private_directory(anchor, &name) {
+            Ok(()) => {
+                return Ok(PendingStage {
+                    anchor,
+                    name,
+                    keep: false,
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn private_stage(file: &File) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok(metadata.mode() & 0o077 == 0 && metadata.uid() == current_user())
+}
+
+#[cfg(windows)]
+fn private_stage(file: &File) -> io::Result<bool> {
+    platform::is_private_directory(file)
+}
+
+#[cfg(unix)]
+fn lock_gate(anchor: &Dir) -> io::Result<File> {
+    let gate = open_directory(anchor, Path::new("."))?;
+    flock(&gate, FlockOperation::LockExclusive).map_err(io::Error::from)?;
+    Ok(gate)
+}
+
+#[cfg(windows)]
+struct Gate(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl Drop for Gate {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: the mutex was acquired on this thread and its owned handle remains live.
+        unsafe { windows_sys::Win32::System::Threading::ReleaseMutex(self.0.as_raw_handle()) };
+    }
+}
+
+#[cfg(windows)]
+fn lock_gate(anchor: &Dir) -> io::Result<Gate> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{CreateMutexW, WaitForSingleObject},
+    };
+    let id = Identity::read(&anchor.dir_metadata()?);
+    let mut name: Vec<_> = format!("Local\\xcalibur.xc.extract.{:x}.{:x}", id.dev, id.ino)
+        .encode_utf16()
+        .collect();
+    name.push(0);
+    // SAFETY: the name is NUL terminated, and a null attributes pointer selects default security.
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful CreateMutexW returns an owned handle.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    loop {
+        crate::check_interrupt()?;
+        // SAFETY: handle belongs to this thread while waiting.
+        match unsafe { WaitForSingleObject(handle.as_raw_handle(), 100) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => return Ok(Gate(handle)),
+            WAIT_TIMEOUT => continue,
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn open_stage_lock(_: &Dir, directory: &File, _: bool) -> io::Result<File> {
+    directory.try_clone()
+}
+
+#[cfg(windows)]
+fn open_stage_lock(stage: &Dir, _: &File, create: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(create);
+    platform::no_follow(&mut options, false);
+    let file = stage.open_with(LOCK, &options)?.into_std();
+    platform::plain_file(&file, false)?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn try_lock_stage(lock: &File) -> io::Result<()> {
+    flock(lock, FlockOperation::NonBlockingLockExclusive).map_err(io::Error::from)
+}
+
+#[cfg(windows)]
+fn try_lock_stage(lock: &File) -> io::Result<()> {
+    lock.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+        std::fs::TryLockError::Error(error) => error,
+    })
+}
+
 pub(super) struct Transaction {
     anchor: Dir,
+    anchor_path: PathBuf,
     stage: Dir,
     /// Hold the directory lock until cleanup has finished.
-    _lock: File,
+    lock: Option<File>,
     stage_name: OsString,
     destination: PathBuf,
-    log: File,
+    log: Option<File>,
     undo: Vec<Undo>,
     recorded_metadata: HashSet<(PathBuf, Identity)>,
     slot: u64,
     closed: bool,
     root_times: Option<DirectoryTimes>,
     root_id: Option<Identity>,
+    #[cfg(windows)]
+    archive: Option<(u64, u64)>,
     /// The folder of the last entry, reached through the checked destination, and its path from
     /// the anchor. Opening every folder on the way again took most of the time with small files.
     parent: Option<(PathBuf, Arc<Dir>)>,
@@ -190,14 +407,11 @@ impl Transaction {
             root_times = Some(DirectoryTimes::read(&metadata));
             root_id = Some(Identity::read(&metadata));
         }
-        let gate = open_directory(&anchor, Path::new("."))?;
-        if let Err(error) = flock(&gate, FlockOperation::LockExclusive) {
-            return if no_journal(&error.into()) {
-                Ok(None)
-            } else {
-                Err(io::Error::from(error).into())
-            };
-        }
+        let _gate = match lock_gate(&anchor) {
+            Ok(gate) => gate,
+            Err(error) if no_journal(&error) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         Self::scan(destination, Found::RecoverIdle)?;
         // Undoing a killed run also restored the times.
         if let Some(times) = &mut root_times {
@@ -236,9 +450,8 @@ impl Transaction {
                 anchor_path = destination;
             }
         }
-        let gate = open_directory(&anchor, Path::new("."))?;
         // Serialize the check and creation of new journals under this anchor.
-        flock(&gate, FlockOperation::LockExclusive).map_err(io::Error::from)?;
+        let _gate = lock_gate(&anchor)?;
         Self::scan(destination, Found::Refuse)?;
         Self::open(destination, anchor_path, anchor, root_times, root_id)
     }
@@ -251,22 +464,15 @@ impl Transaction {
         root_times: Option<DirectoryTimes>,
         root_id: Option<Identity>,
     ) -> Result<Self> {
-        let directory = tempfile::Builder::new()
-            .prefix(PREFIX)
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(anchor_path)?;
-        let stage_name = directory
-            .path()
-            .file_name()
-            .expect("staging directory name")
-            .to_owned();
-        let lock = open_directory(&anchor, Path::new(&stage_name))?;
-        flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(io::Error::from)?;
-        let stage = Dir::from_std_file(lock.try_clone()?);
-        // Without modes, nothing could tell this folder from someone else's.
-        if stage.dir_metadata()?.mode() & 0o077 != 0 || !lasting_identities(&lock)? {
+        let pending = create_stage(anchor_path, &anchor)?;
+        let stage_name = pending.name().to_owned();
+        let stage_fd = open_directory(&anchor, Path::new(&stage_name))?;
+        if !lasting_identities(&stage_fd)? || !private_stage(&stage_fd)? {
             return Err(io::Error::from(io::ErrorKind::Unsupported).into());
         }
+        let stage = Dir::from_std_file(stage_fd.try_clone()?);
+        let lock = open_stage_lock(&stage, &stage_fd, true)?;
+        try_lock_stage(&lock)?;
         let mut log = create_new(&stage, LOG)?.into_std();
         write_record(
             &mut log,
@@ -277,7 +483,7 @@ impl Transaction {
                 root: root_id,
             },
         )?;
-        let _ = directory.keep();
+        pending.keep();
 
         let relative = destination
             .strip_prefix(anchor_path)
@@ -285,17 +491,20 @@ impl Transaction {
             .to_owned();
         Ok(Self {
             anchor,
+            anchor_path: anchor_path.to_owned(),
             stage,
-            _lock: lock,
+            lock: Some(lock),
             stage_name,
             destination: relative,
-            log,
+            log: Some(log),
             undo: Vec::new(),
             recorded_metadata: HashSet::new(),
             slot: 0,
             closed: false,
             root_times,
             root_id,
+            #[cfg(windows)]
+            archive: None,
             parent: None,
             last_recorded: None,
         })
@@ -304,17 +513,15 @@ impl Transaction {
     /// Undo what killed extractions left, and nothing of one that is at work.
     pub(super) fn recover_idle(destination: &Path) -> Result<()> {
         // One that is beginning holds the gate until its journal can be told from a dead one.
-        let gate = destination
+        let anchor = destination
             .ancestors()
             .find(|path| path.is_dir())
-            .and_then(|path| Dir::open_ambient_dir(path, ambient_authority()).ok())
-            .and_then(|anchor| open_directory(&anchor, Path::new(".")).ok());
-        if let Some(gate) = &gate
-            && let Err(error) = flock(gate, FlockOperation::LockExclusive)
-            && !no_journal(&error.into())
-        {
-            return Err(io::Error::from(error).into());
-        }
+            .and_then(|path| Dir::open_ambient_dir(path, ambient_authority()).ok());
+        let _gate = match anchor.as_ref().map(lock_gate).transpose() {
+            Ok(gate) => gate,
+            Err(error) if no_journal(&error) => None,
+            Err(error) => return Err(error.into()),
+        };
         Self::scan(destination, Found::RecoverIdle)
     }
 
@@ -335,12 +542,11 @@ impl Transaction {
                 crate::check_interrupt()?;
                 let entry = entry?;
                 let name = entry.file_name();
-                if !name.as_bytes().starts_with(PREFIX.as_bytes()) {
+                if !name.as_encoded_bytes().starts_with(PREFIX.as_bytes()) {
                     continue;
                 }
                 // Another extraction can remove its own at any time.
-                let Some(metadata) = present(entry.metadata())?.filter(|entry| entry.is_dir())
-                else {
+                let Some(_) = present(entry.metadata())?.filter(|entry| entry.is_dir()) else {
                     continue;
                 };
                 let Ok(stage_fd) = open_directory(&anchor, Path::new(&name)) else {
@@ -348,14 +554,16 @@ impl Transaction {
                 };
                 // Ignore other users' private state, and unrelated directories
                 // that happen to begin with the staging prefix.
-                if metadata.mode() & 0o077 != 0 || metadata.uid() != current_user() {
+                if !private_stage(&stage_fd).unwrap_or(false) {
                     continue;
                 }
                 let stage = Dir::from_std_file(stage_fd.try_clone()?);
                 let mut options = OpenOptions::new();
-                options
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+                options.read(true);
+                #[cfg(unix)]
+                options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+                #[cfg(windows)]
+                platform::no_follow(&mut options, false);
                 let Ok(log) = stage.open_with(LOG, &options) else {
                     continue;
                 };
@@ -374,30 +582,37 @@ impl Transaction {
                 {
                     continue;
                 }
-                let retired = name.as_bytes().starts_with(RETIRED_PREFIX.as_bytes());
+                let retired = name
+                    .as_encoded_bytes()
+                    .starts_with(RETIRED_PREFIX.as_bytes());
+                #[cfg(unix)]
                 if found == Found::Refuse && !retired {
                     return Err(Error::new(
                         ErrorKind::Conflict,
                         "an extraction journal already exists for this destination",
                     ));
                 }
+                #[cfg(unix)]
                 if found == Found::Refuse {
                     continue;
                 }
-                let locked = flock(&stage_fd, FlockOperation::NonBlockingLockExclusive);
-                if found == Found::RecoverIdle && locked == Err(rustix::io::Errno::WOULDBLOCK) {
-                    continue;
-                }
-                locked.map_err(|error| {
-                    if error == rustix::io::Errno::WOULDBLOCK {
-                        Error::new(
-                            ErrorKind::Conflict,
-                            "another extraction is using this destination",
-                        )
-                    } else {
-                        io::Error::from(error).into()
+                let lock = match open_stage_lock(&stage, &stage_fd, false) {
+                    Ok(lock) => lock,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error).context("opening the extraction journal lock"),
+                };
+                if let Err(error) = try_lock_stage(&lock) {
+                    if error.kind() != io::ErrorKind::WouldBlock {
+                        return Err(error.into());
                     }
-                })?;
+                    if found == Found::RecoverIdle {
+                        continue;
+                    }
+                    return Err(Error::new(
+                        ErrorKind::Conflict,
+                        "another extraction is using this destination",
+                    ));
+                }
                 // It can have finished since this found its journal, and is gone then.
                 if directory_id(&anchor, Path::new(&name))? != Some(recorded.stage) {
                     continue;
@@ -405,18 +620,39 @@ impl Transaction {
                 if !retired {
                     // Re-read from the beginning with the lock held. A writer
                     // may have added records while its header was inspected.
-                    let mut log = stage.open_with(LOG, &options)?;
+                    #[cfg(unix)]
+                    let mut log = stage.open_with(LOG, &options)?.into_std();
+                    #[cfg(windows)]
+                    let mut log = {
+                        options.write(true);
+                        stage
+                            .open_with(LOG, &options)
+                            .context("opening the extraction recovery log")?
+                            .into_std()
+                    };
                     let mut undo = Vec::new();
                     let mut line = Vec::new();
                     let mut reader = BufReader::new(&mut log);
                     let scope = destination.strip_prefix(path).expect("ancestor");
                     let mut root_id = recorded.root;
                     let mut publish = None;
+                    #[cfg(windows)]
+                    let mut marked_retired = false;
                     read_record(&mut reader, &mut line)?;
+                    #[cfg(windows)]
+                    let mut journal_end = line.len() as u64;
                     while read_record(&mut reader, &mut line)? {
                         let record = serde_json::from_slice::<Undo>(&line)
                             .map_err(io::Error::other)
                             .context("reading extraction recovery journal")?;
+                        #[cfg(windows)]
+                        {
+                            journal_end += line.len() as u64;
+                            if matches!(record, Undo::Retired) {
+                                marked_retired = true;
+                                break;
+                            }
+                        }
                         if let Undo::Publish { replace } = record {
                             publish = Some(replace);
                         } else if matches!(record, Undo::Checkpoint) {
@@ -436,23 +672,60 @@ impl Transaction {
                             undo.push(record);
                         }
                     }
+                    #[cfg(windows)]
+                    {
+                        if marked_retired {
+                            drop(log);
+                            drop(lock);
+                            clear_retired(&anchor, &name)?;
+                            continue;
+                        }
+                        if found == Found::Refuse {
+                            return Err(Error::new(
+                                ErrorKind::Conflict,
+                                "an extraction journal already exists for this destination",
+                            ));
+                        }
+                        // A stopped writer may have left a partial final record. It did not
+                        // start the corresponding rename. Leave only the usable records before
+                        // writing the retirement marker.
+                        log.set_len(journal_end)
+                            .context("trimming the extraction journal")?;
+                        log.seek(SeekFrom::Start(journal_end))
+                            .context("seeking to the end of the extraction journal")?;
+                    }
                     verify_destination(&anchor, scope, root_id, recorded.root.is_none())?;
                     if let Some(replace) = publish {
                         publish_tree(&anchor, scope, &stage, replace, &mut Vec::new())
                             .context("finishing an interrupted extraction")?;
-                        clear_retired(&anchor, &retire(&anchor, &name)?)?;
+                        let retired = retire(&anchor, &name, &mut log)
+                            .context("retiring the extraction journal")?;
+                        drop(log);
+                        #[cfg(windows)]
+                        drop(lock);
+                        clear_retired(&anchor, &retired)?;
                         continue;
                     }
                     for operation in undo.iter().rev() {
                         undo_one(&anchor, scope, &name, operation)
                             .context("recovering interrupted extraction")?;
                     }
-                    clear_retired(&anchor, &retire(&anchor, &name)?)?;
+                    let retired = retire(&anchor, &name, &mut log)
+                        .context("retiring the extraction journal")?;
+                    drop(log);
+                    #[cfg(windows)]
+                    drop(lock);
+                    clear_retired(&anchor, &retired)
+                        .context("cleaning the extraction staging directory")?;
                     if let Some(times) = recorded.root_times {
-                        times.restore(&open_directory(&anchor, Path::new("."))?)?;
+                        times
+                            .restore(&open_directory(&anchor, Path::new("."))?)
+                            .context("restoring extraction folder times during recovery")?;
                     }
                     continue;
                 }
+                #[cfg(windows)]
+                drop(lock);
                 match clear_retired(&anchor, &name) {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -484,19 +757,28 @@ impl Transaction {
         };
         for entry in destination.entries()? {
             // Another extraction to the same place has its own.
-            if !entry?.file_name().as_bytes().starts_with(b".xc-extract-") {
+            if !entry?
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b".xc-extract-")
+            {
                 return Ok(None);
             }
         }
+        #[cfg(unix)]
         self.stage.create_dir(TREE)?;
+        #[cfg(windows)]
+        platform::create_relative_directory(&self.stage, Path::new(TREE))?;
         let tree = open_directory(&self.stage, Path::new(TREE))?;
         // What is made in it gets the group that it would have got in the destination.
+        #[cfg(unix)]
         let meta = destination.dir_metadata()?;
         self.inherit_group(
             OsStr::new(TREE),
             &self.stage.symlink_metadata(TREE)?,
             &destination,
         )?;
+        #[cfg(unix)]
         tree.set_permissions(fs::Permissions::from_mode(0o700 | meta.mode() & 0o2000))?;
         Ok(Some(Dir::from_std_file(tree)))
     }
@@ -583,9 +865,14 @@ impl Transaction {
             Some(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
             None => {
                 let slot = self.next_slot();
-                let mut builder = DirBuilder::new();
-                builder.mode(0o777);
-                self.stage.create_dir_with(&slot, &builder)?;
+                #[cfg(unix)]
+                {
+                    let mut builder = DirBuilder::new();
+                    builder.mode(0o777);
+                    self.stage.create_dir_with(&slot, &builder)?;
+                }
+                #[cfg(windows)]
+                platform::create_relative_directory(&self.stage, Path::new(&slot))?;
                 match self.publish(&slot, path) {
                     Ok(()) => Ok(false),
                     // Another extraction made it in the meantime.
@@ -609,9 +896,7 @@ impl Transaction {
 
     pub(super) fn stage_file(&mut self, mode: u32) -> Result<(OsString, File)> {
         let slot = self.next_slot();
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true).mode(mode);
-        let file = self.stage.open_with(&slot, &options)?.into_std();
+        let file = super::extract::open_file(&self.stage, Path::new(&slot), false, mode)?;
         Ok((slot, file))
     }
 
@@ -619,9 +904,20 @@ impl Transaction {
         self.publish(slot, &self.path(path)?)
     }
 
-    pub(super) fn publish_symlink(&mut self, target: &Path, path: &Path) -> Result<()> {
+    pub(super) fn publish_symlink(
+        &mut self,
+        target: &Path,
+        path: &Path,
+        #[cfg(windows)] directory: bool,
+    ) -> Result<()> {
         let slot = self.next_slot();
-        self.stage.symlink_contents(target, &slot)?;
+        super::extract::symlink_at(
+            &self.stage,
+            target,
+            Path::new(&slot),
+            #[cfg(windows)]
+            directory,
+        )?;
         self.publish_file(&slot, path)
     }
 
@@ -634,7 +930,7 @@ impl Transaction {
         let target = self.path(target)?;
         let (parent, leaf) = self.parent(&target)?;
         let slot = self.next_slot();
-        parent.hard_link(leaf, &self.stage, &slot)?;
+        super::extract::hard_link_at(&parent, leaf, &self.stage, Path::new(&slot))?;
         if let Some(digest) = digest {
             digest.verify_reader(super::extract::open_comparison_file(
                 &self.stage,
@@ -655,74 +951,124 @@ impl Transaction {
             id: Identity::read(&meta),
             directory: meta.is_dir(),
         })?;
-        rename_exclusive(&self.stage, Path::new(slot), &parent, leaf)?;
+        rename_exclusive(&self.stage, Path::new(slot), &parent, leaf)
+            .map_err(|error| Error::io(error, "publishing", &self.anchor_path.join(path)))?;
         Ok(())
     }
 
     /// Put a staged file in the place of a regular file, which moves to the stage. There is always
     /// one or the other at `path`, also if the process is killed.
-    pub(super) fn replace_file(&mut self, slot: &OsStr, path: &Path) -> Result<()> {
-        let destination = self.path(path)?;
-        let (parent, leaf) = self.parent(&destination)?;
-        let Some(old) = stat(&parent, leaf)? else {
-            return self.publish(slot, &destination);
-        };
-        let new = self.stage.symlink_metadata(slot)?;
-        self.inherit_group(slot, &new, &parent)?;
-        self.record_parent_metadata(&destination)?;
-        let (old, new) = (Identity::read(&old), Identity::read(&new));
-        self.record(Undo::Swapped {
-            path: Name::new(&destination),
-            slot: Name::new(&PathBuf::from(&self.stage_name).join(slot)),
-            old,
-            new,
-        })?;
-        let slot_path = Path::new(slot);
-        match renameat_with(&self.stage, slot_path, &parent, leaf, RenameFlags::EXCHANGE) {
-            Ok(()) => {}
-            Err(error) if no_rename_flags(error) => {
-                self.save(path, false)?;
+    pub(super) fn replace_file(
+        &mut self,
+        slot: &OsStr,
+        path: &Path,
+        original: &Metadata,
+    ) -> Result<()> {
+        #[cfg(windows)]
+        {
+            self.save_checked(path, false, Some(Identity::read(original)))?;
+            self.publish_file(slot, path)
+        }
+        #[cfg(unix)]
+        {
+            let _ = original;
+            let destination = self.path(path)?;
+            let (parent, leaf) = self.parent(&destination)?;
+            let Some(old) = stat(&parent, leaf)? else {
                 return self.publish(slot, &destination);
+            };
+            let new = self.stage.symlink_metadata(slot)?;
+            self.inherit_group(slot, &new, &parent)?;
+            self.record_parent_metadata(&destination)?;
+            let (old, new) = (Identity::read(&old), Identity::read(&new));
+            self.record(Undo::Swapped {
+                path: Name::new(&destination),
+                slot: Name::new(&PathBuf::from(&self.stage_name).join(slot)),
+                old,
+                new,
+            })?;
+            let slot_path = Path::new(slot);
+            match renameat_with(&self.stage, slot_path, &parent, leaf, RenameFlags::EXCHANGE) {
+                Ok(()) => {}
+                Err(error) if no_rename_flags(error) => {
+                    self.save(path, false)?;
+                    return self.publish(slot, &destination);
+                }
+                Err(error) => return Err(io::Error::from(error).into()),
             }
-            Err(error) => return Err(io::Error::from(error).into()),
+            if stat(&self.stage, slot_path)?.is_none_or(|meta| Identity::read(&meta) != old) {
+                // Someone replaced the file after it was looked at. Give theirs back.
+                renameat_with(&self.stage, slot_path, &parent, leaf, RenameFlags::EXCHANGE)
+                    .map_err(io::Error::from)?;
+                return Err(Error::new(
+                    ErrorKind::Conflict,
+                    format!("{} changed during extraction", path.display()),
+                ));
+            }
+            Ok(())
         }
-        if stat(&self.stage, slot_path)?.is_none_or(|meta| Identity::read(&meta) != old) {
-            // Someone replaced the file after it was looked at. Give theirs back.
-            renameat_with(&self.stage, slot_path, &parent, leaf, RenameFlags::EXCHANGE)
-                .map_err(io::Error::from)?;
-            return Err(Error::new(
-                ErrorKind::Conflict,
-                format!("{} changed during extraction", path.display()),
-            ));
-        }
-        Ok(())
     }
 
     /// Give a staged entry the group that it would have got in `parent`.
     fn inherit_group(&self, slot: &OsStr, meta: &Metadata, parent: &Dir) -> Result<()> {
-        let parent = parent.dir_metadata()?;
-        let inherits = cfg!(target_os = "macos") || parent.mode() & 0o2000 != 0;
-        if inherits && parent.gid() != meta.gid() {
-            let group = rustix::fs::Gid::from_raw(parent.gid());
-            // As with a file made there, it is not an error to be outside the group.
-            let _ = rustix::fs::chownat(
-                &self.stage,
-                Path::new(slot),
-                None,
-                Some(group),
-                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-            );
+        #[cfg(windows)]
+        let _ = (slot, meta, parent);
+        #[cfg(unix)]
+        {
+            let parent = parent.dir_metadata()?;
+            let inherits = cfg!(target_os = "macos") || parent.mode() & 0o2000 != 0;
+            if inherits && parent.gid() != meta.gid() {
+                let group = rustix::fs::Gid::from_raw(parent.gid());
+                // As with a file made there, it is not an error to be outside the group.
+                let _ = rustix::fs::chownat(
+                    &self.stage,
+                    Path::new(slot),
+                    None,
+                    Some(group),
+                    rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                );
+            }
         }
         Ok(())
     }
 
     pub(super) fn save(&mut self, path: &Path, directory: bool) -> Result<()> {
+        self.save_checked(path, directory, None)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn protect_archive(&mut self, archive: Option<(u64, u64)>) {
+        self.archive = archive;
+    }
+
+    fn save_checked(
+        &mut self,
+        path: &Path,
+        directory: bool,
+        expected: Option<Identity>,
+    ) -> Result<()> {
         let path = self.path(path)?;
         let (parent, leaf) = self.parent(&path)?;
         self.check_destination()?;
         let Some(meta) = stat(&parent, leaf)? else {
+            if expected.is_some() {
+                return Err(destination_changed());
+            }
             return Ok(());
         };
+        let identity = Identity::read(&meta);
+        if expected.is_some_and(|expected| expected != identity) {
+            return Err(destination_changed());
+        }
+        #[cfg(windows)]
+        if self.archive == Some((identity.dev, identity.ino)) {
+            return Err(Error::new(
+                ErrorKind::UnsafePath {
+                    entry: path.clone(),
+                },
+                "extraction would replace the input archive",
+            ));
+        }
         if directory && parent.read_dir(leaf)?.next().transpose()?.is_some() {
             return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty).into());
         }
@@ -735,16 +1081,37 @@ impl Transaction {
         self.record(Undo::Saved {
             path: Name::new(&path),
             backup: Name::new(&backup),
-            id: Identity::read(&meta),
+            id: identity,
         })?;
-        rename_exclusive(&parent, leaf, &self.stage, Path::new(&slot))?;
+        #[cfg(unix)]
+        let saved = rename_exclusive(&parent, leaf, &self.stage, Path::new(&slot));
+        #[cfg(windows)]
+        let saved = platform::rename_checked(
+            &parent,
+            leaf,
+            &self.stage,
+            Path::new(&slot),
+            Some((identity.dev, identity.ino)),
+        );
+        saved.map_err(|error| {
+            Error::io(
+                error,
+                "saving the existing file",
+                &self.anchor_path.join(&path),
+            )
+        })?;
         if directory && self.stage.read_dir(&slot)?.next().transpose()?.is_some() {
             return Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty).into());
         }
         Ok(())
     }
 
-    pub(super) fn record_backup(&mut self, path: &Path, backup: &Path) -> Result<()> {
+    pub(super) fn record_backup(
+        &mut self,
+        path: &Path,
+        backup: &Path,
+        metadata: &Metadata,
+    ) -> Result<()> {
         self.check_destination()?;
         let path = self.path(path)?;
         let backup = self.path(backup)?;
@@ -752,11 +1119,23 @@ impl Transaction {
         self.parent = None;
         self.record_parent_metadata(&path)?;
         let (parent, leaf) = self.parent(&path)?;
-        let meta = parent.symlink_metadata(leaf)?;
+        let identity = Identity::read(metadata);
+        if stat(&parent, leaf)?.is_none_or(|current| Identity::read(&current) != identity) {
+            return Err(destination_changed());
+        }
+        #[cfg(windows)]
+        if self.archive == Some((identity.dev, identity.ino)) {
+            return Err(Error::new(
+                ErrorKind::UnsafePath {
+                    entry: path.clone(),
+                },
+                "extraction would replace the input archive",
+            ));
+        }
         self.record(Undo::Saved {
             path: Name::new(&path),
             backup: Name::new(&backup),
-            id: Identity::read(&meta),
+            id: identity,
         })
     }
 
@@ -814,9 +1193,14 @@ impl Transaction {
     }
 
     fn record(&mut self, undo: Undo) -> Result<()> {
-        write_record(&mut self.log, &undo)?;
+        write_record(self.log.as_mut().expect("active extraction log"), &undo)?;
         self.undo.push(undo);
         Ok(())
+    }
+
+    fn close_stage_files(&mut self) {
+        self.log = None;
+        self.lock = None;
     }
 
     pub(super) fn commit(&mut self) -> Result<()> {
@@ -828,9 +1212,14 @@ impl Transaction {
             .map(|_| self.anchor.dir_metadata())
             .transpose()?
             .map(|metadata| DirectoryTimes::read(&metadata));
-        let retired = retire(&self.anchor, &self.stage_name)?;
+        let retired = retire(
+            &self.anchor,
+            &self.stage_name,
+            self.log.as_mut().expect("active extraction log"),
+        )?;
         self.closed = true;
         // Renaming the stage committed the job. Recovery can finish cleanup.
+        self.close_stage_files();
         let _ = clear_retired(&self.anchor, &retired);
         if let Some(times) = times {
             let _ = open_directory(&self.anchor, Path::new("."))
@@ -851,9 +1240,17 @@ impl Transaction {
         for operation in self.undo.iter().rev() {
             undo_one(&self.anchor, &self.destination, &self.stage_name, operation)?;
         }
-        clear_retired(&self.anchor, &retire(&self.anchor, &self.stage_name)?)?;
+        let retired = retire(
+            &self.anchor,
+            &self.stage_name,
+            self.log.as_mut().expect("active extraction log"),
+        )?;
+        self.close_stage_files();
+        clear_retired(&self.anchor, &retired)?;
         if let Some(times) = self.root_times {
-            times.restore(&open_directory(&self.anchor, Path::new("."))?)?;
+            times
+                .restore(&open_directory(&self.anchor, Path::new("."))?)
+                .context("restoring extraction folder times during rollback")?;
         }
         Ok(())
     }
@@ -861,14 +1258,17 @@ impl Transaction {
     pub(super) fn checkpoint(&mut self) -> Result<()> {
         crate::check_interrupt()?;
         self.check_destination()?;
-        write_record(&mut self.log, &Undo::Checkpoint)?;
+        write_record(
+            self.log.as_mut().expect("active extraction log"),
+            &Undo::Checkpoint,
+        )?;
         self.undo.clear();
         self.recorded_metadata.clear();
         self.last_recorded = None;
         self.parent = None;
         for entry in self.stage.entries()? {
             let entry = entry?;
-            if entry.file_name() == LOG {
+            if is_journal_file(&entry.file_name()) {
                 continue;
             }
             remove_staged(&self.stage, &entry)?;
@@ -910,7 +1310,11 @@ fn write_record(log: &mut File, record: &impl Serialize) -> Result<()> {
         ));
     }
     log.write_all(&data)
-        .context("writing extraction recovery journal")
+        .context("writing extraction recovery journal")?;
+    #[cfg(windows)]
+    log.sync_data()
+        .context("flushing extraction recovery journal")?;
+    Ok(())
 }
 
 fn read_record(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
@@ -954,6 +1358,8 @@ fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Res
 
     match undo {
         Undo::Checkpoint | Undo::Publish { .. } => {}
+        #[cfg(windows)]
+        Undo::Retired => {}
         Undo::Installed {
             path,
             slot,
@@ -978,13 +1384,20 @@ fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Res
             };
             if stat(&parent, leaf)?.is_some_and(|meta| Identity::read(&meta) == *id) {
                 if *directory {
-                    match parent.remove_dir(leaf) {
+                    #[cfg(unix)]
+                    let removed = parent.remove_dir(leaf);
+                    #[cfg(windows)]
+                    let removed = platform::remove_checked(&parent, leaf, Some((id.dev, id.ino)));
+                    match removed {
                         // It holds something that this extraction did not put there.
                         Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
                         result => result?,
                     }
                 } else {
+                    #[cfg(unix)]
                     parent.remove_file(leaf)?;
+                    #[cfg(windows)]
+                    platform::remove_checked(&parent, leaf, Some((id.dev, id.ino)))?;
                 }
             }
         }
@@ -1005,7 +1418,10 @@ fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Res
             match stat(&saved, from)?.map(|meta| Identity::read(&meta)) {
                 Some(found) if found == *id => {
                     let (parent, to) = parent(anchor, path)?;
+                    #[cfg(unix)]
                     rename_exclusive(&saved, from, &parent, to)?;
+                    #[cfg(windows)]
+                    platform::rename_checked(&saved, from, &parent, to, Some((id.dev, id.ino)))?;
                 }
                 Some(_) if backup.parent() == Some(Path::new(staging)) => {
                     return Err(unknown_saved_file(backup));
@@ -1038,7 +1454,7 @@ fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Res
             let (parent, to) = parent(anchor, path)?;
             match stat(&parent, to)?.map(|meta| Identity::read(&meta)) {
                 Some(id) if id == *new => {
-                    renameat_with(&stage, from, &parent, to, RenameFlags::EXCHANGE)?;
+                    exchange(&stage, from, &parent, to)?;
                 }
                 // Gone, or someone else's: then this fails and the old file stays in the stage.
                 _ => rename_exclusive(&stage, from, &parent, to)?,
@@ -1055,7 +1471,10 @@ fn undo_one(anchor: &Dir, scope: &Path, staging: &OsStr, undo: &Undo) -> io::Res
             };
             if stat(&parent, leaf)?.is_some_and(|meta| Identity::read(&meta) == *id) {
                 let dir = open_directory(&parent, leaf)?;
+                #[cfg(unix)]
                 dir.set_permissions(fs::Permissions::from_mode(*mode))?;
+                #[cfg(windows)]
+                let _ = mode;
                 times.restore(&dir)?;
             }
         }
@@ -1134,11 +1553,14 @@ fn move_all(
 fn move_entry(from: &Dir, to: &Dir, name: &Path, swap: bool) -> io::Result<()> {
     let rename = || {
         if swap {
-            renameat_with(from, name, to, name, RenameFlags::EXCHANGE).map_err(io::Error::from)
+            exchange(from, name, to, name)
         } else {
             rename_exclusive(from, name, to, name)
         }
     };
+    #[cfg(windows)]
+    return rename();
+    #[cfg(unix)]
     match rename() {
         // A folder can only move while its owner may write to it.
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -1160,7 +1582,11 @@ fn move_entry(from: &Dir, to: &Dir, name: &Path, swap: bool) -> io::Result<()> {
 }
 
 fn stat(dir: &Dir, path: &Path) -> io::Result<Option<Metadata>> {
-    match dir.symlink_metadata(path) {
+    #[cfg(unix)]
+    let metadata = dir.symlink_metadata(path);
+    #[cfg(windows)]
+    let metadata = platform::relative_metadata(dir, path);
+    match metadata {
         Ok(meta) => Ok(Some(meta)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -1232,15 +1658,13 @@ fn existing_parent<'a>(anchor: &Dir, path: &'a Path) -> io::Result<Option<(Dir, 
 }
 
 fn open_directory(root: &Dir, path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    root.open_with(path, &options)
-        .map(cap_std::fs::File::into_std)
+    super::extract::open_directory(root, path)
 }
 
 fn rename_exclusive(from: &Dir, leaf: &Path, to: &Dir, destination: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return platform::rename_checked(from, leaf, to, destination, None);
+    #[cfg(unix)]
     match renameat_with(from, leaf, to, destination, RenameFlags::NOREPLACE) {
         Err(error) if no_rename_flags(error) => {
             // NFS and others cannot do it in one step.
@@ -1253,7 +1677,21 @@ fn rename_exclusive(from: &Dir, leaf: &Path, to: &Dir, destination: &Path) -> io
     }
 }
 
+#[cfg(unix)]
+fn exchange(from: &Dir, leaf: &Path, to: &Dir, destination: &Path) -> io::Result<()> {
+    renameat_with(from, leaf, to, destination, RenameFlags::EXCHANGE).map_err(io::Error::from)
+}
+
+#[cfg(windows)]
+fn exchange(_: &Dir, _: &Path, _: &Dir, _: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Windows cannot exchange two extraction entries atomically",
+    ))
+}
+
 /// Whether the filesystem or an old kernel does not know the flags of a rename.
+#[cfg(unix)]
 fn no_rename_flags(error: rustix::io::Errno) -> bool {
     use rustix::io::Errno;
     [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error)
@@ -1261,6 +1699,7 @@ fn no_rename_flags(error: rustix::io::Errno) -> bool {
 
 /// Whether a file keeps its inode number when the disk is mounted again. On FAT it does not, and a
 /// journal would no longer know the files that it saved.
+#[cfg(unix)]
 fn lasting_identities(file: &File) -> Result<bool> {
     let stat = rustix::fs::fstatfs(file).map_err(io::Error::from)?;
     #[cfg(target_os = "macos")]
@@ -1278,6 +1717,33 @@ fn lasting_identities(file: &File) -> Result<bool> {
     Ok(lasting)
 }
 
+#[cfg(windows)]
+fn lasting_identities(file: &File) -> Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    let mut name = [0u16; 32];
+    // SAFETY: the call receives a live file and a writable filesystem name buffer.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // FAT can reuse IDs on remount. On ReFS the ID in BY_HANDLE_FILE_INFORMATION is only half
+    // the 128-bit filesystem ID; it is not guaranteed to identify the entry after recovery.
+    Ok(name.starts_with(&[b'N' as u16, b'T' as u16, b'F' as u16, b'S' as u16, 0]))
+}
+
 /// A saved file is not the one in the journal. Undoing goes no further, which keeps the stage with
 /// the file in it.
 fn unknown_saved_file(name: &Path) -> io::Error {
@@ -1293,14 +1759,19 @@ fn unknown_saved_file(name: &Path) -> io::Error {
 /// Whether the destination cannot hold a journal, though extracting there may well work: it lacks
 /// locks or modes, or only folders below it are writable.
 fn no_journal(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ENOLCK) {
+        return true;
+    }
     matches!(
         error.kind(),
         io::ErrorKind::Unsupported
             | io::ErrorKind::PermissionDenied
             | io::ErrorKind::ReadOnlyFilesystem
-    ) || error.raw_os_error() == Some(libc::ENOLCK)
+    )
 }
 
+#[cfg(unix)]
 fn current_user() -> u32 {
     // SAFETY: geteuid takes no arguments and reads the process credentials.
     unsafe { libc::geteuid() }
@@ -1308,19 +1779,30 @@ fn current_user() -> u32 {
 
 fn create_new(dir: &Dir, path: &str) -> io::Result<cap_std::fs::File> {
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true).mode(0o600);
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
     dir.open_with(path, &options)
 }
 
-fn retire(anchor: &Dir, name: &OsStr) -> io::Result<OsString> {
+#[cfg(unix)]
+fn retire(anchor: &Dir, name: &OsStr, _: &mut File) -> Result<OsString> {
     let suffix = name
-        .as_bytes()
+        .as_encoded_bytes()
         .strip_prefix(PREFIX.as_bytes())
         .expect("active stage name");
     let mut retired = OsString::from(RETIRED_PREFIX);
-    retired.push(OsStr::from_bytes(suffix));
+    retired.push(crate::platform::os_str(suffix));
     rename_exclusive(anchor, Path::new(name), anchor, Path::new(&retired))?;
     Ok(retired)
+}
+
+#[cfg(windows)]
+fn retire(_: &Dir, name: &OsStr, log: &mut File) -> Result<OsString> {
+    // Windows can refuse to rename a directory with open child handles. Retire the journal while
+    // its lock is held by writing an explicit commit marker before closing any handle.
+    write_record(log, &Undo::Retired)?;
+    Ok(name.to_owned())
 }
 
 fn remove_staged(stage: &Dir, entry: &cap_std::fs::DirEntry) -> io::Result<()> {
@@ -1336,7 +1818,14 @@ fn remove_staged(stage: &Dir, entry: &cap_std::fs::DirEntry) -> io::Result<()> {
                 result => result,
             }
         } else {
-            stage.remove_file(&name)
+            #[cfg(unix)]
+            {
+                stage.remove_file(&name)
+            }
+            #[cfg(windows)]
+            {
+                platform::remove_checked(stage, Path::new(&name), None)
+            }
         }
     });
     match removed {
@@ -1349,6 +1838,7 @@ fn remove_staged(stage: &Dir, entry: &cap_std::fs::DirEntry) -> io::Result<()> {
 /// Let the owner change every folder from `name` down.
 fn open_folders(parent: &Dir, name: &Path) -> io::Result<()> {
     // One that can't be read can't be opened to change it either.
+    #[cfg(unix)]
     rustix::fs::chmodat(
         parent,
         name,
@@ -1365,11 +1855,35 @@ fn open_folders(parent: &Dir, name: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn is_journal_file(name: &OsStr) -> bool {
+    if name == LOG {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        name == LOCK
+    }
+    #[cfg(unix)]
+    {
+        false
+    }
+}
+
 fn clear_retired(anchor: &Dir, name: &OsStr) -> io::Result<()> {
-    let stage = Dir::from_std_file(open_directory(anchor, Path::new(name))?);
+    let directory = open_directory(anchor, Path::new(name))?;
+    #[cfg(windows)]
+    if !private_stage(&directory)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "extraction stage is no longer private",
+        ));
+    }
+    let stage = Dir::from_std_file(directory);
+    #[cfg(windows)]
+    let id = Identity::read(&stage.dir_metadata()?);
     for entry in stage.entries()? {
         let entry = entry?;
-        if entry.file_name() == LOG {
+        if is_journal_file(&entry.file_name()) {
             continue;
         }
         remove_staged(&stage, &entry)?;
@@ -1377,10 +1891,66 @@ fn clear_retired(anchor: &Dir, name: &OsStr) -> io::Result<()> {
     if stat(&stage, Path::new(LOG))?.is_some() {
         stage.remove_file(LOG)?;
     }
-    anchor.remove_dir(name)
+    #[cfg(windows)]
+    if stat(&stage, Path::new(LOCK))?.is_some() {
+        stage.remove_file(LOCK)?;
+    }
+    drop(stage);
+    #[cfg(unix)]
+    {
+        anchor.remove_dir(name)
+    }
+    #[cfg(windows)]
+    {
+        platform::remove_checked(anchor, Path::new(name), Some((id.dev, id.ino)))
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_extraction_recovers_the_parked_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("out");
+        std::fs::create_dir(&destination).unwrap();
+        let destination = destination.canonicalize().unwrap();
+        let member = Path::new("existing");
+        std::fs::write(destination.join(member), b"original").unwrap();
+        let original = platform::symlink_metadata(destination.join(member)).unwrap();
+
+        let mut transaction = Transaction::begin_shared(&destination).unwrap().unwrap();
+        transaction.create_destination().unwrap();
+        let (slot, mut staged) = transaction.stage_file(0o600).unwrap();
+        staged.write_all(b"replacement").unwrap();
+        drop(staged);
+        transaction.replace_file(&slot, member, &original).unwrap();
+        assert_eq!(
+            std::fs::read(destination.join(member)).unwrap(),
+            b"replacement"
+        );
+        transaction
+            .log
+            .as_mut()
+            .unwrap()
+            .write_all(b"{\"undo\":")
+            .unwrap();
+        // Release the native handles as if the process stopped before committing, without
+        // asking Drop to roll the staged operation back in this instance.
+        transaction.closed = true;
+        drop(transaction);
+
+        Transaction::recover_idle(&destination).unwrap();
+        assert_eq!(
+            std::fs::read(destination.join(member)).unwrap(),
+            b"original"
+        );
+        assert_eq!(std::fs::read_dir(destination).unwrap().count(), 1);
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

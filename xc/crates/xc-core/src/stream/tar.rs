@@ -276,9 +276,7 @@ impl<W: Write> TarWriter<W> {
         let identity = meta.identity;
         let mut record = self.write(meta, Input::<io::Empty>::File(&mut file), tap)?;
         if record.source == SourceStatus::Consistent
-            && !file
-                .metadata()
-                .is_ok_and(|now| unchanged_file(&opened, &now))
+            && !crate::platform::file_metadata(&file).is_ok_and(|now| unchanged_file(&opened, &now))
         {
             record.source = SourceStatus::Changed;
         }

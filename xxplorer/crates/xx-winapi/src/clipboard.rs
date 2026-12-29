@@ -8,10 +8,10 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, POINT};
+use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, POINT};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
-    SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -26,10 +26,14 @@ struct Open;
 
 impl Open {
     fn new() -> io::Result<Self> {
+        Self::for_window(null_mut())
+    }
+
+    fn for_window(owner: HWND) -> io::Result<Self> {
         // Another program may have it for a moment.
         for _ in 0..20 {
-            // SAFETY: no window is needed to read, or to write what isn't promised for later.
-            if unsafe { OpenClipboard(null_mut()) } != 0 {
+            // SAFETY: the Shell validates an optional clipboard-owner window handle.
+            if unsafe { OpenClipboard(owner) } != 0 {
                 return Ok(Self);
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -133,6 +137,41 @@ pub(crate) fn drop_list<'a>(names: impl IntoIterator<Item = &'a OsStr>) -> Vec<u
 
 /// Replace what is on the clipboard with files, for Explorer to paste too.
 pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
+    put_file_list(paths, cut, null_mut(), None).map(drop)
+}
+
+/// A change counter for the clipboard, without reading its contents.
+pub fn sequence() -> u32 {
+    // SAFETY: reads a system counter and uses no arguments.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Offer local files as copies if the clipboard still has the observed sequence.
+/// `owner` is the window from which the user requested the copy.
+pub fn put_file_copies_if_current(
+    paths: &[PathBuf],
+    owner: isize,
+    expected: u32,
+) -> io::Result<bool> {
+    if owner == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Clipboard copy needs a window",
+        ));
+    }
+    let paths = paths
+        .iter()
+        .map(|path| crate::shell_item::ordinary(path))
+        .collect::<io::Result<Vec<_>>>()?;
+    put_file_list(&paths, false, owner as HWND, Some(expected))
+}
+
+fn put_file_list(
+    paths: &[PathBuf],
+    cut: bool,
+    owner: HWND,
+    expected: Option<u32>,
+) -> io::Result<bool> {
     for path in paths {
         let has_nul = path.as_os_str().encode_wide().any(|unit| unit == 0);
         if has_nul || !path.is_absolute() {
@@ -142,13 +181,18 @@ pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
     let bytes = drop_list(paths.iter().map(|path| path.as_os_str()));
     let effect = if cut {
         DROPEFFECT_MOVE
+    } else if expected.is_some() {
+        DROPEFFECT_COPY
     } else {
         DROPEFFECT_COPY | DROPEFFECT_LINK
     };
     let format = registered(EFFECT)?;
     // Before the clipboard is open: other programs wait for it.
     let lists = crate::id_list::of(paths).zip(registered(ID_LISTS).ok());
-    let clipboard = Open::new()?;
+    let clipboard = Open::for_window(owner)?;
+    if expected.is_some_and(|expected| sequence() != expected) {
+        return Ok(false);
+    }
     clipboard.empty()?;
     let done = clipboard
         .put(CF_HDROP.into(), &bytes)
@@ -160,7 +204,7 @@ pub fn put_files(paths: &[PathBuf], cut: bool) -> io::Result<()> {
         // The paths are there: without this too, only some programs miss the files.
         let _ = clipboard.put(format, &lists);
     }
-    done
+    done.map(|()| true)
 }
 
 /// Replace what is on the clipboard with a picture, as Paint does, for tests.

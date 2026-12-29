@@ -16,9 +16,8 @@ impl NameRules {
         #[cfg(target_os = "macos")]
         {
             use std::ffi::CString;
-            use std::os::unix::ffi::OsStrExt;
 
-            let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+            let Ok(path) = CString::new(path.as_os_str().as_encoded_bytes()) else {
                 return Self::default();
             };
             // SAFETY: the path is a NUL-terminated string.
@@ -39,7 +38,38 @@ impl NameRules {
                 normalize,
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            use std::fs::OpenOptions;
+            use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_CASE_SENSITIVE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+                FileCaseSensitiveInfo, GetFileInformationByHandleEx,
+            };
+            let sensitive = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .is_ok_and(|file| {
+                    let mut info = FILE_CASE_SENSITIVE_INFO::default();
+                    // SAFETY: the directory is open and the buffer matches the requested class.
+                    let ok = unsafe {
+                        GetFileInformationByHandleEx(
+                            file.as_raw_handle(),
+                            FileCaseSensitiveInfo,
+                            (&raw mut info).cast(),
+                            size_of_val(&info) as u32,
+                        )
+                    };
+                    const CASE_SENSITIVE_DIRECTORY: u32 = 1;
+                    ok != 0 && info.Flags & CASE_SENSITIVE_DIRECTORY != 0
+                });
+            Self {
+                fold_case: !sensitive,
+                normalize: false,
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = path;
             Self::default()

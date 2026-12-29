@@ -124,7 +124,7 @@ pub(crate) fn seven_zip_links(source: &dyn Source) -> Option<Vec<String>> {
     Some(links.iter().filter_map(|link| utf8(link)).collect())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::source::FileSource;
     use super::*;

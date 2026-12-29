@@ -1,9 +1,11 @@
 use crate::entry::{Destination, Entry, EntryContent, Kind};
 use crate::error::Context;
+use crate::platform;
 use crate::questions::{Conflict, FileKind, FileState};
 use crate::{Error, Result};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
 /// The two bounded contents shown by an interactive conflict preview.
@@ -48,7 +50,7 @@ impl<'a> Replay<'a> {
         let Ok(mut existing) = root.open_for_comparison(&conflict.path) else {
             return Ok(false);
         };
-        let Ok(before) = existing.metadata() else {
+        let Ok(before) = platform::file_metadata(&existing) else {
             return Ok(false);
         };
         let size = conflict.incoming.size;
@@ -68,8 +70,7 @@ impl<'a> Replay<'a> {
             }
             remaining -= chunk as u64;
         }
-        Ok(existing
-            .metadata()
+        Ok(platform::file_metadata(&existing)
             .is_ok_and(|after| crate::entry::unchanged_file(&before, &after)))
     }
 
@@ -146,6 +147,7 @@ impl EntryContent for Replay<'_> {
         };
         file.rewind()?;
         let metadata = file.metadata()?;
+        #[cfg(unix)]
         if metadata.blocks().saturating_mul(512) >= metadata.len() {
             return crate::copy(file, output);
         }

@@ -32,11 +32,11 @@ pub use tree::{TreeProblem, TreeProblemCode, TreeVerification, verify_tree};
 pub use verify::{ArchiveCheck, FrameDamage, MemberChecks, MemberProblem, Verification, verify};
 
 use crate::archive::Format;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Take, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
@@ -272,7 +272,30 @@ pub fn encode_path(path: &OsStr) -> String {
     if let Some(text) = path.to_str().filter(|text| !text.starts_with(PATH_PREFIX)) {
         return text.to_owned();
     }
-    format!("{PATH_PREFIX}{}", STANDARD.encode(path.as_bytes()))
+    format!("{PATH_PREFIX}{}", STANDARD.encode(path_bytes(path)))
+}
+
+fn path_bytes(path: &OsStr) -> Cow<'_, [u8]> {
+    #[cfg(windows)]
+    if path.to_str().is_none() {
+        use std::{
+            ffi::OsString,
+            os::windows::ffi::{OsStrExt, OsStringExt},
+        };
+        let mut bytes = Vec::new();
+        for value in char::decode_utf16(path.encode_wide()) {
+            match value {
+                Ok(character) => bytes.extend(character.encode_utf8(&mut [0; 4]).as_bytes()),
+                Err(error) => match error.unpaired_surrogate() {
+                    // The Windows archive name decoder escapes legacy non-UTF-8 bytes this way.
+                    unit @ 0xdc80..=0xdcff => bytes.push((unit - 0xdc00) as u8),
+                    unit => bytes.extend(OsString::from_wide(&[unit]).as_encoded_bytes()),
+                },
+            }
+        }
+        return Cow::Owned(bytes);
+    }
+    Cow::Borrowed(path.as_encoded_bytes())
 }
 
 /// Decode a canonically encoded archive path or link target.
@@ -286,7 +309,7 @@ pub fn decode_path(text: &str) -> Result<PathBuf> {
     if bytes.is_empty() || bytes.contains(&0) {
         return Err(Error::corrupt("empty or NUL-containing manifest path"));
     }
-    let path = PathBuf::from(std::ffi::OsString::from_vec(bytes));
+    let path = PathBuf::from(crate::platform::os_string(&bytes));
     if encode_path(path.as_os_str()) != text {
         return Err(Error::corrupt("noncanonical manifest path encoding"));
     }
@@ -524,7 +547,7 @@ mod tests {
             write_member(&mut out, &member, &header.algorithms).unwrap();
         }
         assert_eq!(names[0], "hello-雪");
-        assert_eq!(names[1].as_bytes(), b"raw\xff");
+        assert_eq!(path_bytes(&names[1]).as_ref(), b"raw\xff");
         assert_eq!(names[2], "base64:x");
         assert_eq!(out, VECTOR);
     }

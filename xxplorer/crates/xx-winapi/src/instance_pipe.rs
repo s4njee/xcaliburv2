@@ -56,6 +56,7 @@ const ACK: u8 = 1;
 pub enum Service {
     Browser,
     DiskUsage,
+    ArchiveManager,
 }
 
 pub struct Endpoint {
@@ -108,13 +109,12 @@ impl Endpoint {
             )
         };
         let app = match service {
-            Service::Browser => "browser",
-            Service::DiskUsage => "disk-usage",
+            Service::Browser => "xxplorer.s01.browser",
+            Service::DiskUsage => "xxplorer.s01.disk-usage",
+            Service::ArchiveManager => "xxtract.browser",
         };
         let test = key.map_or_else(String::new, |key| format!(".test-{key:016x}"));
-        let name = wide(&format!(
-            r"\\.\pipe\xxplorer.s01.{app}.{session}.{user}.{logon}{test}"
-        ));
+        let name = wide(&format!(r"\\.\pipe\{app}.{session}.{user}.{logon}{test}"));
         if name.len() > 256 {
             return Err(invalid("Windows activation pipe name is too long"));
         }

@@ -9,10 +9,10 @@ use xc_core::{
     error::{Error, ErrorKind, ErrorReport},
     job::{Engine, JobControl, JobHandle, JobId, JobResult, Request, Status},
     progress::Event,
-    questions::{Answer, Question, QuestionId},
+    questions::{Answer, Question, QuestionId, Secret},
 };
 
-pub use crate::job_view::{JobView, LogLine, LogTag, ProgressCounts};
+pub use crate::job_view::{JobView, LogLine, LogTag, ProgressCounts, warning_text};
 
 pub enum JobUpdate {
     Event(Event),
@@ -23,6 +23,11 @@ pub enum JobUpdate {
 
 pub trait JobRunner {
     fn start(&mut self, request: Request) -> Result<JobId>;
+    fn start_with_password(&mut self, _request: Request, _password: Secret) -> Result<JobId> {
+        Err(Error::invalid_request(
+            "this job runner cannot accept a password",
+        ))
+    }
     fn drain(&mut self, id: JobId) -> Vec<JobUpdate>;
     fn answer(&mut self, id: JobId, question: QuestionId, answer: Answer) -> Result<()>;
     fn cancel(&mut self, id: JobId) -> Result<()>;
@@ -60,9 +65,8 @@ pub struct XcRunner {
     jobs: HashMap<JobId, Running>,
 }
 
-impl JobRunner for XcRunner {
-    fn start(&mut self, request: Request) -> Result<JobId> {
-        let handle = self.engine.start(request)?;
+impl XcRunner {
+    fn relay(&mut self, handle: JobHandle) -> Result<JobId> {
         let id = handle.id();
         let control = handle.control();
         let (send, updates) = mpsc::sync_channel(RELAY_BACKLOG);
@@ -82,6 +86,19 @@ impl JobRunner for XcRunner {
             },
         );
         Ok(id)
+    }
+}
+
+impl JobRunner for XcRunner {
+    fn start(&mut self, request: Request) -> Result<JobId> {
+        self.relay(self.engine.start(request)?)
+    }
+
+    fn start_with_password(&mut self, request: Request, password: Secret) -> Result<JobId> {
+        self.relay(
+            self.engine
+                .start_with_password(request, password, Default::default())?,
+        )
     }
 
     fn drain(&mut self, id: JobId) -> Vec<JobUpdate> {

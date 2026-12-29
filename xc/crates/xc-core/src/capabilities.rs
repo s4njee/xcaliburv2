@@ -34,6 +34,7 @@ pub use crate::read_only::ReadOnly;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -301,6 +302,39 @@ pub struct Support {
     pub write_metadata: Vec<Attribute>,
     /// The program needed to create the format, if any.
     pub helper: Option<Helper>,
+}
+
+impl Support {
+    /// The level range for a creation method, including any restrictions specific to it.
+    pub fn create_levels_for(&self, method: Option<&str>) -> Option<Levels> {
+        let mut levels = self.levels?;
+        if self.format == Format::Zip {
+            if method.is_some_and(|method| method.eq_ignore_ascii_case("store")) {
+                (levels.min, levels.max, levels.default) = (0, 0, 0);
+            } else if method.is_some_and(|method| method.eq_ignore_ascii_case("deflate")) {
+                levels.min = 1;
+            }
+        }
+        Some(levels)
+    }
+
+    /// The range of dictionary sizes that creation can accept, in bytes.
+    pub fn create_dictionary_bytes(&self) -> Option<std::ops::RangeInclusive<u32>> {
+        (self.create.is_available() && self.format == Format::Tar(Filter::Xz))
+            .then_some(4096..=64 << 20)
+    }
+
+    /// Whether a creation request can cap the compression threads. An explicit dictionary
+    /// uses a different encoder and cannot be combined with a thread limit.
+    pub fn create_thread_limit(&self) -> bool {
+        self.create.is_available()
+            && matches!(self.format, Format::Tar(filter) if filter != Filter::None)
+    }
+
+    /// Whether a creation job can write 7-Zip-style numbered volumes.
+    pub fn create_volumes(&self) -> bool {
+        self.create.is_available() && matches!(self.format, Format::Zip | Format::SevenZip)
+    }
 }
 
 /// What the build contains and what is installed: the inputs to
@@ -585,12 +619,7 @@ impl Format {
         };
         let (read_encrypted, write_encrypted, volumes) = match self {
             Self::ReadOnly | Self::Tar(_) => (Unsupported, Unsupported, read.clone()),
-            Self::Zip => (read.clone(), read.clone(), read.clone()),
-            Self::SevenZip => (
-                read.clone(),
-                Availability::not_implemented("ENC-2"),
-                read.clone(),
-            ),
+            Self::Zip | Self::SevenZip => (read.clone(), read.clone(), read.clone()),
             Self::Rar => (
                 Unsupported,
                 Availability::not_implemented("ENC-2"),
@@ -723,13 +752,19 @@ fn find_rar() -> HelperState {
 }
 
 fn runs(candidate: &Path) -> bool {
+    #[cfg(windows)]
+    return candidate
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        && fs::metadata(candidate).is_ok_and(|meta| meta.is_file());
+    #[cfg(unix)]
     fs::metadata(candidate)
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 fn rar_on_path() -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join("rar"))
+        .map(|dir| dir.join(if cfg!(windows) { "rar.exe" } else { "rar" }))
         .find(|candidate| runs(candidate))
 }
 
@@ -776,7 +811,7 @@ pub(crate) fn rar_program() -> crate::Result<PathBuf> {
 
 fn rar_version(program: PathBuf) -> HelperState {
     // `rar` with no arguments prints "RAR 7.01   Copyright ..." first.
-    let version = Command::new(&program)
+    let version = rar_command(&program)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -795,6 +830,18 @@ fn rar_version(program: PathBuf) -> HelperState {
         path: Some(program),
         version,
     })
+}
+
+pub(crate) fn rar_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 #[doc(hidden)]

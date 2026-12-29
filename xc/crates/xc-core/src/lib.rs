@@ -56,6 +56,7 @@ pub mod messages;
 pub mod mutation;
 #[cfg(feature = "libarchive")]
 mod native;
+mod platform;
 pub mod progress;
 pub mod questions;
 #[doc(hidden)]
@@ -82,8 +83,12 @@ pub use error::{Error, ErrorKind, ErrorReport, Result};
 use crate::error::{Context, fail};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::fd::BorrowedFd;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(windows)]
+use std::os::windows::io::BorrowedHandle as BorrowedFd;
 use std::path::{Path, PathBuf};
 // A GUI moves these between threads and shares them with its UI thread, so
 // losing `Send` or `Sync` must fail the build (backlog API-2).
@@ -209,33 +214,41 @@ impl Sink<'_> {
 #[doc(hidden)]
 pub fn stage_output(
     dest: &Path,
-    source: Option<&fs::Metadata>,
+    source: Option<&crate::platform::Metadata>,
 ) -> io::Result<tempfile::NamedTempFile> {
-    let replaced = fs::symlink_metadata(dest)
-        .ok()
-        .filter(fs::Metadata::is_file);
-    if let Some(replaced) = replaced {
-        let staged = tempfile::NamedTempFile::new_in(parent_of(dest))?;
-        let mode = replaced.mode() & 0o777 | 0o600;
-        staged
-            .as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))?;
-        return Ok(staged);
+    #[cfg(unix)]
+    {
+        let replaced = fs::symlink_metadata(dest)
+            .ok()
+            .filter(fs::Metadata::is_file);
+        if let Some(replaced) = replaced {
+            let staged = tempfile::NamedTempFile::new_in(parent_of(dest))?;
+            let mode = replaced.mode() & 0o777 | 0o600;
+            staged
+                .as_file()
+                .set_permissions(fs::Permissions::from_mode(mode))?;
+            return Ok(staged);
+        }
+        let mode = source
+            .filter(|source| source.is_file())
+            .map_or(0o666, |source| source.mode() & 0o666 | 0o600);
+        // The kernel applies the umask to the mode a file is created with.
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(mode))
+            .tempfile_in(parent_of(dest))
     }
-    let mode = source
-        .filter(|source| source.is_file())
-        .map_or(0o666, |source| source.mode() & 0o666 | 0o600);
-    // The kernel applies the umask to the mode a file is created with.
-    tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(mode))
-        .tempfile_in(parent_of(dest))
+    #[cfg(windows)]
+    {
+        let _ = source;
+        tempfile::NamedTempFile::new_in(parent_of(dest))
+    }
 }
 
 #[doc(hidden)]
 pub fn write_output(
     sink: Sink<'_>,
     overwrite: bool,
-    source: Option<&fs::Metadata>,
+    source: Option<&crate::platform::Metadata>,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
     write_output_checked(sink, |_| Ok(overwrite), source, None, write)
@@ -244,7 +257,7 @@ pub fn write_output(
 pub(crate) fn write_output_checked(
     sink: Sink<'_>,
     mut approve: impl FnMut(&Path) -> Result<bool>,
-    source: Option<&fs::Metadata>,
+    source: Option<&crate::platform::Metadata>,
     mark: Option<&downloaded::Mark>,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
@@ -261,7 +274,7 @@ thread_local! {
 pub(crate) fn write_output_verified(
     sink: Sink<'_>,
     mut approve: impl FnMut(&Path) -> Result<bool>,
-    source: Option<&fs::Metadata>,
+    source: Option<&crate::platform::Metadata>,
     mark: Option<&downloaded::Mark>,
     write: impl FnOnce(&mut dyn Write) -> Result<()>,
     check: impl FnOnce(&File) -> Result<()>,
@@ -283,14 +296,8 @@ pub(crate) fn write_output_verified(
     if let Some(mark) = mark {
         mark.put(tmp.as_file())?;
     }
-    write(tmp.as_file_mut())?;
-    tmp.as_file_mut().flush()?;
-    check_interrupt()?;
-    #[cfg(test)]
-    if let Some(fault) = STAGED_FAULT.take() {
-        fault(tmp.as_file());
-    }
-    check(tmp.as_file())?;
+    encode_staged(tmp.as_file_mut(), write, check)
+        .map_err(|error| error.context(format!("preparing output {}", dest.display())))?;
     let replace = approve(dest)?;
     check_interrupt()?;
     let persisted = if replace {
@@ -306,12 +313,28 @@ pub(crate) fn write_output_verified(
     Ok(())
 }
 
+fn encode_staged(
+    file: &mut File,
+    write: impl FnOnce(&mut dyn Write) -> Result<()>,
+    check: impl FnOnce(&File) -> Result<()>,
+) -> Result<()> {
+    write(file)?;
+    file.flush()?;
+    check_interrupt()?;
+    #[cfg(test)]
+    if let Some(fault) = STAGED_FAULT.take() {
+        fault(file);
+    }
+    check(file)
+}
+
 #[doc(hidden)]
 /// The (device, inode) pair of `fd` when it is open on a regular file, such
 /// as a standard output redirected to the archive being written.
 pub fn file_identity(fd: BorrowedFd<'_>) -> Option<(u64, u64)> {
+    use crate::platform::MetadataExt as _;
     let fd = fd.try_clone_to_owned().ok()?;
-    let metadata = File::from(fd).metadata().ok()?;
+    let metadata = crate::platform::file_metadata(&File::from(fd)).ok()?;
     metadata.is_file().then(|| (metadata.dev(), metadata.ino()))
 }
 

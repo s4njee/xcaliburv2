@@ -12,13 +12,12 @@ use super::source::{self, Cursor, Identity, Source, read_at_most};
 use super::zip::{CENTRAL, END, END64, LOCATOR64, le16, le32, le64};
 use crate::archive::Format;
 use crate::error::{Context, Result};
+use crate::platform::FileReadAt as _;
 use crate::{Error, parent_of};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Seek};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -172,7 +171,13 @@ impl Volumes {
     ///
     /// It fails when a volume is not there, and says which.
     pub fn find(path: impl AsRef<Path>) -> Result<Option<Self>> {
-        let path = path.as_ref();
+        Self::find_with_members(path.as_ref(), |_| {})
+    }
+
+    fn find_with_members(
+        path: &Path,
+        members: impl FnOnce(&BTreeMap<u64, PathBuf>),
+    ) -> Result<Option<Self>> {
         let Some(name) = path.file_name().and_then(OsStr::to_str) else {
             return Ok(None);
         };
@@ -271,10 +276,10 @@ impl Volumes {
             return Ok(None);
         }
         if naming == Naming::Zip {
-            let last = parts
-                .get(&u64::MAX)
-                .ok_or_else(|| missing(u64::MAX))?
-                .clone();
+            let Some(last) = parts.remove(&u64::MAX) else {
+                members(&parts);
+                return Err(missing(u64::MAX));
+            };
             let count = zip_volumes(&last)?;
             if count < 2 {
                 // Volumes of an older archive, beside a ZIP that is whole.
@@ -282,11 +287,17 @@ impl Volumes {
             }
             // What is above the last number belongs to another archive.
             parts.retain(|&n, _| n < count);
+            parts.insert(count, last);
+            let selected = number(naming, lower_stem, &lower).expect("a recognized volume name");
+            if selected != u64::MAX && selected >= count {
+                return Ok(None);
+            }
+            members(&parts);
             if let Some(n) = (1..count).find(|n| !parts.contains_key(n)) {
                 return Err(missing(n));
             }
-            parts.insert(count, last);
         } else {
+            members(&parts);
             let last = parts.keys().next_back().copied().unwrap_or(0);
             if let Some(n) = (1..=last).find(|n| !parts.contains_key(n)) {
                 return Err(missing(n));
@@ -364,7 +375,8 @@ impl Volumes {
     /// Copy all of it to a temporary file that has no name.
     fn join(&self) -> Result<File> {
         let source = self.source()?;
-        let mut file = tempfile::tempfile().context("joining the volumes in a temporary file")?;
+        let mut file =
+            crate::platform::temporary_file().context("joining the volumes in a temporary file")?;
         let copied = crate::copy(&mut Cursor::whole(source.clone()), &mut file)
             .context("joining the volumes in a temporary file")?;
         source.check()?;
@@ -376,6 +388,45 @@ impl Volumes {
         file.rewind()?;
         Ok(file)
     }
+}
+
+/// Retain the first selected path in each recognized volume set. Preserve the
+/// order and paths of other inputs. Missing parts are reported later by the
+/// job or index which opens the retained path.
+pub fn group_selection(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    if paths.len() < 2 {
+        return Ok(paths);
+    }
+    let key = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let mut groups = HashMap::new();
+    for (index, path) in paths.iter().enumerate() {
+        crate::check_interrupt()?;
+        if whole_name(path).is_none() || groups.contains_key(&key(path)) {
+            continue;
+        }
+        let found = Volumes::find_with_members(path, |parts| {
+            if parts.len() > 1 {
+                groups.extend(parts.values().map(|part| (key(part), index)));
+            }
+        });
+        if let Err(error) = found
+            && error.is_cancelled()
+        {
+            return Err(error);
+        }
+    }
+    if groups.is_empty() {
+        return Ok(paths);
+    }
+    let mut used = HashSet::new();
+    let mut selected = Vec::with_capacity(paths.len());
+    for path in paths {
+        crate::check_interrupt()?;
+        if groups.get(&key(&path)).is_none_or(|set| used.insert(*set)) {
+            selected.push(path);
+        }
+    }
+    Ok(selected)
 }
 
 /// Open the archive at `path`. A split one is joined in a temporary file without a name, which
@@ -406,7 +457,9 @@ pub fn pieces(whole: &Path) -> Result<BTreeMap<u64, PathBuf>> {
 
 /// Which piece of the archive named `whole` the file name `other` is for.
 pub fn piece_number(whole: &OsStr, other: &OsStr) -> Option<u64> {
-    let rest = other.as_bytes().strip_prefix(whole.as_bytes())?;
+    let rest = other
+        .as_encoded_bytes()
+        .strip_prefix(whole.as_encoded_bytes())?;
     number(Naming::Pieces, "", std::str::from_utf8(rest).ok()?)
 }
 
@@ -423,7 +476,7 @@ pub fn whole_name(path: &Path) -> Option<&OsStr> {
     let name = path.file_name()?;
     let text = name.to_str()?;
     let lower = text.to_ascii_lowercase();
-    let cut = |at: usize| Some(OsStr::from_bytes(&name.as_bytes()[..at]));
+    let cut = |at: usize| Some(OsStr::new(&text[..at]));
     if let Some((stem, n)) = lower.strip_suffix(".rar").and_then(numbered)
         && n > 0
         && let Some(stem) = stem.strip_suffix(".part").filter(|stem| !stem.is_empty())
@@ -680,7 +733,15 @@ impl Source for Joined {
         let end = (part.start + part.identity.len).min(self.used);
         let room = usize::try_from(end - offset).unwrap_or(usize::MAX);
         let room = room.min(buf.len());
+        #[cfg(unix)]
         let n = part.file.read_at(&mut buf[..room], offset - part.start)?;
+        // Each volume handle is opened for positioned reads and has no sequential readers.
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_read(
+            &part.file,
+            &mut buf[..room],
+            offset - part.start,
+        )?;
         if n == 0 && room > 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,

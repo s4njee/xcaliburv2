@@ -5,7 +5,7 @@
 //! without the central directory when that is gone. Other formats are read up to the damage.
 
 use super::framed::{FramedReader, SeekTable};
-use super::source::{Cursor, FileSource, Identity, Source, read_at_most};
+use super::source::{Cursor, FileSource, Source, read_at_most};
 use super::store::{Builder, Store, flag, kind};
 use super::{ArchiveIndex, Facts, OpenOptions, zip};
 use crate::archive::{self, Format};
@@ -45,10 +45,7 @@ pub(crate) fn visit(
     progress: &Progress,
     visitor: &mut Visitor<'_>,
 ) -> Result<Found> {
-    let source: Arc<dyn Source> = Arc::new(FileSource {
-        identity: Identity::of(&file)?,
-        file: file.try_clone()?,
-    });
+    let source = FileSource::open(file.try_clone()?)?;
     let mut prefix = [0; 8];
     let n = read_at_most(&*source, &mut prefix, 0)?;
     if n == 0 {
