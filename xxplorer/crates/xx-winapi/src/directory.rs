@@ -105,7 +105,7 @@ pub enum Flush {
     /// Its data has gone to the drive, whose own memory may still hold it, and what the file
     /// system notes about it hasn't. Nothing may rely on it before [`Directory::sync_drive`],
     /// which is the way git makes sure of many small files on Windows (`core.fsyncMethod=batch`).
-    /// Only NTFS makes a difference; anywhere else this is [`Now`](Self::Now).
+    /// Only a fixed NTFS drive makes a difference; anywhere else this is [`Now`](Self::Now).
     Data,
 }
 
@@ -520,7 +520,7 @@ impl Directory {
         if let Some(limit) = self.flush_limit()? {
             return Ok(FlushStatus::Unconfirmed(limit));
         }
-        if !matches!(self.0.file_system()?, FileSystem::Ntfs) {
+        if !self.syncs_together()? {
             return Ok(FlushStatus::Acknowledged);
         }
         // Windows says of files that flushing one does this. It doesn't say so of folders.
@@ -536,13 +536,15 @@ impl Directory {
         flush_result(file.sync_all())
     }
 
+    /// Whether [`Flush::Data`] does less here, and [`sync_drive`](Self::sync_drive) the rest. On a
+    /// stick each file is flushed as well as it can be, since nothing confirms the end.
+    fn syncs_together(&self) -> io::Result<bool> {
+        Ok(matches!(self.0.file_system()?, FileSystem::Ntfs) && self.flush_limit()?.is_none())
+    }
+
     fn flush_file(&self, file: &File, flush: Flush) -> io::Result<FlushStatus> {
-        /// Neither ReFS nor a server is said to know it.
         const FLUSH_FLAGS_FILE_DATA_ONLY: u32 = 1;
-        if flush == Flush::Now
-            || !matches!(self.0.file_system()?, FileSystem::Ntfs)
-            || self.is_remote()?
-        {
+        if flush == Flush::Now || !self.syncs_together()? {
             return flush_result(file.sync_all());
         }
         let mut io_status = IO_STATUS_BLOCK::default();
