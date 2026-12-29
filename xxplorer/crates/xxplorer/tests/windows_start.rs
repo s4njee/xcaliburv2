@@ -2326,6 +2326,39 @@ fn my_computer_shows_folders_drives_and_pinned_files() {
     assert!(app.0.try_wait().unwrap().is_none());
 }
 
+/// A drive's health is a page of its Properties (WIN-H07).
+#[test]
+#[ignore = "opens a window, and takes the keyboard and the mouse"]
+fn a_drive_says_how_it_is() {
+    let drive = Path::new(r"C:\");
+    let Some(tools) = xx_sys::drive_tools::windows_drive_tools(drive) else {
+        println!("the drive of this computer says nothing about its health");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = xx_core::paths::canonicalize(dir.path()).unwrap();
+    let windows = Windows::new();
+    let mut app = with_the_keyboard_and_pipe(&root, windows.key);
+    let mouse = Mouse::new(&app);
+    windows.counts("the folder", &root.display().to_string(), 0);
+    // Its name is the volume's own, or "Local Disk".
+    let at = until("the drive", 15, || {
+        let nodes = mouse.reader.read(mouse.window);
+        let mut nodes = nodes.into_iter().filter(|node| node.at.0 < SIDEBAR);
+        nodes
+            .find(|node| node.name.contains("C:"))
+            .map(|node| node.at)
+    });
+    mouse.menu_at(at);
+    mouse.click("Properties");
+    mouse.click("Drive");
+    thread::sleep(Duration::from_secs(1));
+    picture("drive health");
+    mouse.wait(&tools.drives[0].name, false);
+    mouse.wait(tools.drives[0].verdict.label(), false);
+    assert!(app.0.try_wait().unwrap().is_none());
+}
+
 /// `gallery.sh` on Windows (WIN-Q06), with the Pictures folder moved, as OneDrive does.
 #[test]
 #[ignore = "opens a window, takes the keyboard and the mouse, and moves the Pictures folder"]

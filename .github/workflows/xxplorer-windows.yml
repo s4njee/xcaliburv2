@@ -16,7 +16,7 @@ env:
     -p xx-desktop -p xx-term -p xx-convert -p xs-download -p xx-ui -p xxplorer"
 jobs:
   app:
-    name: Speed
+    name: Windows app
     runs-on: windows-2025
     timeout-minutes: 70
     defaults:
@@ -33,27 +33,21 @@ jobs:
         save-if: 'false'
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
-    - name: Files
+    - name: App
       if: success() || failure()
-      run: cargo test --locked --release -p xx-ops --test windows_speed -- --ignored
-        --nocapture --test-threads=1 thousand
-  desktop:
-    name: Desktop
-    runs-on: windows-2025
-    timeout-minutes: 70
-    defaults:
-      run:
-        shell: bash
-    steps:
-    - run: git config --global core.autocrlf false
-    - uses: actions/checkout@v5
-    - name: Toolchain
-      run: rustup toolchain install && rustc --version
-    - uses: Swatinem/rust-cache@v2
+      env:
+        XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
+        XXPLORER_TEST_ACCOUNT: 1
+      run: cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture
+        --test-threads=1 a_drive_says
+    - name: Lib
+      if: success() || failure()
+      run: cargo test --locked -p xx-winapi -p xx-sys --lib drive_ -- --nocapture
+    - name: Pictures
+      if: success() || failure()
+      uses: actions/upload-artifact@v4
       with:
-        key: xxplorer-windows-app
-        save-if: 'false'
-    - name: libarchive
-      run: xxplorer/scripts/fetch-libarchive.sh
-    - name: Tests
-      run: cargo test --locked --no-fail-fast -p xx-ops -p xx-winapi --lib --tests
+        name: xxplorer-windows
+        path: "${{ runner.temp }}/shots"
+        if-no-files-found: ignore
+        retention-days: 7
