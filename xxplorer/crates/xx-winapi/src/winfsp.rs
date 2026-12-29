@@ -20,15 +20,15 @@ use std::sync::OnceLock;
 
 use windows_sys::Wdk::Storage::FileSystem::{FILE_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT};
 use windows_sys::Win32::Foundation::{
-    FreeLibrary, HMODULE, NTSTATUS, RtlNtStatusToDosError, STATUS_BUFFER_OVERFLOW,
-    STATUS_BUFFER_TOO_SMALL, STATUS_INTERNAL_ERROR, STATUS_OBJECT_NAME_COLLISION, STATUS_SUCCESS,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, FreeLibrary, HMODULE, NTSTATUS, RtlNtStatusToDosError,
+    STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL, STATUS_INTERNAL_ERROR, STATUS_SUCCESS,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::GetSecurityDescriptorLength;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::System::LibraryLoader::{
@@ -468,7 +468,7 @@ pub fn mount<T: Served>(served: T, names: &Names<'_>) -> Result<Drive, Unavailab
     let mut raw = null_mut();
     // SAFETY: the names end in NUL, and the table lives until the drive is gone.
     let mut create = |params| unsafe { (api.create)(w!("WinFsp.Net"), params, &*table, &mut raw) };
-    let mut created = STATUS_OBJECT_NAME_COLLISION;
+    let mut created = STATUS_SUCCESS;
     for number in 1..100 {
         let prefix = match number {
             1 => format!(r"\{}\{}", names.server, names.share),
@@ -477,7 +477,10 @@ pub fn mount<T: Served>(served: T, names: &Names<'_>) -> Result<Drive, Unavailab
         params.prefix.fill(0);
         copy_text(&prefix, &mut params.prefix).ok_or_else(too_long)?;
         created = create(&params);
-        if created != STATUS_OBJECT_NAME_COLLISION {
+        // SAFETY: turns one number into another.
+        let code = unsafe { RtlNtStatusToDosError(created) };
+        // Another drive has the name, of this xxplorer or of another one.
+        if !matches!(code, ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS) {
             break;
         }
     }
@@ -582,16 +585,14 @@ impl Item {
             (self.link, FILE_ATTRIBUTE_REPARSE_POINT),
             (self.hidden, FILE_ATTRIBUTE_HIDDEN),
             (self.read_only, FILE_ATTRIBUTE_READONLY),
+            // Windows gives it to every new file, and a copy without it would seem to have lost it.
+            (!self.folder && !self.link, FILE_ATTRIBUTE_ARCHIVE),
         ] {
             if set {
                 attributes |= attribute;
             }
         }
-        if attributes == 0 {
-            FILE_ATTRIBUTE_NORMAL
-        } else {
-            attributes
-        }
+        attributes
     }
 
     fn info(&self) -> FileInfo {

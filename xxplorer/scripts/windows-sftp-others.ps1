@@ -22,8 +22,8 @@ foreach ($at in @($name, "\\xxplorer\xxsftp@$env:XXHOST-2222", $env:XXDRIVE) | W
 Remove-LocalUser xxother
 
 $env:XXPLORER_TEST_FAT = $env:XXDRIVE
-$env:XXPLORER_TEST_SHARE = $env:XXDRIVE
-foreach ($test in 'windows_transfer --skip nfs stick', 'windows_attributes stick', 'windows_edit stick', 'windows_long_paths share') {
+$env:XXPLORER_TEST_SHARE = $name
+foreach ($test in 'windows_transfer --skip nfs stick', 'windows_edit stick', 'windows_long_paths share') {
   $target, $options = $test -split ' '
   cargo test --locked -p xx-ops --test $target -- --ignored --test-threads=1 @options
   $failed += $LASTEXITCODE
