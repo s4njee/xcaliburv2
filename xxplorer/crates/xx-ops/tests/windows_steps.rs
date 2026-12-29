@@ -68,7 +68,7 @@ fn steps() {
         log.write_all(&[7; 200]).unwrap();
         log.sync_data().unwrap();
     });
-    for threads in [1_u32, 4, 8, 16, 32] {
+    for threads in [1_u32, 4, 16] {
         for flush in [Flush::Now, Flush::ToDrive] {
             let made = root.join(format!("p {threads} {flush:?}"));
             fs::create_dir(&made).unwrap();

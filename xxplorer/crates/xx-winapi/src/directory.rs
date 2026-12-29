@@ -499,7 +499,7 @@ impl Directory {
 
     fn flush_file(&self, file: &File, flush: Flush) -> io::Result<FlushStatus> {
         /// Neither ReFS nor a server is said to know it.
-        const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+        const FLUSH_FLAGS_NO_SYNC: u32 = 1;
         if flush == Flush::Now
             || !matches!(self.0.file_system()?, FileSystem::Ntfs)
             || self.is_remote()?
