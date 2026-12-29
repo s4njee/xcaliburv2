@@ -741,7 +741,7 @@ pub(crate) fn unmounted_share(_: &Path) -> Option<(Server, PathBuf)> {
 }
 
 /// The computers nearby that share files, for the sidebar's Network: from Bonjour on a Mac
-/// (MAC-N2), from Avahi and WS-Discovery on Linux (N13).
+/// (MAC-N2), from Avahi and WS-Discovery on Linux (N13), from Windows' DNS service there.
 #[derive(Default)]
 pub(super) struct Nearby(pub Vec<xx_sys::nearby::Computer>);
 impl Global for Nearby {}
@@ -2616,10 +2616,7 @@ impl Render for ConnectForm {
                     }),
             )
             .children(self.ssh.as_ref().map(|ssh| ssh.render(p)))
-            // Nothing looks for them on Windows yet.
-            .when(self.ssh.is_some() && !cfg!(windows), |form| {
-                form.child(self.nearby(p, cx))
-            })
+            .when(self.ssh.is_some(), |form| form.child(self.nearby(p, cx)))
             .child(
                 div()
                     .flex()
