@@ -111,6 +111,8 @@ groups, with generic labels when the selection spans folders or includes the out
   file larger than 4 GiB. Repeat the xxtract side without 7-Zip installed.
   The [515-file replay](docs/m4-verification.md#xwin-05-windows-archive-trees)
   compared relative names, timestamps and bytes with 7-Zip 26.06 on NTFS.
+  The [0.0.3.18 replay](docs/m4-verification.md#windows-00318-candidate)
+  also covered a ZIP64 member and a trailing local header beyond 4 GiB.
   The clean-machine run without 7-Zip remains open.
 
 | Fixture | Required result |
@@ -221,8 +223,10 @@ groups, with generic labels when the selection spans folders or includes the out
   The verifier also checks the exact MSIX checksum, manifest and native Explorer menu states.
 - [ ] Run XWIN-01 through XWIN-09 on the exact candidate package. Record build hash,
   Windows build, filesystem, pass/fail by ID, screenshots and remaining limitations in
-  [M4 verification](docs/m4-verification.md). Keep corpora out of Git and benchmark
-  results on `bench-data`. Repeat affected checks after any package change.
+  [M4 verification](docs/m4-verification.md). The
+  [0.0.3.18 replay](docs/m4-verification.md#windows-00318-candidate) records checks
+  against the package built from the published branch. Keep corpora out of Git
+  and benchmark results on `bench-data`. Repeat affected checks after any package change.
 
 ## P1 — Workflows that still send people back to 7-Zip
 

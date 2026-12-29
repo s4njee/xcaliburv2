@@ -1426,3 +1426,55 @@ from a second account need separate checks.
   `regex.h` header.
 - An archive extraction on a physically full NTFS volume, the signed
   installation and the KWin comparison remain open.
+
+### Windows 0.0.3.18 candidate
+
+- The locked verifier ran from a clean checkout on Windows 11 x64 build
+  26300. Scoped formatting, strict Clippy, 142 app tests, 34 engine
+  tests, isolated classic registration and both package checks passed.
+  [Source commit a44f3c94](https://github.com/s4njee/xcaliburv2/commit/a44f3c94fc9f93459d6971cefcbc30b62e637a5d)
+- The unsigned MSIX SHA-256 is
+  `5c65cf3fff956c5457073faca96868d183928b8073490cf80cebcec2a3bc418d`.
+  The portable ZIP SHA-256 is
+  `6d37614ca7f15a74cd0ea03f2c667684a3a1fa4efaaedf54470fc8c1dfd4fb29`.
+- XWIN-02 and XWIN-03 passed on NTFS with the unpacked Shell handler.
+  The destination form previewed a numbered folder without creating it
+  on cancel. A second run extracted the mixed archive and stream batch
+  from one form. Two concurrent invocations sharing one profile kept
+  their conflict responses separate. The keyboard replay unlocked a
+  ZIP after a rejected password, kept both copies and closed the batch
+  results. UI Automation read the result for each archive.
+- XWIN-04 quick ZIP and 7z used the suggested names, and 7-Zip checked
+  their contents and timestamps. The mixed Test batch reported a
+  successful ZIP, identified the damaged 7z member and let the user
+  either skip the AES ZIP or retry its password. Source hashes matched
+  after both Test runs.
+- XWIN-05 passed the 515-file exchange again with 7-Zip 26.06. A separate
+  stored ZIP64 from 7-Zip contained a 4,294,975,488-byte member and a
+  trailing Unicode file whose local header started at byte 4,294,975,652.
+  The unpacked Shell handler tested the archive and extracted both files
+  and the empty directory. The Quick ZIP action wrote a ZIP64 archive
+  from the same tree, which 7-Zip tested and extracted. Both extractions
+  matched the source SHA-256 values and UTC modification times. The
+  source tree and the original reference archive kept their hashes.
+- XWIN-07 passed the interrupted NTFS replacement and Cancel replays.
+  The original files, source ZIP and outside sentinel matched their
+  starting SHA-256 values after recovery. UI Automation read the
+  conflict filename, file summaries and proposed Keep both destination.
+- XWIN-11 passed grouping and extraction for split 7z, classic and
+  numbered split ZIP, and multipart RAR. The package named the missing
+  `split.7z.002` in the incomplete set. The Add dialog wrote split 7z at
+  1 MiB and 7-Zip extracted matching bytes. For XWIN-13, the packaged
+  browser enforced the 1 MiB copy limit and removed staged data after
+  a cancelled native drag.
+- The XWIN-18 checksum command compared a UTF-16LE reference in the
+  unpacked package. Windows `Get-FileHash` agreed with the calculated
+  digests, and the results distinguished matches, a mismatch and a
+  selected file missing from the reference.
+- Workspace formatting reported `tools/xdis` differences. Workspace
+  Clippy failed in `xct` on the missing POSIX `regex.h`. Workspace tests
+  encountered Unix-only APIs used by `xattr`, `x-process` and `xs-scan`.
+- A signed installation on clean Windows, including the replay without
+  7-Zip, remains open. A completed drag into File Explorer, installed
+  taskbar progress and notification activation, and the KWin comparison
+  also remain open.
