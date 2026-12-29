@@ -6,8 +6,8 @@ permissions:
   contents: read
 env:
   CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_DEV_DEBUG: 1
+  CARGO_PROFILE_TEST_DEBUG: 1
 defaults:
   run:
     shell: bash
@@ -19,24 +19,13 @@ jobs:
       - uses: actions/checkout@v7
         with: {persist-credentials: false}
       - run: rustup toolchain install && xxplorer/scripts/fetch-libarchive.sh
-      - run: cargo test --locked -p xx-winapi --lib --no-run 2>&1 | tee built.txt
-      - run: |
-          exe=$(sed -n 's/.*(\(.*xx_winapi-.*\.exe\)).*/\1/p' built.txt | tr '\\' '/')
-          echo "$exe"
-          for announce in no yes; do
-            if [ $announce = yes ]; then (sleep 170 | python xxplorer/scripts/announce-computer.py Raw) & sleep 1; fi
-            for leak in no yes; do
-              if [ $leak = yes ]; then export XX_LEAK=1; else unset XX_LEAK; fi
-              for one in raw_cancel raw_again raw_pause raw_keep raw_apart; do
-                "$exe" $one --nocapture --exact > out.txt 2>&1 && code=0 || code=$?
-                "$exe" service_browse::tests::$one --nocapture --exact > out.txt 2>&1 && code=0 || code=$?
-                echo "result announce=$announce leak=$leak $one: $code"; [ $code = 0 ] || tail -12 out.txt
-              done
-            done
-          done
-          unset XX_LEAK
-          cdb=$(ls '/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe') && echo "$cdb"
-          (sleep 60 | python xxplorer/scripts/announce-computer.py Raw) &
-          for one in raw_again raw_cancel; do
-            "$cdb" -y 'srv*C:\symbols*https://msdl.microsoft.com/download/symbols' -g -G -c '!analyze -v;~*k;q' "$exe" service_browse::tests::$one --nocapture --exact 2>&1 | tail -120 || true
+      - run: cargo test --locked -p xx-sys --lib nearby
+      - run: cargo test --locked -p xx-sys --test windows_nearby --no-run 2>&1 | tee built.txt
+      - if: success() || failure()
+        run: |
+          exe=$(sed -n 's/.*(\(.*windows_nearby-.*\.exe\)).*/\1/p' built.txt | tr '\\' '/')
+          for n in 1 2 3; do "$exe" --ignored --nocapture > out.txt 2>&1 && code=0 || code=$?; echo "result $n: $code"; tail -4 out.txt; done
+          cdb='/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe'
+          for n in 1 2; do
+            "$cdb" -y 'srv*C:\symbols*https://msdl.microsoft.com/download/symbols' -g -G -c '.lines;!analyze -v;~*k;q' "$exe" --ignored --nocapture 2>&1 | grep -v ModLoad | tail -230 || true
           done
