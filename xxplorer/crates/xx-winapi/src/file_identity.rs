@@ -27,6 +27,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileBasicInfo, FileCompressionInfo, FileIdInfo, FileStandardInfo,
     GETFINALPATHNAMEBYHANDLE_FLAGS, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+    VOLUME_NAME_NT,
 };
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_CLOUD;
 
@@ -77,6 +78,8 @@ pub(crate) enum FileSystem {
     Fat,
     Exfat,
     Nfs,
+    /// xxplorer's own drives (WIN-N06).
+    Sftp,
     Other,
 }
 
@@ -186,6 +189,20 @@ pub struct MetadataHandle(pub(crate) File);
 /// Where an open file is now.
 pub fn path_of(file: &std::fs::File) -> io::Result<PathBuf> {
     MetadataHandle(file.try_clone()?).final_path(VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)
+}
+
+/// [`std::fs::canonicalize`], also on a drive that a program makes, where that fails: see
+/// [`is_unnamed`](crate::volumes::is_unnamed).
+pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path).or_else(|error| {
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .map_err(|_| error)?;
+        MetadataHandle(file).final_path(VOLUME_NAME_DOS | FILE_NAME_NORMALIZED)
+    })
 }
 
 /// Whether the item at `path` is one a cloud provider keeps, such as everything in OneDrive's
@@ -308,9 +325,9 @@ impl MetadataHandle {
             } else {
                 basic.FileAttributes
             },
-            // NFS keeps none. Windows makes one up from the other dates, so reading a file is
-            // enough to change it.
-            created: if unnumbered || matches!(system, Ok(FileSystem::Nfs)) {
+            // NFS and SFTP keep none. One is made up from the other dates, so writing a file, or
+            // even reading it, is enough to change it.
+            created: if unnumbered || matches!(system, Ok(FileSystem::Nfs | FileSystem::Sftp)) {
                 NO_DATE
             } else {
                 basic.CreationTime
@@ -387,20 +404,33 @@ impl MetadataHandle {
         }
     }
 
-    /// What stands for the volume when this is on a network share: the share's address.
+    /// What stands for the volume when this is on a network share: the share's address. On a
+    /// drive that a program makes it is the letter.
     fn share(&self) -> Option<VolumeGuid> {
+        self.share_path().and_then(|path| share_key(&path))
+    }
+
+    fn share_path(&self) -> Option<PathBuf> {
         let path = self.final_path(VOLUME_NAME_DOS | FILE_NAME_OPENED).ok()?;
-        share_key(&path)
+        match path.components().next()? {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::VerbatimUNC(..) => Some(path),
+                Prefix::VerbatimDisk(letter) if crate::volumes::is_unnamed(letter) => Some(path),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// On a drive that a program makes: see [`is_unnamed`](crate::volumes::is_unnamed).
+    pub(crate) fn is_unnamed(&self) -> bool {
+        self.volume_path().is_err()
+            && (self.share_path()).is_some_and(|path| !crate::file_identity::is_unc(&path))
     }
 
     /// Where to find this again: by volume GUID, or on a network share by its address.
     pub(crate) fn locator(&self) -> io::Result<PathBuf> {
-        self.volume_path().or_else(|error| {
-            self.final_path(VOLUME_NAME_DOS | FILE_NAME_OPENED)
-                .ok()
-                .filter(|path| share_key(path).is_some())
-                .ok_or(error)
-        })
+        (self.volume_path()).or_else(|error| self.share_path().ok_or(error))
     }
 
     pub(crate) fn diagnostic_drive_path(&self) -> io::Result<PathBuf> {
@@ -446,6 +476,19 @@ impl MetadataHandle {
     }
 
     fn final_path(&self, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<PathBuf> {
+        self.windows_path(flags).or_else(|error| {
+            // Windows finds a letter only for a drive that it can name (WIN-N07).
+            if flags & (VOLUME_NAME_GUID | VOLUME_NAME_NT) != 0 {
+                return Err(error);
+            }
+            self.windows_path(flags | VOLUME_NAME_NT)
+                .ok()
+                .and_then(|path| crate::volumes::with_letter(&path))
+                .ok_or(error)
+        })
+    }
+
+    fn windows_path(&self, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> io::Result<PathBuf> {
         let mut buffer = vec![0u16; 260];
         loop {
             let capacity = buffer.len() as u32;
@@ -578,6 +621,8 @@ impl MetadataHandle {
             FileSystem::Fat
         } else if eq_ascii(name, b"NFS") {
             FileSystem::Nfs
+        } else if eq_ascii(name, b"SFTP") {
+            FileSystem::Sftp
         } else {
             FileSystem::Other
         };
@@ -709,13 +754,26 @@ pub(crate) fn validate_path(path: &Path) -> io::Result<()> {
     }
 }
 
-/// An ID made from the server and the share in a `\\?\UNC\` path, the same in either case.
+fn is_unc(path: &Path) -> bool {
+    matches!(path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimUNC(..)))
+}
+
+/// An ID made from the server and the share in a `\\?\UNC\` path, the same in either case, or
+/// from the letter of a drive that a program makes.
 fn share_key(path: &Path) -> Option<VolumeGuid> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return None;
     };
-    let Prefix::VerbatimUNC(server, share) = prefix.kind() else {
-        return None;
+    let letter;
+    let (server, share) = match prefix.kind() {
+        Prefix::VerbatimUNC(server, share) => (server, share),
+        // No server has such a name.
+        Prefix::VerbatimDisk(drive) => {
+            letter = char::from(drive).to_string();
+            (OsStr::new(":"), OsStr::new(&letter))
+        }
+        _ => return None,
     };
     if server.is_empty() || share.is_empty() {
         return None;
@@ -800,6 +858,7 @@ mod tests {
     fn a_share_says_the_same_id_as_the_drive() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let root = std::fs::canonicalize(temp.path())?;
+        assert_eq!(super::real_path(temp.path())?, root);
         std::fs::create_dir_all(root.join("one/two"))?;
         for i in 0..40 {
             std::fs::write(root.join(format!("one/{i}")), b"1")?;
@@ -853,7 +912,10 @@ mod tests {
         assert_eq!(share, key(r"\\?\UNC\nas\PHOTOS\"));
         assert_ne!(share, key(r"\\?\UNC\nas\Photo\s"));
         assert_ne!(share, key(r"\\?\UNC\other\Photos\"));
-        assert_eq!(key(r"\\?\C:\Photos"), None);
+        let drive = key(r"\\?\X:\Photos");
+        assert!(drive.is_some());
+        assert_eq!(drive, key(r"\\?\x:\"));
+        assert_ne!(drive, key(r"\\?\Y:\Photos"));
     }
 
     #[test]

@@ -569,12 +569,14 @@ impl Directory {
 
     fn flush_limit(&self) -> io::Result<Option<FlushLimit>> {
         let characteristics = self.device_characteristics()?;
-        if characteristics & FILE_REMOTE_DEVICE != 0 {
+        if characteristics & FILE_REMOTE_DEVICE != 0 || self.0.is_unnamed() {
             return Ok(Some(FlushLimit::Remote));
         }
         Ok(match self.0.file_system()? {
             FileSystem::Fat | FileSystem::Exfat => Some(FlushLimit::FatOrExfat),
-            FileSystem::Nfs | FileSystem::Other => Some(FlushLimit::UnknownVolume),
+            FileSystem::Nfs | FileSystem::Sftp | FileSystem::Other => {
+                Some(FlushLimit::UnknownVolume)
+            }
             FileSystem::Ntfs | FileSystem::Refs if characteristics & FILE_REMOVABLE_MEDIA != 0 => {
                 Some(FlushLimit::Removable)
             }
@@ -606,9 +608,10 @@ impl Directory {
         ))
     }
 
-    /// On a network share.
+    /// On a network share, or a drive that a program makes: see
+    /// [`is_unnamed`](crate::volumes::is_unnamed).
     pub fn is_remote(&self) -> io::Result<bool> {
-        Ok(self.device_characteristics()? & FILE_REMOTE_DEVICE != 0)
+        Ok(self.device_characteristics()? & FILE_REMOTE_DEVICE != 0 || self.0.is_unnamed())
     }
 
     /// See [`Reliability::InPlace`].
@@ -627,7 +630,7 @@ impl Directory {
         match self.0.file_system()? {
             _ if self.is_remote()? => (),
             FileSystem::Ntfs | FileSystem::Refs | FileSystem::Fat | FileSystem::Exfat => (),
-            FileSystem::Nfs | FileSystem::Other => {
+            FileSystem::Nfs | FileSystem::Sftp | FileSystem::Other => {
                 return Err(unsupported(
                     "This Windows filesystem is not supported for no-replace publication",
                 ));

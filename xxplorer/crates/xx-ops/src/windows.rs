@@ -61,7 +61,7 @@ impl Dir {
     pub fn open_shown(path: &Path) -> io::Result<Self> {
         match Self::open_absolute(path) {
             Err(error) if is_link_refusal(&error) => {
-                let real = resolve_folder_argument(path)?.canonicalize()?;
+                let real = xx_winapi::file_identity::real_path(&resolve_folder_argument(path)?)?;
                 Directory::open_verbatim(&real).map(Self)
             }
             dir => dir,

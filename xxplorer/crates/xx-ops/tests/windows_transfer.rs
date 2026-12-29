@@ -53,7 +53,7 @@ impl Fixture {
         fs::write(album.join("Été 雪").join("b.bin"), vec![7; 300_000])?;
         fs::write(album.join("none"), b"")?;
         for (item, tags) in [("a.txt", TAGS), ("Été 雪", TAGS), ("", b"Album")] {
-            let item = fs::canonicalize(album.join(item))?;
+            let item = xx_winapi::file_identity::real_path(&album.join(item))?;
             fs::write(noted(&item), tags)?;
         }
         let mut hidden = fs::OpenOptions::new();
@@ -156,13 +156,16 @@ fn whole_without_mark(album: &Path) -> Result {
         return Ok(());
     }
     assert_eq!((meta.modified()?, meta.created()?), (old(), old()));
-    for folder in [album, &inner, &inner.join("empty")] {
+    let folders = [album, &inner, &inner.join("empty")];
+    for folder in folders.into_iter().filter(|_| !dates_folders_itself()) {
         assert_eq!(fs::metadata(folder)?.modified()?, old(), "{folder:?}");
     }
-    assert_ne!(
-        fs::metadata(album.join("hidden.ini"))?.file_attributes() & 2,
-        0
-    );
+    if !through_sftp()? {
+        assert_ne!(
+            fs::metadata(album.join("hidden.ini"))?.file_attributes() & 2,
+            0
+        );
+    }
     assert!(
         fs::metadata(album.join("locked.txt"))?
             .permissions()
@@ -181,6 +184,24 @@ fn through_webdav() -> io::Result<bool> {
     let place = Path::new(&place);
     Ok(xx_winapi::volumes::is_remote(place)
         && xx_winapi::file_identity::filesystem_of(place)? == "FAT")
+}
+
+/// Whether it is xxplorer's own drive for an SFTP folder (WIN-N06): it keeps no attributes but
+/// read-only, and tells names apart by case.
+fn through_sftp() -> io::Result<bool> {
+    match std::env::var_os("XXPLORER_TEST_FAT") {
+        Some(place) if xx_winapi::volumes::is_remote(Path::new(&place)) => {
+            Ok(xx_winapi::file_identity::filesystem_of(Path::new(&place))? == "SFTP")
+        }
+        _ => Ok(false),
+    }
+}
+
+/// WinFsp's sample drive (WIN-N07) dates every folder in one that is renamed.
+fn dates_folders_itself() -> bool {
+    std::env::var_os("XXPLORER_TEST_FAT")
+        .and_then(|place| xx_winapi::file_identity::filesystem_of(Path::new(&place)).ok())
+        .is_some_and(|system| system == "MEMFS")
 }
 
 fn junction(link: &Path, target: &Path) -> Result {
@@ -236,7 +257,8 @@ fn done(job: &mut Job) -> Result {
         return Err(format!("{:#}", error.error).into());
     }
     // A WebDAV server's dates may be out of reach of anything here.
-    assert!(outcome.metadata_dropped.is_empty() || through_webdav()?);
+    let sftp = outcome.metadata_dropped == ["attributes"] && through_sftp()?;
+    assert!(sftp || outcome.metadata_dropped.is_empty() || through_webdav()?);
     Ok(())
 }
 
@@ -484,6 +506,10 @@ fn names_that_differ_in_case_each_folder_by_its_own_rule() -> Result {
 fn on_a_stick_a_name_in_other_case_is_taken() -> Result {
     on_sticks(|stick| {
         let fixture = Fixture::new(Some(stick))?;
+        if through_sftp()? {
+            assert!(Rules::of(&fixture.to).case_sensitive);
+            return fixture.tidy();
+        }
         assert!(!Rules::of(&fixture.to).case_sensitive);
         let (taken, note) = (fixture.to.join("NOTE.txt"), fixture.from.join("note.TXT"));
         fs::write(&taken, b"older")?;
@@ -1085,11 +1111,12 @@ fn done_on_a_stick(job: &mut Job) -> Result<Vec<&'static str>> {
         return Err(format!("{:#}", error.error).into());
     }
     let lost = &outcome.metadata_dropped;
-    let webdav = through_webdav()?;
+    let (webdav, sftp) = (through_webdav()?, through_sftp()?);
     assert!(
         lost.iter()
             .all(|&what| what == "the marks of downloaded files"
                 || what == "tags, comments and ratings"
+                || sftp && what == "attributes"
                 || webdav && what != "extra data streams"),
         "{lost:?}"
     );

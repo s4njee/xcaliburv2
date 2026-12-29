@@ -119,16 +119,15 @@ pub(super) fn status(error: Error) -> Fault {
         },
         Error::Timeout | Error::IO(_) => Fault::Lost,
         // What it says once the task that talks to the server has ended.
-        Error::UnexpectedBehavior(text)
-            if text.starts_with("SendError") || text.starts_with("RecvError") =>
-        {
-            Fault::Lost
-        }
+        Error::UnexpectedBehavior(_) => Fault::Lost,
         _ => Fault::Io,
     }
 }
 
 fn io_status(error: std::io::Error) -> Fault {
+    if let Some(inner) = error.get_ref().and_then(|e| e.downcast_ref::<Error>()) {
+        return status(inner.clone());
+    }
     match error.kind() {
         std::io::ErrorKind::NotFound => Fault::NoEntry,
         std::io::ErrorKind::PermissionDenied => Fault::Access,

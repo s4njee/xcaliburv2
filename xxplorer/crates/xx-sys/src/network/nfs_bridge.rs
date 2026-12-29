@@ -1354,6 +1354,16 @@ pub(super) mod tests {
             b"../../b"
         );
         assert_eq!(link(b"/srv/share/a", b"/srv/share").unwrap(), b".");
+        assert_eq!(
+            link(b"/srv/share/x/y/a", b"/srv/share/x/y/b").unwrap(),
+            b"b"
+        );
+        assert_eq!(
+            link(b"/srv/share/x/y/a", b"/srv/share/x/b").unwrap(),
+            b"../b"
+        );
+        assert_eq!(link(b"/srv/share/x/a", b"/srv/share/x").unwrap(), b".");
+        assert_eq!(link(b"/srv/share/x/a", b"/srv/share/xy").unwrap(), b"../xy");
         assert_eq!(link(b"/srv/share/a", b"/srv/other/b"), None);
         assert_eq!(link(b"/srv/share/a", b"/srv/sharex/b"), None);
         assert_eq!(link(b"/srv/share/a", b"/etc/passwd"), None);

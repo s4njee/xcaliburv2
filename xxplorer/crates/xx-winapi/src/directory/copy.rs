@@ -302,6 +302,10 @@ impl Directory {
             file.flush_status = FlushStatus::Unconfirmed(limit);
         }
         let mut after = self.open_entry(written)?;
+        if self.is_in_place()? {
+            // Closing it can be a change of its own there, as on a drive made with WinFsp.
+            file.stamp.changed = after.stamp()?.changed;
+        }
         let wanted = basic.FileAttributes & COPYABLE;
         if self.is_in_place()?
             && (file.stamp.modified.abs_diff(basic.LastWriteTime) > self.date_grain()?

@@ -20,8 +20,8 @@ use std::sync::OnceLock;
 
 use windows_sys::Wdk::Storage::FileSystem::{FILE_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT};
 use windows_sys::Win32::Foundation::{
-    FreeLibrary, HMODULE, NTSTATUS, RtlNtStatusToDosError, STATUS_BUFFER_OVERFLOW,
-    STATUS_BUFFER_TOO_SMALL, STATUS_INTERNAL_ERROR, STATUS_OBJECT_NAME_COLLISION, STATUS_SUCCESS,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, FreeLibrary, HMODULE, NTSTATUS, RtlNtStatusToDosError,
+    STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL, STATUS_INTERNAL_ERROR, STATUS_SUCCESS,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -468,7 +468,7 @@ pub fn mount<T: Served>(served: T, names: &Names<'_>) -> Result<Drive, Unavailab
     let mut raw = null_mut();
     // SAFETY: the names end in NUL, and the table lives until the drive is gone.
     let mut create = |params| unsafe { (api.create)(w!("WinFsp.Net"), params, &*table, &mut raw) };
-    let mut created = STATUS_OBJECT_NAME_COLLISION;
+    let mut created = STATUS_SUCCESS;
     for number in 1..100 {
         let prefix = match number {
             1 => format!(r"\{}\{}", names.server, names.share),
@@ -477,7 +477,10 @@ pub fn mount<T: Served>(served: T, names: &Names<'_>) -> Result<Drive, Unavailab
         params.prefix.fill(0);
         copy_text(&prefix, &mut params.prefix).ok_or_else(too_long)?;
         created = create(&params);
-        if created != STATUS_OBJECT_NAME_COLLISION {
+        // SAFETY: turns one number into another.
+        let code = unsafe { RtlNtStatusToDosError(created) };
+        // Another drive has the name, of this xxplorer or of another one.
+        if !matches!(code, ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS) {
             break;
         }
     }
