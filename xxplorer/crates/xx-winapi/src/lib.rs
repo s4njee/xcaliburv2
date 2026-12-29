@@ -57,3 +57,4 @@ pub mod virtual_files;
 pub mod volumes;
 pub mod wake;
 pub mod window_chrome;
+pub mod winfsp;

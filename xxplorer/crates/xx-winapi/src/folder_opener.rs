@@ -4,7 +4,7 @@
 //! - `Software\Classes\Directory\shell` and `…\Drive\shell`: `xxplorer` as the default command
 //! - `…\shell\xxplorer`: its words, icon and `command`
 //! - `Software\xxplorer\Folders`: the default commands from before
-//! - `Software\Classes\smb` and `…\nfs`: `smb:` and `nfs:` links, unless another program has them
+//! - `Software\Classes\smb`, `…\nfs` and `…\sftp`: links to servers, unless another program has them
 //!   already (WIN-N08)
 //!
 //! Windows' own "Show in folder" and Win+E stay with Explorer, whatever a program sets.
@@ -27,7 +27,11 @@ use crate::openers::wide;
 
 const VERB: &str = "xxplorer";
 const CLASSES: [&str; 2] = ["Directory", "Drive"];
-const LINKS: [(&str, &str); 2] = [("smb", "URL:Windows share"), ("nfs", "URL:NFS share")];
+const LINKS: [(&str, &str); 3] = [
+    ("smb", "URL:Windows share"),
+    ("nfs", "URL:NFS share"),
+    ("sftp", "URL:SFTP folder"),
+];
 
 /// Who opens folders.
 #[derive(Clone, Debug, PartialEq, Eq)]

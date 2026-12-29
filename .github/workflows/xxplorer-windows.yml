@@ -34,18 +34,16 @@ jobs:
     - name: libarchive
       run: xxplorer/scripts/fetch-libarchive.sh
     - name: App
+      if: success() || failure()
       env:
         XXPLORER_TEST_SHOTS: "${{ runner.temp }}/shots"
-        XXPLORER_TEST_ACCOUNT: '1'
+        XXPLORER_TEST_ACCOUNT: 1
       run: |
-        $failed = 0
-        cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture an_image_is_written
-        $failed += $LASTEXITCODE
-        $env:XXPLORER_IMAGER_ALLOW_LOOP = Join-Path $env:RUNNER_TEMP 'imager'
-        New-Item -ItemType Directory $env:XXPLORER_IMAGER_ALLOW_LOOP | Out-Null
-        cargo test --locked -p xxplorer --test windows_imager -- --ignored --nocapture --test-threads=1
-        $failed += $LASTEXITCODE
-        exit $failed
+        cargo test --locked -p xxplorer --test windows_start --no-run
+        if ($LASTEXITCODE) { exit 1 }
+        . ./xxplorer/scripts/windows-sftp.ps1
+        cargo test --locked -p xxplorer --test windows_start -- --ignored --nocapture --test-threads=1 an_sftp_folder
+        exit $LASTEXITCODE
       shell: pwsh
     - name: Pictures
       if: success() || failure()

@@ -779,10 +779,16 @@ pub fn current_volumes() -> Vec<Volume> {
                 return None;
             }
             let root = format!("{}:\\", drive.letter);
+            // xxplorer's own SFTP folders (WIN-N06).
+            let own = (network.then(|| crate::network::bridged(Path::new(&root)))).flatten();
             let info = drive.volume;
             let entry = MountEntry {
                 mount_point: root.clone().into(),
-                fs_type: (info.as_ref()).map_or_else(String::new, |v| v.filesystem.clone()),
+                fs_type: match (&own, &info) {
+                    (Some(_), _) => "SFTP".into(),
+                    (None, Some(volume)) => volume.filesystem.clone(),
+                    (None, None) => String::new(),
+                },
                 source: root.clone(),
                 options: String::new(),
             };
@@ -805,8 +811,8 @@ pub fn current_volumes() -> Vec<Volume> {
                 _ => Media::Disk,
             };
             // As Explorer names one without a name of its own.
-            let name = (info.as_ref())
-                .map(|v| v.label.as_str())
+            let name = (own.as_deref())
+                .or(info.as_ref().map(|v| v.label.as_str()))
                 .filter(|label| !label.is_empty())
                 .unwrap_or(match drive.kind {
                     DriveKind::Remote => "Network Drive",
@@ -819,7 +825,7 @@ pub fn current_volumes() -> Vec<Volume> {
                 media,
                 Media::Stick | Media::Card | Media::External | Media::Disc
             );
-            volume.can_unmount = network;
+            volume.can_unmount = network && own.is_none();
             volume.image = bus == Some(Bus::Image);
             volume.can_eject = hardware.is_some() && (volume.removable || volume.image);
             // As Linux and the Mac list a drive that isn't mounted.
