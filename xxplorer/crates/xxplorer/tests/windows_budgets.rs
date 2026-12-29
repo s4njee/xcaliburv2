@@ -55,10 +55,12 @@ impl App {
             let lines = self.pipe.locations().unwrap_or_default();
             let mut fields = lines.first().map_or("", |line| line).split('\t');
             let here = fields.next().map(Path::new) == Some(folder);
-            let shown = fields.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            // `256…` until all are there.
+            let told = fields.next().unwrap_or("");
+            let shown: usize = told.trim_end_matches('…').parse().unwrap_or(0);
             if here && shown > 0 {
                 let first = *first.get_or_insert_with(|| start.elapsed());
-                if shown == count {
+                if told == count.to_string() {
                     return [first, start.elapsed()];
                 }
             }
