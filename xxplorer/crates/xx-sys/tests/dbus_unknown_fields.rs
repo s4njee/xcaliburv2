@@ -1,8 +1,8 @@
 #![cfg(unix)]
 
 //! A message whose header has a field or a flag that zbus doesn't know must be read, not end the
-//! connection (RUSTSEC-2026-0724). zbus 5 has no release with the fix, so the build uses a patched
-//! copy (`scripts/patch-gpui.sh`), and this fails if it is lost.
+//! connection (RUSTSEC-2026-0724), and one of an unknown type must be passed over
+//! (RUSTSEC-2026-0740).
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -140,6 +140,16 @@ fn unknown_header_fields_and_flags_are_ignored() {
     let all: Vec<&[u8]> = fields.iter().map(|(_, field)| *field).collect();
     check("all of them", 0, &all);
     check("a flag", 0x80, &[]);
+}
+
+#[test]
+fn messages_of_unknown_types_are_ignored() {
+    let (_service, mut stream) = service();
+    let mut unknown = ping(1, 0, &[]);
+    unknown[1] = 9;
+    stream.write_all(&unknown).unwrap();
+    stream.write_all(&ping(2, 0, &[])).unwrap();
+    assert_eq!(answer(&mut stream).ok(), Some(2));
 }
 
 /// What isn't valid still ends the connection: it isn't taken for an unknown field.
