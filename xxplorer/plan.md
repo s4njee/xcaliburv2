@@ -33,7 +33,8 @@ pin in the root `Cargo.toml`, and the patched GPUI crates are committed in `vend
 working on mkit itself next to xxplorer.
 
 ```bash
-just build && just test      # or: cargo build -p xxplorer ... (see justfile)
+./build.sh                   # the app: --debug, or --install for the current user
+just build && just test      # every crate, for development (see justfile)
 ```
 
 Host the owner develops on: CachyOS (Arch), Linux 7.3, **KDE Plasma on Wayland**, Rust 1.100.1
@@ -327,6 +328,7 @@ xxplorer/
   plan.md  AGENTS.md  CLAUDE.md
   design/                    design source of truth (§3.1)
   scripts/fetch-mkit.sh      vendors mkit sources (§2.3)
+  build.sh                   builds the app on Linux or a Mac; --install installs it
   scripts/install-local.sh   user install; --default makes xxplorer the file manager
   scripts/e2e/               end-to-end checks on a private D-Bus session (M1+)
   third_party/mkit/          mkit clone (gitignored)
