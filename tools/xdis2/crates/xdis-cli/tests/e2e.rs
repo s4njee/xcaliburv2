@@ -6346,8 +6346,38 @@ fn a_piece_is_cut_found_and_encoded() {
     );
 }
 
+/// A piece has nothing but the video, so its track is the first one there, also when the source has
+/// other tracks before it.
+#[test]
+fn a_piece_is_encoded_when_the_video_is_not_the_first_track() {
+    let f = Fixture::new();
+    let source = f.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+    media["streams"][0]["field_order"] = json!("progressive");
+    let streams = media["streams"].as_array_mut().unwrap();
+    streams.rotate_left(1);
+    for (i, stream) in streams.iter_mut().enumerate() {
+        stream["index"] = json!(i);
+    }
+    assert_ne!(streams[0]["codec_type"], "video");
+    std::fs::write(&source, media.to_string()).unwrap();
+    f.add();
+    for more in [&["--whole"][..], &[]] {
+        let scratch = f.root().join(format!("pieces{}", more.len()));
+        let mut args = vec!["job", "piece", "1", "1", "--scratch"];
+        args.push(scratch.to_str().unwrap());
+        args.extend_from_slice(more);
+        let o = f.run(&args, &[]);
+        assert!(o.status.success(), "{more:?}: {o:?}");
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let chunk: Value =
+            serde_json::from_slice(&std::fs::read(v["path"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(chunk["streams"][0]["packets"], 150);
+    }
+}
+
 /// G27.1 with the real tools (`XDIS2_TEST_RUNTIME`): a chunk encoded from its piece, an open-GOP
-/// x264 clip with B-frames cut at keyframes, is byte for byte the chunk encoded from the whole
+/// x264 clip with B-frames cut at keyframes, after an audio track, is byte for byte the chunk encoded from the whole
 /// file. A piece missing a frame, and a fingerprint that is not the chunk's, are refused before
 /// a frame is encoded.
 #[test]
@@ -6371,6 +6401,16 @@ fn a_real_piece_encodes_to_the_same_chunk_as_the_whole_file() {
     let made = Command::new(&ffmpeg)
         .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
         .arg("testsrc2=s=320x240:r=24000/1001:d=31")
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=30",
+            "-map",
+            "1:a",
+            "-map",
+            "0:v",
+        ])
         .args(["-frames:v", "720", "-pix_fmt", "yuv420p", "-c:v", "libx264"])
         // Open GOPs of two seconds, with B-frames that refer across a keyframe.
         .args([
