@@ -15,16 +15,12 @@ Its code has most of what this backlog asks for: list, icon, column and gallery 
 places, tags, search, saved searches, Quick Look, undo, Trash, drives, network shares, and a set of
 Finder keys. What it has left is mostly checks on real hardware ([its backlog](../../xxplorer/backlog.md)).
 
-A Finder built into xview therefore repeats a product the suite has. These are the ways to do it:
+**Decided 2026-12-30 by the owner: xview becomes its own Finder.** It gets its own window and views, and
+takes listing, file operations, search, drives and thumbnails from xxplorer's headless crates. The
+views, menus and dialogs are written again, and the suite maintains two file managers.
 
-| Option | What it means | Cost |
-|---|---|---|
-| **A. xview browses, on xxplorer's engines** (assumed below) | xview gets its own smaller window and views. Listing, file operations, search, drives and thumbnails come from xxplorer's headless crates. | The views, menus and dialogs are written again. Two file managers to maintain. |
-| **B. Share the views too** | Move xxplorer's views into a crate that both apps use. | Least repeated code in the end, but a large refactor first: `xx-ui` is about 100,000 lines and its views are methods of one `Shell` type. |
-| **C. Put the viewer into xxplorer** | xxplorer stays the only file manager and gets xview's reader as a tab or window. | Least work. xview itself does not become Finder. |
-
-The stories assume **A**, because the request was for xview to become the app. If the aim is only a
-Finder on Linux, C gets there soonest. **XVW-26 settles this before other work starts.**
+Two other ways were turned down: moving xxplorer's views into a crate that both apps use, which
+needs a large refactor of `xx-ui` first, and putting xview's reader into xxplorer.
 
 ### What to reuse
 
@@ -40,7 +36,7 @@ Finder on Linux, C gets there soonest. **XVW-26 settles this before other work s
 | Previews xview lacks, such as tables, data files and 3D models | [`xx-preview`](../../xxplorer/crates/xx-preview/) | |
 | Theme, fonts, window edges | [`blackbird`](../../crates/gui/blackbird/) | xview uses it already |
 
-The crates in the table have no window code. xview must not depend on `xx-ui` under option A.
+The crates in the table have no window code. xview must not depend on `xx-ui`.
 
 ## How to read it
 
@@ -49,11 +45,11 @@ The crates in the table have no window code. xview must not depend on `xx-ui` un
 - **Size** is a rough guess: S is up to a day, M a few days, L a week or more.
 - **From** says where the behavior comes from: `reuse` has an engine in xxplorer and needs a view here,
   `xview` extends the viewer, and `new` was not found in either app.
-- Every row is open. Mark a row ✅ when its checks pass, and say on which desktop.
+- Rows are open unless marked. Mark a row ✅ when its checks pass, and say on which desktop.
 
 ## Next
 
-1. **XVW-26 to XVW-29**: the decision, the groundwork and one window that can hold a folder.
+1. **XVW-27 to XVW-29**: the groundwork and one window that can hold a folder.
 2. **XVW-30, 31, 34, 35, 36 and 39**: a read-only browser with a sidebar, settled keys, list and icon views, and Quick Look.
 3. **XVW-43 to XVW-47, with XVW-64**: changing files and the tests for it, once browsing is solid.
 4. **XVW-32, 48, 51, 54, 55 and 56**: columns, Get Info, search, tags, drives and desktop registration. After these it can stand in
@@ -63,7 +59,7 @@ The crates in the table have no window code. xview must not depend on `xx-ui` un
 
 | ID | P | Size | From | Story | Done when |
 |---|---|---|---|---|---|
-| XVW-26 | P0 | S | new | As the owner, I know why xview and xxplorer both exist. | Option A, B or C is chosen and recorded in the suite's [decision log](../../plan.md#9-decision-log), with who each app is for. `plan.md` here gets the new goal: it now says that viewing leaves files untouched and that neither app uses the other's UI. |
+| XVW-26 ✅ | P0 | S | new | As the owner, I know why xview and xxplorer both exist. | Done 2026-12-30: xview becomes its own Finder. It is in the suite's [decision log](../../plan.md#9-decision-log), and [plan.md](plan.md) names the new direction. |
 | XVW-27 | P0 | M | reuse | As a developer, I can use xxplorer's engines from xview. | xview builds on the crates above without `xx-ui`. CI tests xview when one of them changes. Start time and binary size are recorded before and after. |
 | XVW-28 | P0 | M | reuse | As a user of both apps, neither damages the other's state. | Tags, places, Trash, thumbnails and recent files are shared, as other Linux apps share them. Settings, window state, view settings and the operation journal are xview's own. A test runs both apps at once, and neither resumes or undoes the other's job. |
 | XVW-29 | P0 | L | xview | As a user, I can open a folder in the xview window. | `xview -- FOLDER` and Open show a folder, and files open as they do now. Back returns from a file to its folder with the same selection and scroll position. A slow or failed folder can be cancelled or retried. Unsaved PDF changes still ask first. |
@@ -161,7 +157,6 @@ A search of xxplorer's code on 2026-12-30 found no sign of the first two. Search
 
 | Question | Recommendation |
 |---|---|
-| Is option A right, or is xxplorer the Finder and xview its reader (option C)? | C if a good Finder on Linux is the aim, since xxplorer is nearly there. A if xview should be a simpler app of its own |
 | Which desktop comes first? | KDE Plasma on Wayland, as for the viewer and xxplorer |
 | Finder's keys or Linux keys at first start? | Finder's keys, with Linux keys one click away |
 | Should the v1 viewer release (XVW-20) come first? | Yes. It is close, and it gives the browser a tested reader |

@@ -1192,6 +1192,7 @@ dependencies do.
 | 2026-12-26 | `xsum` separates "differs" (1) from "could not check" (3, 65 to 77). `xt` refuses to wait more than 24 hours without `-y` also for a duration, and its stopwatch needs a terminal. `xdis run` still exits 0 when only files that failed earlier are left (LLM-G1, G2, G12). |
 | 2026-12-27 | zbus 5.19 is built from a patched copy in `xxplorer/vendor/` (`xxplorer/scripts/patch-gpui.sh`): it carries the fix for RUSTSEC-2026-0724 over from zbus 6.9, as zbus 5 has no release with it and ashpd, accesskit, ksni and oo7 need zbus 5. The advisory isn't ignored in `deny.toml`; cargo-deny doesn't look at copies. The copy goes once nothing needs zbus 5. |
 | 2026-12-30 | The patched copy of zbus 5.19.0 is gone: zbus 5.19.2 has its fix, and the fixes for RUSTSEC-2026-0740 and 0741, which the copy lacked and cargo-deny could not report for it. zbus 6 moves to 6.10.0 and zvariant to 5.15.2. |
+| 2026-12-30 | xview becomes a Finder for Linux of its own (owner's choice), beside xxplorer. It uses xxplorer's headless crates and has its own window and views. Work: [apps/xview/backlog.md](apps/xview/backlog.md) (XVW-26). |
 
 ### Open questions
 
