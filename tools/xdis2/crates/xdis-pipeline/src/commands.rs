@@ -56,7 +56,13 @@ fn vspipe(ctx: &Ctx) -> Command {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| ctx.layout.index_prefix(&ctx.source_key())),
     ));
-    c.arg("--arg").arg(format!("track={}", d.video_index));
+    // A piece has nothing but the video, wherever that is among the source's tracks.
+    let track = if ctx.index.is_some() {
+        0
+    } else {
+        d.video_index
+    };
+    c.arg("--arg").arg(format!("track={track}"));
     c.arg("--arg").arg(format!(
         "filter_mode={}",
         if d.qtgmc { "qtgmc" } else { "none" }
