@@ -9,8 +9,6 @@
 #            made on top of the other two, and its name keeps it last.
 #   file-drop-input: switch GPUI to pointer input for native drops after keyboard input.
 #   right-to-left (Windows): Arabic and Hebrew letters go from right to left.
-# zbus 5.19.0 gets the fix for RUSTSEC-2026-0724 the same way: a message with an unknown header field
-# or flag is read, where it cut the program off from D-Bus. It goes when nothing needs zbus 5 any more.
 # Rerun after bumping the GPUI family (and update the [patch] path); a patch that no longer
 # applies stops the script.
 #   scripts/patch-gpui.sh
@@ -21,7 +19,7 @@ src=${CARGO_HOME:-$HOME/.cargo}/registry/src
 mkdir -p vendor
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for pinned in gpui-pre-linux-0.3.5 gpui-pre-windows-0.3.5 zbus-5.19.0; do
+for pinned in gpui-pre-linux-0.3.5 gpui-pre-windows-0.3.5; do
     crate=${pinned%-*} version=${pinned##*-}
     dest=vendor/$pinned
     found=$(find "$src" -maxdepth 2 -type d -name "$crate-$version" -print -quit 2>/dev/null || true)
