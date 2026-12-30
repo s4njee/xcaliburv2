@@ -5,6 +5,7 @@ use image::RgbaImage;
 pub mod document;
 pub mod frames;
 pub mod image_edit;
+pub mod markdown;
 pub mod organize;
 pub mod pdf;
 pub mod print;

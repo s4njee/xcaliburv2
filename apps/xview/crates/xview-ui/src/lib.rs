@@ -10,7 +10,7 @@ use std::{
 
 use blackbird::{Accent, Choice, Palette};
 use gpui::{
-    Action, App, AppContext, Bounds, Context, Entity, ExternalPaths, FocusHandle,
+    Action, App, AppContext, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, PathPromptOptions,
     Pixels, Point, Render, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
@@ -21,6 +21,8 @@ use xview_core::{Overview, Viewport, Views};
 mod desktop;
 mod image_edit;
 mod loader;
+#[cfg(target_os = "linux")]
+mod markdown_view;
 #[cfg(target_os = "linux")]
 mod pdf_client;
 #[cfg(target_os = "linux")]
@@ -49,7 +51,11 @@ pub fn open_window(executable: PathBuf, paths: Vec<PathBuf>, cx: &mut App) -> gp
     let loader = loader::start(executable.clone())?;
     blackbird::fonts::load(cx)?;
     #[cfg(target_os = "linux")]
+    markdown_view::load_fonts(cx)?;
+    #[cfg(target_os = "linux")]
     pdf_view::bind(cx);
+    #[cfg(target_os = "linux")]
+    markdown_view::bind(cx);
     #[cfg(target_os = "linux")]
     cx.bind_keys([KeyBinding::new("ctrl-p", printing::Print, Some(CONTEXT))]);
     cx.bind_keys([
@@ -114,6 +120,8 @@ pub fn open_window(executable: PathBuf, paths: Vec<PathBuf>, cx: &mut App) -> gp
                 #[cfg(target_os = "linux")]
                 pdf: None,
                 #[cfg(target_os = "linux")]
+                markdown: None,
+                #[cfg(target_os = "linux")]
                 printing: false,
                 status: Status::Empty,
                 drag: None,
@@ -161,9 +169,28 @@ struct Entry {
     document_position: xview_core::pdf::ReadingPosition,
     #[cfg(target_os = "linux")]
     document_edits: pdf_view::Edits,
+    #[cfg(target_os = "linux")]
+    markdown_place: markdown_view::Place,
 }
 
 impl Entry {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            view: Viewport::default(),
+            image_edits: HashMap::new(),
+            views: Views::Single,
+            view_index: 0,
+            paused: false,
+            #[cfg(target_os = "linux")]
+            document_position: Default::default(),
+            #[cfg(target_os = "linux")]
+            document_edits: Default::default(),
+            #[cfg(target_os = "linux")]
+            markdown_place: Default::default(),
+        }
+    }
+
     fn edits(&mut self) -> &mut image_edit::ImageHistory {
         let page = match self.views {
             Views::Pages(_) => self.view_index,
@@ -201,6 +228,8 @@ struct Viewer {
     crop: image_edit::CropDrag,
     #[cfg(target_os = "linux")]
     pdf: Option<Entity<pdf_view::PdfReader>>,
+    #[cfg(target_os = "linux")]
+    markdown: Option<Entity<markdown_view::MarkdownReader>>,
     #[cfg(target_os = "linux")]
     printing: bool,
     status: Status,
@@ -296,21 +325,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.release_content(false, window, cx);
-        self.entries = paths
-            .into_iter()
-            .map(|path| Entry {
-                path,
-                view: Viewport::default(),
-                image_edits: HashMap::new(),
-                views: Views::Single,
-                view_index: 0,
-                paused: false,
-                #[cfg(target_os = "linux")]
-                document_position: Default::default(),
-                #[cfg(target_os = "linux")]
-                document_edits: Default::default(),
-            })
-            .collect();
+        self.entries = paths.into_iter().map(Entry::new).collect();
         self.select(0, window, cx);
     }
 
@@ -347,6 +362,11 @@ impl Viewer {
             pdf.read(cx).focus_handle().focus(window, cx);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(markdown) = &self.markdown {
+            markdown.read(cx).focus_handle(cx).focus(window, cx);
+            return;
+        }
         self.focus.focus(window, cx);
     }
 
@@ -370,6 +390,13 @@ impl Viewer {
             }
             pdf.update(cx, |pdf, _| pdf.release(window));
         }
+        #[cfg(target_os = "linux")]
+        if let Some(markdown) = self.markdown.take() {
+            if remember && let Some(entry) = self.entries.get_mut(self.active) {
+                entry.markdown_place = markdown.read(cx).place();
+            }
+            markdown.update(cx, |markdown, _| markdown.release(window));
+        }
         #[cfg(not(target_os = "linux"))]
         let _ = (remember, cx);
     }
@@ -388,6 +415,22 @@ impl Viewer {
         window.set_window_title(&format!("{} — xview", entry.name()));
         #[cfg(target_os = "linux")]
         if let Some(kind) = xview_core::document::DocumentKind::from_path(&entry.path) {
+            self.status = Status::Ready;
+            cx.notify();
+            if kind == xview_core::document::DocumentKind::Markdown {
+                let path = entry.path.clone();
+                let place = std::mem::take(&mut entry.markdown_place);
+                let executable = self.executable.clone();
+                let reader = cx.new(|cx| {
+                    markdown_view::MarkdownReader::new(path, executable, place, window, cx)
+                });
+                cx.subscribe_in(&reader, window, |this, _, link, window, cx| {
+                    this.open_linked(link, window, cx);
+                })
+                .detach();
+                self.markdown = Some(reader);
+                return;
+            }
             self.pdf = Some(cx.new(|cx| {
                 pdf_view::PdfReader::new(
                     &entry.path,
@@ -398,8 +441,6 @@ impl Viewer {
                     cx,
                 )
             }));
-            self.status = Status::Ready;
-            cx.notify();
             return;
         }
         self.focus.focus(window, cx);
@@ -452,6 +493,24 @@ impl Viewer {
             .detach();
         }
         cx.notify();
+    }
+
+    /// Show a file that a document links to. The document stays in the list, one step back.
+    #[cfg(target_os = "linux")]
+    fn open_linked(
+        &mut self,
+        markdown_view::OpenFile(path, anchor): &markdown_view::OpenFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let known = self.entries.iter().position(|entry| entry.path == *path);
+        let index = known.unwrap_or_else(|| {
+            let next = (self.active + 1).min(self.entries.len());
+            self.entries.insert(next, Entry::new(path.clone()));
+            next
+        });
+        self.entries[index].markdown_place.anchor = anchor.clone();
+        self.select(index, window, cx);
     }
 
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -586,7 +645,8 @@ impl Viewer {
                     d.when(width >= 700. || self.picture.is_none(), |d| {
                         d.child(button("Show in Folder", Reveal, palette))
                     })
-                    .when(width >= 690., |d| {
+                    // There is no print layout for Markdown yet.
+                    .when(width >= 690. && self.markdown.is_none(), |d| {
                         d.child(button("Print…", printing::Print, palette))
                     })
                 });
@@ -795,7 +855,13 @@ impl Render for Viewer {
             reader.clone()
         });
         #[cfg(target_os = "linux")]
-        let keys = if pdf.is_some() {
+        let markdown = self.markdown.as_ref().map(|reader| {
+            let area = self.canvas_size(window);
+            reader.update(cx, |reader, _| reader.resize(area));
+            reader.clone()
+        });
+        #[cfg(target_os = "linux")]
+        let keys = if pdf.is_some() || markdown.is_some() {
             CONTEXT
         } else {
             "Xview ImageViewer"
@@ -918,6 +984,10 @@ impl Render for Viewer {
                         #[cfg(target_os = "linux")]
                         if let Some(pdf) = pdf {
                             return pane.child(div().flex_1().min_w_0().h_full().child(pdf));
+                        }
+                        #[cfg(target_os = "linux")]
+                        if let Some(markdown) = markdown {
+                            return pane.child(div().flex_1().min_w_0().h_full().child(markdown));
                         }
                         pane.child(self.canvas(window, cx, palette))
                     }),

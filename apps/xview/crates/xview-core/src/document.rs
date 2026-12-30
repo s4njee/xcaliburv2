@@ -6,6 +6,7 @@ pub enum DocumentKind {
     Pdf,
     Doc,
     Docx,
+    Markdown,
 }
 
 impl DocumentKind {
@@ -17,6 +18,11 @@ impl DocumentKind {
             Some(Self::Doc)
         } else if suffix.eq_ignore_ascii_case("docx") {
             Some(Self::Docx)
+        } else if ["md", "markdown", "mdown", "mkd", "mkdn"]
+            .iter()
+            .any(|name| suffix.eq_ignore_ascii_case(name))
+        {
+            Some(Self::Markdown)
         } else {
             None
         }
@@ -26,7 +32,16 @@ impl DocumentKind {
         match self {
             Self::Doc => Some("doc"),
             Self::Docx => Some("docx"),
-            Self::Pdf => None,
+            Self::Pdf | Self::Markdown => None,
         }
     }
+}
+
+/// Pictures that xview can show, by name. RAW photos are left out because few links name one.
+pub fn is_picture(path: &Path) -> bool {
+    let names = [
+        "jpg", "jpeg", "png", "apng", "webp", "gif", "bmp", "tif", "tiff", "heic", "heif", "avif",
+    ];
+    path.extension()
+        .is_some_and(|suffix| names.iter().any(|name| suffix.eq_ignore_ascii_case(name)))
 }

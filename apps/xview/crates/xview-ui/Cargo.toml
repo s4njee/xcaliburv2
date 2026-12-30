@@ -17,8 +17,9 @@ xview-core = { path = "../xview-core" }
 [target.'cfg(target_os = "linux")'.dependencies]
 url.workspace = true
 zbus = { workspace = true, features = ["default"] }
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "fs"] }
 mkit = { workspace = true, features = ["text-field"] }
+syntect = { workspace = true, features = ["default-syntaxes", "default-themes", "parsing", "regex-fancy"] }
 zeroize.workspace = true
 ashpd = { workspace = true, features = ["async-io", "open_uri"] }
 futures-lite.workspace = true

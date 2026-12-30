@@ -1,11 +1,11 @@
 # xview
 
-xview is a standalone image, PDF and Word viewer for Linux with xxplorer integration.
+xview is a standalone image, PDF, Word and Markdown viewer for Linux with xxplorer integration.
 The [plan](plan.md) tracks releases and follow-up features. xview opens JPEG,
 PNG, WebP, GIF, BMP and TIFF. Animated GIF, PNG and WebP images play, and every page of a
 TIFF can be viewed. HEIC, AVIF and camera RAW photos open when libheif and LibRaw are installed.
 PDF reading requires the PDFium runtime. DOC and DOCX previews also require
-LibreOffice Writer and Bubblewrap.
+LibreOffice Writer and Bubblewrap. Markdown needs nothing else.
 
 Run these commands from the workspace root.
 
@@ -86,6 +86,35 @@ the original. xview refreshes the preview when the source changes.
 Install your distribution's Writer and Bubblewrap packages. For a development
 Writer installation outside the distribution paths, set `XVIEW_OFFICE` to the
 absolute directory containing `program/soffice`.
+
+## Markdown
+
+Files that end in `.md`, `.markdown`, `.mdown`, `.mkd` or `.mkdn` open as formatted documents.
+xview reads GitHub's Markdown: tables, task lists, footnotes, alerts, strikethrough and plain
+web addresses, with colors in code blocks. It also reads the HTML that README files use for
+pictures, line breaks and centering. Other HTML shows as its text, and scripts never run.
+A file can be up to 16 MiB.
+
+The document follows the file: when you save it in an editor, xview shows the new text and
+keeps your place.
+
+| Action | Keyboard |
+|---|---|
+| Find text, next and previous match | Ctrl+F, Ctrl+G, Ctrl+Shift+G |
+| Zoom in, out and reset | Ctrl+Equals, Ctrl+Minus, Ctrl+0 |
+| Scroll by a page | Page Up and Page Down, or Shift+Space and Space |
+| Go to the start or the end | Home, End |
+| Select everything, copy | Ctrl+A, Ctrl+C |
+| Go to the next or previous link, open it | Tab, Shift+Tab, Enter |
+
+Drag to select text, double-click for a word, and triple-click for a paragraph. **Contents**
+shows or hides the list of headings.
+
+Links to headings scroll to them. A link to another file that xview can show opens in the same
+window, and Alt+Left goes back. Web links open in your browser, and any other file opens the
+desktop's application chooser. Pictures are shown when they are files near the document.
+xview does not load pictures from the web. It shows their description, and a click opens the
+address in your browser. SVG pictures and printing are not supported for Markdown yet.
 
 ## Printing
 
