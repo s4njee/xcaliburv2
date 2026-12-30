@@ -4,6 +4,9 @@
 on its own or take a file from xxplorer into a full viewer without losing your place in the
 file manager. The same window, rendering engine and shortcuts serve both routes.
 
+**Next direction** — [backlog.md](backlog.md) lists the work to grow xview into a Finder for Linux.
+Nothing in it is built, and its first story decides how xview and xxplorer divide the work.
+
 **Status** — M0 through M4 and the stories after v1 (21–25) are complete. M5 is current: what
 is left is the [release checklist](#release-checklist), which needs a clean Linux desktop.
 The first release targets Linux on KDE Plasma and Wayland, following xxplorer. macOS Preview
