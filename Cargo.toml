@@ -429,7 +429,7 @@ xx-winapi = { path = "xxplorer/crates/xx-winapi" }
 xxhash-rust = { version = "0.8.21" }
 xz2 = { version = "0.1" }
 yaml-rust2 = { version = "0.10" }
-zbus = { version = "5.19.0", default-features = false }
+zbus = { version = "5.19.2", default-features = false }
 zeroize = { version = "1.9" }
 zip = { version = "9.9.0", default-features = false }
 zstd = { version = "0.13", default-features = false }
@@ -447,8 +447,6 @@ noq-proto = { path = "crates/common/x-link/vendor/noq-proto-1.6.0" }
 gpui-pre-linux = { path = "xxplorer/vendor/gpui-pre-linux-0.3.5" }
 # Arabic and Hebrew are drawn from right to left (the same script).
 gpui-pre-windows = { path = "xxplorer/vendor/gpui-pre-windows-0.3.5" }
-# A message with an unknown header field no longer cuts a program off from D-Bus (RUSTSEC-2026-0724; the same script).
-zbus = { path = "xxplorer/vendor/zbus-5.19.0" }
 
 # Dependencies optimized in dev builds: archives, codecs and image work are unusable at opt-level 0.
 [profile.dev.package."*"]
