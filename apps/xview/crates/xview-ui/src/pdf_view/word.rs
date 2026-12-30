@@ -1,22 +1,9 @@
-use std::{fs::Metadata, os::unix::fs::MetadataExt, path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use super::*;
+use crate::desktop::{self, source_revision};
 
 gpui::actions!(xview_word, [OpenInEditor]);
-
-type Revision = (u64, u64, u64, i64, i64, i64, i64);
-
-fn revision(meta: Metadata) -> Revision {
-    (
-        meta.dev(),
-        meta.ino(),
-        meta.len(),
-        meta.mtime(),
-        meta.mtime_nsec(),
-        meta.ctime(),
-        meta.ctime_nsec(),
-    )
-}
 
 impl PdfReader {
     pub(super) fn is_word(&self) -> bool {
@@ -55,40 +42,6 @@ impl PdfReader {
     }
 
     pub(super) fn open_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.source.clone();
-        let open = cx.background_spawn(async move { std::fs::File::open(path) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = async {
-                let file = open.await.map_err(|error| error.to_string())?;
-                let request = ashpd::desktop::open_uri::OpenFileRequest::default()
-                    .ask(true)
-                    .send_file(&file)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                match request.response() {
-                    Ok(()) | Err(ashpd::Error::Response(_)) => Ok(()),
-                    Err(error) => Err(error.to_string()),
-                }
-            }
-            .await;
-            if let Err(error) = result {
-                let _ = this.update_in(cx, |_, window, cx| {
-                    drop(window.prompt(
-                        gpui::PromptLevel::Warning,
-                        "Could not open the editor chooser",
-                        Some(&error),
-                        &["OK"],
-                        cx,
-                    ));
-                });
-            }
-        })
-        .detach();
+        desktop::open_with(self.source.clone(), window, cx);
     }
-}
-
-async fn source_revision(path: PathBuf, cx: &gpui::AsyncWindowContext) -> Option<Revision> {
-    cx.background_executor()
-        .spawn(async move { std::fs::metadata(path).ok().map(revision) })
-        .await
 }

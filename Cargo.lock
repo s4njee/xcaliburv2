@@ -16330,6 +16330,8 @@ name = "xview-core"
 version = "0.0.1"
 dependencies = [
  "image",
+ "percent-encoding",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "zeroize",
@@ -16347,6 +16349,7 @@ dependencies = [
  "image",
  "mkit",
  "rustix 1.1.6",
+ "syntect",
  "tempfile",
  "url",
  "xview-core",

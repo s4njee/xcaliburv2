@@ -1,10 +1,10 @@
 # xview — product and delivery plan
 
-**Goal** — Open a photo, PDF or Word document as easily as in macOS Preview. Launch xview
+**Goal** — Open a photo, PDF, Word or Markdown document as easily as in macOS Preview. Launch xview
 on its own or take a file from xxplorer into a full viewer without losing your place in the
 file manager. The same window, rendering engine and shortcuts serve both routes.
 
-**Status** — M0 through M4 and the stories after v1 (21–24) are complete. M5 is current: what
+**Status** — M0 through M4 and the stories after v1 (21–25) are complete. M5 is current: what
 is left is the [release checklist](#release-checklist), which needs a clean Linux desktop.
 The first release targets Linux on KDE Plasma and Wayland, following xxplorer. macOS Preview
 is the interaction reference.
@@ -235,6 +235,7 @@ records the remaining release checks.
 | XVW-22 ✅ | As a reviewer, I can mark up and export a copy. | Highlight PDF text, draw, add notes, crop or rotate images, undo and redo, then reopen an exported copy. Confirm any replacement and preserve the source on failure. |
 | XVW-23 ✅ | As a reader, I can organize PDF pages. | Reorder, rotate, remove and combine pages into a new PDF. Verify page order and orientation after reopening. |
 | XVW-24 ✅ | As a photographer, I can browse more image formats. | Evaluate HEIC, AVIF, RAW, animation and multi-page TIFF separately. Advertise each capability only after its decoding, navigation and packaging tests pass. |
+| XVW-25 ✅ | As a reader, I can read Markdown documents as formatted text. | Show headings, lists, tables, code, quotes, links and local pictures. Find and copy text, follow links between files and refresh when the source changes. Load nothing from the network and run nothing. |
 
 **XVW-21 complete** — Ctrl+P uses the desktop print portal. A private test
 portal received one Letter page at 50% from each of PNG, PDF and DOCX. It
@@ -263,10 +264,21 @@ file that it takes pages from, and protected PDFs are not combined.
   pause and frame steps. AVIF and HEIC sequences show their main photo.
 - **Multi-page TIFF**, BigTIFF included, has page navigation. Rotation and crop stay per page.
 
-These checks ran on Linux arm64 (Debian 13) under X11 with software rendering. The RAW inputs
+XVW-22 to XVW-24 were checked on Linux arm64 (Debian 13) under X11 with software rendering. The RAW inputs
 are synthetic, so photos from real cameras are still to be tried. A 49 MP HEIC took up to
 400 MiB of worker memory and a 60 MP RAW about 1 GiB, under a limit of 1.5 GiB. HDR and
 embedded color profiles are not handled.
+
+**XVW-25 complete** — Asked for by the owner on 2026-12-30. The reader draws a flat list of
+blocks, and only those near the view, so a 12 MB file with 13,199 headings opened, paged and
+searched without a wait in a debug build. The parser and the rules for links are in
+`xview-core` with their tests. Pictures use the image worker. A document cannot name files by
+an absolute path, reach another top folder such as `/net`, load from the web or start a
+program: files that xview does not show go to the desktop's application chooser. In the window, find,
+selection, copy, keyboard and pointer links, a link to a heading in another file, refresh
+after an edit, light and dark themes and a 610-pixel width were checked on Linux arm64
+(Debian 13) under X11. The bundled fonts have no italics, so xview carries slanted cuts of
+them. Left for later: printing, SVG pictures and formulas.
 
 ## 4. Delivery order and exit checks
 
@@ -278,7 +290,7 @@ embedded color profiles are not handled.
 | M3 · Complete — PDF reader | 09–11 | Read, search and copy from a long PDF launched through either route. Verify scans and password prompts. |
 | M4 · Complete — Word reader | 12–13 | Open DOC and DOCX offline alongside an image and PDF. Verify fidelity, cancellation and cleanup. |
 | **M5 · Current — v1 release** | 19–20 and regression checks for 01–18 | Install on a clean machine and pass the complete matrix below. |
-| After v1 · Complete | 21–24 | Print, mark up, organize pages, and open animations, TIFF pages, HEIC, AVIF and RAW. |
+| After v1 · Complete | 21–25 | Print, mark up, organize pages, and open animations, TIFF pages, HEIC, AVIF, RAW and Markdown. |
 
 ### M1 verification
 

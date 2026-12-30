@@ -21,6 +21,7 @@ before replacing them. Office timestamps and container metadata can change betwe
 | pages.tiff, pages-big.tiff | Three pages: the chart, a green 90 × 60 page stored on its side, and a gray 50 × 40 page. The second file is a BigTIFF. |
 | field.pdf | Three pages. [1](reference/field-1.png) is 360 × 240 pt with “North marsh” and 42 birds. [2](reference/field-2.png) is rotated 90° with “Compass” reading downward at x ≈ 168 in a 240 × 360 pt view. [3](reference/field-3.png) is a 320 × 192 pt simulated scan with no text layer. |
 | locked.pdf | Public test password `marsh`. One [240 × 120 pt page](reference/locked-1.png) reading “Reed beds”. |
+| guide.md, markdown/second page.md | One of each thing that the Markdown reader draws, and a page to follow a link to. The missing picture, the web picture and the unsafe links at the end are meant to stay closed. |
 | survey.docx, survey.doc | Two 432 × 360 pt pages with a repeated MARSH SURVEY header. [1](reference/survey-1.png) has Station 17 and a 3 × 2 table with Heron 12 and Egret 30. [2](reference/survey-2.png) has Карта and the chart. |
 
 The grating alternates black and white at each pixel from x=48 through 111, y=40 through
