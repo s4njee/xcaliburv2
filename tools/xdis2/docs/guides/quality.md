@@ -102,8 +102,16 @@ A script is a program that runs on all your machines: use only one that you trus
 |---|---|
 | HDR10, HLG | Kept, in 10 bits, with the data on the mastering display and the light levels |
 | HDR10+ | HDR10. The data for each scene is dropped |
-| Dolby Vision with an HDR10, HLG or SDR layer (profiles 7 and 8) | That layer. The Dolby Vision data is dropped, and `plan` says so |
+| Dolby Vision 8.1 and 8.4 | Kept, as AV1's Dolby Vision 10.1 and 10.4. Players without Dolby Vision show the HDR10 or HLG picture |
+| Dolby Vision 7.6, from UHD discs | Kept as 10.1, without the enhancement layer. `plan` says so |
+| Dolby Vision 8.2, which has an SDR layer, and AV1 with Dolby Vision | The picture without the Dolby Vision data |
 | Dolby Vision profile 5, as many streams have it | Refused. It has no layer that a normal player shows correctly |
+
+Each frame's Dolby Vision data goes into the joined file, and xdis2 reads it back from there. The encoded picture is
+the same with and without it. Black bars that are cropped are taken out of the data too. Your player and TV must know
+Dolby Vision in AV1 (profile 10), which fewer do than in HEVC; others show HDR10.
+
+With `dolby_vision = "drop"` the file is plain HDR10 or HLG. A deinterlaced video never keeps Dolby Vision.
 
 HDR is not turned into SDR.
 

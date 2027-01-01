@@ -78,6 +78,7 @@ encoded again. **Kept**: the finished video is taken as it is.
 | `crop` | `"none"` | `"auto"`: black bars go when they are the same all through the file. `plan` says why bars stay | New |
 | `height` | the source's | An even number from 144 to 4320. A higher picture is made this high, a lower one stays. It counts for the whole picture with its bars: a wide film without them becomes 1920x800 with `1080` | New |
 | `denoise` | `"none"` | `"light"`, for old film. Grain goes with the noise | New |
+| `dolby_vision` | `"keep"` | `"keep"`: Dolby Vision 7.6, 8.1 and 8.4 become profile 10 in the joined file. `"drop"`: only HDR10 or HLG stays | Kept |
 | `script` | none | A VapourSynth script of your own, such as `"~/xdis2/clean.vpy"`. It gets the source as `clip` and changes that variable. It must keep the size, the rate and the number of frames | New |
 | `pixel_format` | the source's | `"yuv420p"` (8 bits) or `"yuv420p10le"` (10 bits). Without it, QTGMC gives 10 bits | New |
 | `svt_av1_params` | none | More SVT-AV1 settings, such as `"tune=0:film-grain=10"`. `crf`, `preset` and `lp` have keys of their own and are refused here | New |

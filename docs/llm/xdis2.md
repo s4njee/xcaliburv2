@@ -58,7 +58,8 @@ xdis2: missing.mkv: not found
 - After a failure, find the reason with `job show`, remove it, then `xdis2 job retry 3`. Finished pieces are kept.
   Don't retry without a change: each piece was already tried several times, on several machines.
 - `plan` refuses what can't be encoded correctly, such as a variable frame rate. `add` then queues nothing.
-- Dolby Vision and HDR10+ data is dropped, and HDR10 is kept. `plan` says so. Tell the person before you add.
+- Dolby Vision 7.6, 8.1 and 8.4 are kept as profile 10. HDR10+ data and the enhancement layer of 7.6 are dropped.
+  `plan` says so. Tell the person before you add.
 - `xdis2 queue` exits 0 when it can't reach `xq`, and says so on stderr. `xdis2 queue --json` has `"xq_available": false`.
 - One coordinator leads the fleet. Run `xdis2` there, not on a worker.
 - `xq list` shows the same jobs. Use `xdis2 job pause`, `stop` and `retry`, not `xq kill`.

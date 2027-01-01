@@ -845,8 +845,8 @@ Sizes: S (a day or two), M (about a week), L (more).
 
 ### G11: Later
 
-- **G11.1 HDR and Dolby Vision** (L): **done 2026-12-15 for HDR10 and HLG; Dolby Vision and
-  HDR10+ are dropped, and said so.** See "G11.1 status" below.
+- **G11.1 HDR and Dolby Vision** (L): **done 2026-12-15 for HDR10 and HLG, and
+  2027-01-01 for Dolby Vision; HDR10+ is dropped, and said so.** See "G11.1 status" and "G21.6 status" below.
 - **G11.2 Target quality and zones** (L): legacy `av1/quality.rs`, as probe tasks before encode.
 - **G11.3 Scene-aware chunks** (M): legacy `xdis-media/scenes.rs`, as a chunk planner.
 - **G11.4 Inverse telecine and VFR** (L): for DVD-era TV shows that G1.3 refuses.
@@ -1138,7 +1138,7 @@ Until phase 3, legacy can already queue more titles behind the running job:
   first chunk's header.
 - **Checks.** Every chunk and the joined file must have the planned colour tags, mastering display
   and light levels, within the rounding of AV1's units (`Hdr::check`).
-- **What is dropped, and why.** The frame source is BestSource through `vspipe`, which passes
+- **What is dropped, and why.** (Dolby Vision is kept since 2027-01-01: "G21.6 status".) The frame source is BestSource through `vspipe`, which passes
   pictures and no side data. Dolby Vision RPUs and HDR10+ records cannot reach the encoder that
   way, and SVT-AV1 through FFmpeg would need them per frame. So:
   - Dolby Vision 8.1, 8.4, 7.6 and 8.2 (an HDR10, HLG or SDR base layer) are encoded as that base
@@ -1162,6 +1162,29 @@ Until phase 3, legacy can already queue more titles behind the running job:
   cd/m², MaxCLL 2449, MaxFALL 959): the published file had BT.2020, PQ, limited range and the same
   mastering display and light levels, in the header and in the stream. SSIM Y 0.989 against the
   source over all 312 frames, at CRF 24, preset 6, 0.23× the source's size.
+
+### G21.6 status (2027-01-01): Dolby Vision
+
+- **The idea.** SVT-AV1 does nothing with an RPU but write it beside the picture. So the chunks stay as
+  they are, in HDR10 or HLG, and the metadata is added when they are joined (`xdis-pipeline/src/dovi.rs`).
+  The video key does not change: a published file without Dolby Vision gets it with `add --replace`, and
+  nothing is encoded again.
+- **How.** The mux task (1) reads the RPU NAL units of the source with FFmpeg's `filter_units`, without
+  decoding, and puts them in the order of their times, as HEVC stores pictures in another order; (2) turns
+  each into the ITU-T T.35 payload of AV1 with the `dolby_vision` crate, the library of `dovi_tool`;
+  (3) copies the joined video through a small Matroska rewriter, which puts a metadata OBU before each
+  frame and the `dvvC` record in the track's header; and (4) gives that file to the usual mux.
+- **Profiles.** 8.1 becomes 10.1 and 8.4 becomes 10.4 with the same RPU. 7.6 becomes 10.1 as
+  `dovi_tool`'s mode 2 does it: the enhancement layer is dropped, and for a full one (FEL) the mapping
+  that was made for it too. 8.2, AV1 sources and QTGMC jobs lose it as before; 5 is refused.
+- **Crop and height.** The active area in the RPU (level 5) moves with the picture.
+- **Checks.** One RPU per frame, each with a valid checksum and the planned profile. The joined file is read
+  again, and every frame must have exactly its payload; the header must say profile 10.
+- **Where.** The mux runs on the coordinator for these jobs, as with a crop, because an older agent would
+  leave the metadata out. Workers need no new version. The mux needs room for the video twice for a while.
+- **On library files.** 260 frames each of three UHD remuxes (8.1, 7.6, 7.6 with a crop) in chunks of 5 s:
+  FFmpeg's decoder found the metadata on every frame, equal to the source's in all fields for 8.1, and but
+  for those of the enhancement layer for 7.6. Not seen on a Dolby Vision TV yet.
 
 ## 8. Not in v1
 

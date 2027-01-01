@@ -28,8 +28,9 @@ My Show  →  /media/encodes/My-Show
 | `My.Show.S01E01…` | A source, and below it the name of its new file. `(exists)` means that the name is taken |
 | `1080p → 1080p23.98` | The picture before and after, with the frame rate. `1080i` is interlaced, and `QTGMC` says that it is deinterlaced |
 | `HDR10`, `HLG` | It stays HDR |
+| `Dolby Vision 8.1 to 10.1` | Its Dolby Vision is kept, as the profile for AV1 |
 | `cropped to …`, `scaled to …`, `denoised`, `filtered by …` | What happens to the picture |
-| `drops …` | What cannot be kept, such as the Dolby Vision layer |
+| `drops …` | What cannot be kept, such as the enhancement layer of Dolby Vision |
 | `27 chunks` | The number of pieces that are shared out |
 | `Opus 384k 5.1 + copy ac3` | The audio tracks, in their order |
 | `copy pgs_subtitle + OCR eng` | The subtitle tracks. `OCR` means that pictures are read as text |

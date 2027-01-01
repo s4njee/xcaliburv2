@@ -49,7 +49,7 @@ Use it with `-p tv`, or for all titles of a queue: `xdis2 queue set tv profile=t
 ## What is missing
 
 AV1 is the only codec, and only MKV files are made. There are no encoders on a graphics card, no subtitles burned into
-the picture, no exact file size, no Dolby Vision, and no files with a variable frame rate.
+the picture, no exact file size, no HDR10+, and no files with a variable frame rate.
 The README has [the whole list](../README.md#what-it-cannot-do).
 
 ---

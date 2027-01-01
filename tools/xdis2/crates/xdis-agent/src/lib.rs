@@ -741,8 +741,10 @@ impl Agent {
         };
         let mut cmd = commands::mux(
             ctx,
-            &concat,
-            payloads.is_some().then_some(dovi.as_path()),
+            match payloads {
+                Some(_) => commands::Picture::Joined(&dovi),
+                None => commands::Picture::Chunks(&concat),
+            },
             audio.as_deref(),
             &subs,
             svt.as_deref(),
@@ -919,7 +921,13 @@ impl Agent {
         let lines = Mutex::new(Vec::new());
         let mut command = commands::stream_hashes(&self.tools, ctx.spec, file, audio);
         process::run(&mut command, log, cancel, |line| {
-            lines.lock().unwrap().push(line.to_owned());
+            // After the packets' hash, `S=` has those of the track's header, where the
+            // Dolby Vision configuration may be new.
+            let packets = match ctx.spec.decision.dovi {
+                Some(_) => line.split(", S=").next().unwrap_or(line),
+                None => line,
+            };
+            lines.lock().unwrap().push(packets.to_owned());
         })?;
         Ok(lines.into_inner().unwrap())
     }

@@ -563,10 +563,14 @@ would do before.
   `an_hdr10_encode_carries_its_metadata`, `an_hdr10_source_publishes_with_its_metadata`, and
   `a_real_hdr10_clip_keeps_its_tags_and_metadata` with `XDIS2_TEST_RUNTIME`.
 
-**G21.6 Dolby Vision and HDR10+ kept.** P3 · L
+**G21.6 Dolby Vision and HDR10+ kept.** P3 · L · **Dolby Vision done 2027-01-01** (plan.md's "G21.6 status"); HDR10+ open
 - AC: a profile 7 or 8 source publishes as profile 10 with the same RPU on every frame, and HDR10+ sources keep
-  their dynamic metadata. Needs the RPUs and the HDR10+ records read apart (`dovi_tool`, `hdr10plus_tool`), cut per
-  chunk and given to the encoder, and checked per frame as legacy `av1/hdr.rs` does.
+  their dynamic metadata.
+- Dolby Vision: done at the mux, not in the chunks, without `dovi_tool`. 7.6, 8.1 and 8.4 are kept. Tests: in
+  `dovi.rs`, `dolby_vision_is_kept_where_it_can_be`, `dolby_vision_takes_its_own_way_around_the_encoder`,
+  `a_plan_says_what_dolby_vision_becomes`, and `a_real_clip_keeps_its_dolby_vision` with `XDIS2_TEST_RUNTIME` and
+  `XDIS2_TEST_DOLBY_VISION`.
+- HDR10+ can go the same way: its records are SEI messages in HEVC and T.35 metadata in AV1.
 
 **G21.7 SDR colour tags.** P1 · S · **done 2026-12-15**
 - Found with G21.2: SDR files lost their primaries and transfer. FFmpeg takes them from the frames, and a Y4M
@@ -926,7 +930,7 @@ From part 2, ~~**G23.1** and **G22.1**~~ (done 2026-12-23) protect finished work
 
 Open on 2026-12-23, and what each waits for:
 
-- **G21.4** (DVDs), **G21.6** (Dolby Vision and HDR10+; cuts at scene changes) and **G27.4** (pieces with QTGMC): real
+- **G21.4** (DVDs), **G21.6** (HDR10+; cuts at scene changes) and **G27.4** (pieces with QTGMC): real
   films, VapourSynth and `dovi_tool` to check the result frame by frame.
 - **G26.1** (window) and **G26.3** (panel icon): left for later. The terminal monitor does the same.
 - **G18.1**, **G18.3**, **G18.4** and **G26.2**: a container and licences, the releases, and the owner's yes.

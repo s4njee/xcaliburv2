@@ -5762,7 +5762,8 @@ fn a_plan_says_what_dolby_vision_becomes() {
 
 /// The real tools on a real clip: set `XDIS2_TEST_RUNTIME` to a runtime bundle and
 /// `XDIS2_TEST_DOLBY_VISION` to a few seconds of HEVC with Dolby Vision 7.6, 8.1 or 8.4. FFmpeg
-/// finds the metadata on every frame of the published file, whose picture is half as high.
+/// finds the metadata on every frame of the published file, whose picture is less high. A file
+/// that was published without it gets it, and no chunk is encoded again.
 #[test]
 fn a_real_clip_keeps_its_dolby_vision() {
     let set = |name| std::env::var_os(name).map(PathBuf::from);
@@ -5772,49 +5773,94 @@ fn a_real_clip_keeps_its_dolby_vision() {
         return;
     };
     let f = Fixture::new();
-    std::fs::write(
-        f.root().join("xdis2.toml"),
-        format!(
+    let configure = |more: &str| {
+        let text = format!(
             "[tools]\nruntime = {:?}\n\n[profile.test]\naudio = {{ mode = \"none\" }}\n\
-             video = {{ chunk_seconds = 5, preset = 12, height = 720, settings_tag = true }}\n",
+             video = {{ chunk_seconds = 5, preset = 12, height = 720, settings_tag = true{more} }}\n",
             runtime.display().to_string()
-        ),
-    )
-    .unwrap();
-    std::fs::copy(&clip, f.root().join("library").join(EPISODE)).unwrap();
-    f.add();
-    let frames = f.show()["spec"]["decision"]["frames"].as_u64().unwrap();
-    assert!(f.job_run(&[]).status.success());
-    let o = Command::new(runtime.join("bin/ffprobe"))
-        .args(["-v", "error", "-select_streams", "v:0", "-of", "json"])
-        .args(["-show_frames", "-show_streams"])
-        .args([
-            "-show_entries",
-            "frame=pts:frame_side_data=side_data_type:stream=height:stream_side_data",
-        ])
-        .arg(f.output())
-        .output()
-        .unwrap();
-    let out: Value = serde_json::from_slice(&o.stdout).unwrap();
-    let has = |frame: &&Value| {
-        let side = frame["side_data_list"].as_array();
-        side.is_some_and(|s| {
-            s.iter()
-                .any(|d| d["side_data_type"] == "Dolby Vision Metadata")
-        })
+        );
+        std::fs::write(f.root().join("xdis2.toml"), text).unwrap();
     };
-    let shown = out["frames"].as_array().unwrap();
-    assert_eq!(shown.len() as u64, frames);
-    assert_eq!(shown.iter().filter(has).count() as u64, frames);
-    let side = out["streams"][0]["side_data_list"].as_array().unwrap();
-    let record = side
-        .iter()
-        .find(|d| d["side_data_type"] == "DOVI configuration record");
-    let record = record.expect("a Dolby Vision configuration");
-    assert_eq!(
-        (&record["dv_profile"], &record["el_present_flag"]),
-        (&json!(10), &json!(0))
-    );
+    let path = f.root().join("library").join(EPISODE);
+    std::fs::copy(&clip, &path).unwrap();
+    // How many frames have the metadata, of how many, and the header's record of it.
+    let found = || -> (usize, usize, Option<Value>) {
+        let entries = "frame=pts:frame_side_data=side_data_type:stream=height:stream_side_data";
+        let o = Command::new(runtime.join("bin/ffprobe"))
+            .args(["-v", "error", "-select_streams", "v:0", "-of", "json"])
+            .args(["-show_frames", "-show_streams", "-show_entries", entries])
+            .arg(f.output())
+            .output()
+            .unwrap();
+        let out: Value = serde_json::from_slice(&o.stdout).unwrap();
+        let side = |of: &Value, kind: &str| {
+            let list = of["side_data_list"].as_array().cloned();
+            let mut list = list.unwrap_or_default().into_iter();
+            list.find(|d| d["side_data_type"] == kind)
+        };
+        let frames = out["frames"].as_array().unwrap();
+        let with = frames
+            .iter()
+            .filter(|f| side(f, "Dolby Vision Metadata").is_some());
+        let record = side(&out["streams"][0], "DOVI configuration record");
+        (with.count(), frames.len(), record)
+    };
+    let kept = |frames: usize| {
+        let (with, all, record) = found();
+        assert_eq!((with, all), (frames, frames));
+        let record = record.expect("a Dolby Vision configuration");
+        let fields = (&record["dv_profile"], &record["el_present_flag"]);
+        assert_eq!(fields, (&json!(10), &json!(0)));
+    };
+
+    configure(", dolby_vision = \"drop\"");
+    f.add();
+    let frames = f.show()["spec"]["decision"]["frames"].as_u64().unwrap() as usize;
+    assert!(f.job_run(&[]).status.success());
+    let (with, all, record) = found();
+    assert_eq!((with, all), (0, frames));
+    assert!(record.is_none());
+
+    configure("");
+    let dir = |name: &str| f.root().join(name).display().to_string();
+    let (src, out, old, scratch) = (dir("library"), dir("out"), dir("old"), dir("scratch"));
+    let add = ["job", "add", &src, "-o", &out, "-p", "test", "-q", "tv"];
+    let add = [&add[..], &["--replace", "--keep-old", &old]].concat();
+    assert!(f.run(&add, &[]).status.success());
+    let run = [
+        "job",
+        "run",
+        "2",
+        "--local",
+        "--min-free-mib",
+        "0",
+        "--scratch",
+        &scratch,
+    ];
+    let o = f.run(&run, &[]);
+    assert!(o.status.success());
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("chunk 0"));
+    kept(frames);
+
+    // From its chunks, in one go.
+    std::fs::copy(&clip, path.with_file_name("Another.mkv")).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let out = dir("more");
+    let add = ["job", "add", &src, "-o", &out, "-p", "test", "-q", "tv"];
+    assert!(f.run(&add, &[]).status.success());
+    let run = [
+        "job",
+        "run",
+        "3",
+        "--local",
+        "--min-free-mib",
+        "0",
+        "--scratch",
+        &scratch,
+    ];
+    assert!(f.run(&run, &[]).status.success());
+    std::fs::copy(Path::new(&out).join("Another.av1.mkv"), f.output()).unwrap();
+    kept(frames);
 }
 
 /// The same with the real tools: set `XDIS2_TEST_RUNTIME` to a runtime bundle (FFmpeg with

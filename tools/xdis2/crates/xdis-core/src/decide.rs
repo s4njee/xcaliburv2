@@ -741,14 +741,13 @@ pub fn sub_look(stream: &Stream) -> SubLook {
     }
 }
 
+/// What the output keeps of HDR and of Dolby Vision, and the names of what it drops.
+type Kept = (Option<Hdr>, Option<Dovi>, Vec<String>);
+
 /// The HDR the output keeps, its Dolby Vision, and the dynamic metadata it drops. The frame source
 /// (BestSource through `vspipe`) passes pictures only: the base layer is encoded, as HDR10, HLG or
 /// SDR. Dolby Vision RPUs go around the encoder to the mux, if `keep`; HDR10+ records are lost.
-fn hdr(
-    probe: &Probe,
-    video: &Stream,
-    keep: bool,
-) -> Result<(Option<Hdr>, Option<Dovi>, Vec<String>), Refusal> {
+fn hdr(probe: &Probe, video: &Stream, keep: bool) -> Result<Kept, Refusal> {
     let mut dropped = Vec::new();
     let mut dovi = None;
     let transfer =

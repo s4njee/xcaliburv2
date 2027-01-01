@@ -459,7 +459,7 @@ ruin a season if it is wrong:
 
 | Part | What it must get right |
 |---|---|
-| Planning | Refuse a file that cannot be encoded correctly, before anything starts. Variable frame rates and Dolby Vision without a base layer are refused; HDR10 and HLG keep their metadata, and dropped Dolby Vision or HDR10+ is named |
+| Planning | Refuse a file that cannot be encoded correctly, before anything starts. Variable frame rates and Dolby Vision without a base layer are refused; HDR10, HLG and Dolby Vision keep their metadata, and what is dropped is named |
 | Cutting | Every frame is in exactly one chunk |
 | Scheduling | No chunk is handed out twice, no machine gets more than it can hold, and no slot stays empty without a reason |
 | Leases | A result from the past is never used |

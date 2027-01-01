@@ -156,7 +156,7 @@ subtitles = { mode = "copy" }
 | **Video** | AV1 at constant quality, 8 or 10 bit, with any SVT-AV1 option, film grain included |
 | **Interlaced sources** | QTGMC, at the full field rate |
 | **Picture** | Black bars cropped, 4K scaled down, old film calmed, or a VapourSynth script of your own |
-| **HDR** | HDR10 and HLG kept in 10 bits, with their mastering display and light levels |
+| **HDR** | HDR10 and HLG kept in 10 bits, with their mastering display and light levels, and Dolby Vision 7 and 8 as profile 10 |
 | **Audio** | Opus, or copied. All tracks or the ones you choose |
 | **Subtitles** | Copied, or Blu-ray pictures read as text, with a list of the doubtful lines |
 | **Names** | Patterns for file names, and the episodes of a disc from TVmaze |
@@ -166,8 +166,8 @@ subtitles = { mode = "copy" }
 ### What it cannot do
 
 - **Variable frame rates.** Such files are refused.
-- **Dolby Vision and HDR10+.** HDR10 and HLG are kept, with their mastering data. A Dolby Vision file is encoded as its
-  HDR10 (or HLG) base layer, and its dynamic metadata is dropped; `xdis2 plan` says so. Profile 5 is refused.
+- **HDR10+, and some Dolby Vision.** HDR10+ files become HDR10. The enhancement layer of Dolby Vision profile 7 is
+  dropped, and its metadata is kept. `xdis2 plan` says so. Profile 5 is refused.
 - **Burned-in subtitles.**
 - **Making a picture larger.** `height` only makes it smaller.
 - **Any codec but AV1, or any encoder on a graphics card.**
@@ -233,7 +233,7 @@ where each thing is in the code.
 ## Status
 
 **In development, December 2026.** xdis2 is the rebuild of the video part of [xdis](../xdis/README.md), and will
-take over its name. Until then the program is called `xdis2`, and xdis still does comics, file commands, Dolby Vision and
+take over its name. Until then the program is called `xdis2`, and xdis still does comics, file commands, HDR10+ and
 quality ladders.
 
 It already does real work. In its first 42 hours on three machines it published 194 files: 5,491 pieces, 12.9 million

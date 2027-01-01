@@ -674,14 +674,21 @@ fn joined_input(c: &mut Command, ctx: &Ctx, concat: &Path) {
     };
 }
 
+/// Where the mux takes the picture from.
+#[derive(Clone, Copy, Debug)]
+pub enum Picture<'a> {
+    /// The list of the chunks. A job that reuses a published file has that instead.
+    Chunks(&'a Path),
+    /// The joined picture with its Dolby Vision.
+    Joined(&'a Path),
+}
+
 /// Joins the chunks, the audio, the subtitles, the chapters and the metadata into one file.
 /// `subs` holds the text of each track that is not copied, by track, and `attached` says how many
-/// attachments the source has. A job that reuses a published file has that in place of `concat`.
-/// `video` is the joined picture with its Dolby Vision, in place of either.
+/// attachments the source has.
 pub fn mux(
     ctx: &Ctx,
-    concat: &Path,
-    video: Option<&Path>,
+    picture: Picture,
     audio: Option<&Path>,
     subs: &BTreeMap<u32, &Path>,
     svt: Option<&str>,
@@ -701,11 +708,11 @@ pub fn mux(
         "-progress",
         "pipe:1",
     ]);
-    match video {
-        Some(video) => {
+    match picture {
+        Picture::Joined(video) => {
             c.arg("-i").arg(video);
         }
-        None => joined_input(&mut c, ctx, concat),
+        Picture::Chunks(concat) => joined_input(&mut c, ctx, concat),
     }
     c.arg("-i").arg(ctx.source);
     let mut next = 2;
@@ -725,7 +732,7 @@ pub fn mux(
     let reused_audio =
         ctx.spec.reuse.as_ref().is_some_and(|reuse| reuse.audio) && has_opus(ctx.spec);
     let mut reused_input = 0;
-    if let (Some(_), true, Some(reuse)) = (video, reused_audio, &ctx.spec.reuse) {
+    if let (Picture::Joined(_), true, Some(reuse)) = (picture, reused_audio, &ctx.spec.reuse) {
         // The joined picture has no sound beside it.
         c.arg("-i").arg(&reuse.file);
         reused_input = next;
@@ -1029,8 +1036,7 @@ mod tests {
         );
         let m = argv(&mux(
             &ctx,
-            Path::new("/c.ffconcat"),
-            None,
+            Picture::Chunks(Path::new("/c.ffconcat")),
             Some(Path::new("/a.mka")),
             &BTreeMap::from([(0u32, Path::new("/0.srt"))]),
             Some("v3.1.2"),
@@ -1096,8 +1102,7 @@ mod tests {
         );
         let m = argv(&mux(
             &ctx,
-            Path::new("/c.ffconcat"),
-            None,
+            Picture::Chunks(Path::new("/c.ffconcat")),
             None,
             &BTreeMap::new(),
             None,
@@ -1187,8 +1192,7 @@ mod tests {
         let subs = BTreeMap::from([(0u32, srt.as_path())]);
         let m = argv(&mux(
             &ctx,
-            Path::new("/c.ffconcat"),
-            None,
+            Picture::Chunks(Path::new("/c.ffconcat")),
             Some(Path::new("/a.mka")),
             &subs,
             None,
@@ -1235,8 +1239,7 @@ mod tests {
         let concat = Path::new("/unused");
         let m = argv(&mux(
             &ctx,
-            concat,
-            None,
+            Picture::Chunks(concat),
             None,
             &subs,
             None,
@@ -1252,10 +1255,9 @@ mod tests {
         assert!(m.contains("-metadata:s:t:2 mimetype=application/x-truetype-font -metadata:s:t:2 filename=Roboto-Medium.ttf"), "{m}");
         assert!(!m.contains("/unused") && m.ends_with("/m.mkv"), "{m}");
         // With Dolby Vision the picture comes from a file of its own, and the sound does not.
-        let picture = Some(Path::new("/dovi.mkv"));
+        let picture = Picture::Joined(Path::new("/dovi.mkv"));
         let m = argv(&mux(
             &ctx,
-            concat,
             picture,
             None,
             &subs,
