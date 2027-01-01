@@ -248,6 +248,26 @@ fn check_decode_grid(
     Ok(())
 }
 
+/// The number of the first frame that is not at its time, from sorted timestamps. `tick` and
+/// `frame` are the time base and the time of a frame in the same units.
+///
+/// Matroska rounds timestamps to its time base. Two rounded ones can be one tick farther apart than
+/// their mathematical interval, so both the interval and the cumulative timing are checked.
+fn off_cadence(pts: &[i64], tick: i128, frame: i128) -> Option<usize> {
+    let first = *pts.first()?;
+    let timing = |pts: i64, after: i64| (i128::from(pts) - i128::from(after)) * tick;
+    // Some muxers round twice. Two ticks are still far less than a frame when a frame has 16 or more.
+    let slack = (if frame >= tick * 16 { tick * 2 } else { tick }) as u128;
+    pts.windows(2)
+        .enumerate()
+        .find(|(i, pair)| {
+            pair[1] == pair[0]
+                || timing(pair[1], pair[0]).abs_diff(frame) > slack
+                || timing(pair[1], first).abs_diff((*i as i128 + 1) * frame) > slack
+        })
+        .map(|(i, _)| i + 2)
+}
+
 /// Counts the video packets and checks their presentation cadence. Video packets arrive in decode
 /// order, so B-frame reordering must be removed before comparing frame times.
 fn check_cadence(tools: &ResolvedTools, path: &Path, video: &Stream) -> Result<Timing, ToolError> {
@@ -335,24 +355,15 @@ fn check_cadence(tools: &ResolvedTools, path: &Path, video: &Stream) -> Result<T
         });
     }
     pts.sort_unstable();
-    let Some(&first) = pts.first() else {
+    if pts.is_empty() {
         return Ok(Timing::default());
-    };
+    }
     let tick = i128::from(time_base.num) * i128::from(rate.num);
     let frame = i128::from(time_base.den) * i128::from(rate.den);
-    // Matroska rounds PTS to its time base. Two rounded timestamps can be one tick farther apart
-    // than their mathematical interval. Check both the interval and cumulative timing.
-    let timing = |pts: i64, after: i64| (i128::from(pts) - i128::from(after)) * tick;
-    for (i, pair) in pts.windows(2).enumerate() {
-        if pair[1] == pair[0]
-            || timing(pair[1], pair[0]).abs_diff(frame) > tick as u128
-            || timing(pair[1], first).abs_diff((i as i128 + 1) * frame) > tick as u128
-        {
-            return Err(error(format!(
-                "variable frame rate: video timing differs from {rate} at frame {}",
-                i + 2
-            )));
-        }
+    if let Some(at) = off_cadence(&pts, tick, frame) {
+        return Err(error(format!(
+            "variable frame rate: video timing differs from {rate} at frame {at}"
+        )));
     }
     Ok(Timing {
         frames: pts.len() as u64,
@@ -415,6 +426,29 @@ pub fn probe_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_time_may_be_rounded_twice() {
+        // Milliseconds at 24000/1001: the units are 1/24000 ms, a tick is 24000 and a frame 1001000.
+        let (tick, frame) = (24_000, 1_001_000);
+        let exact: Vec<i64> = (0..200).map(|i| (i * 1001 + 12) / 24).collect();
+        assert_eq!(off_cadence(&exact, tick, frame), None);
+        for (by, found) in [(1, None), (-1, None), (3, Some(51)), (-3, Some(51))] {
+            let mut pts = exact.clone();
+            pts[50] += by;
+            assert_eq!(off_cadence(&pts, tick, frame), found, "{by}");
+        }
+        // One frame that is twice as long, and a drift.
+        let late: Vec<i64> = (0..200)
+            .map(|i| exact[i] + if i > 99 { 42 } else { 0 })
+            .collect();
+        assert_eq!(off_cadence(&late, tick, frame), Some(101));
+        let slow: Vec<i64> = (0..200).map(|i| i * 42).collect();
+        assert!(off_cadence(&slow, tick, frame).is_some());
+        // Frames of few ticks get no more than one.
+        assert_eq!(off_cadence(&[0, 10, 22, 30], 1, 10), Some(3));
+        assert_eq!(off_cadence(&[0, 10, 21, 30], 1, 10), None);
+    }
 
     #[test]
     fn a_copy_may_have_a_rounded_time() {
