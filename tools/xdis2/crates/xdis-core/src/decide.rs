@@ -7,8 +7,8 @@ use crate::naming::channels_label;
 use crate::probe::{Probe, SideData, Stream};
 use crate::rate::Rate;
 use crate::settings::{
-    DolbyVision,
-    AudioMode, Deinterlace, Schedule, Settings, SubtitleMode, SubtitleStyle, TrackNames,
+    AudioMode, Deinterlace, DolbyVision, Schedule, Settings, SubtitleMode, SubtitleStyle,
+    TrackNames,
 };
 
 /// Subtitle codecs that are already text: copied, never OCRed.
@@ -248,7 +248,13 @@ impl Dovi {
         wanted
             .iter()
             .any(|(field, want)| record.int(field) != Some(*want))
-            .then(|| format!("Dolby Vision {:?}, not profile {}", record.fields, self.made()))
+            .then(|| {
+                format!(
+                    "Dolby Vision {:?}, not profile {}",
+                    record.fields,
+                    self.made()
+                )
+            })
     }
 }
 
@@ -1055,7 +1061,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn hdr10_keeps_its_metadata_and_says_what_dolby_vision_loses() {
+    fn hdr10_and_dolby_vision_keep_their_metadata() {
         let mut s = Settings::default();
         s.subtitles.mode = SubtitleMode::None;
         let d = decide(&dolby_vision(PROFILE_7), 1000, &s).unwrap();
@@ -1066,10 +1072,12 @@ pub(crate) mod tests {
             "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"
         );
         assert_eq!(hdr.content_light().unwrap(), "756,97");
+        let dovi = d.dovi.unwrap();
         assert_eq!(
-            d.dropped,
-            ["Dolby Vision profile 7.6 RPU and enhancement layer"]
+            (dovi.profile, dovi.compat, dovi.made()),
+            (7, 6, "10.1".into())
         );
+        assert_eq!(d.dropped, ["Dolby Vision profile 7.6 enhancement layer"]);
         assert_eq!(
             d.color_args,
             [
@@ -1103,6 +1111,55 @@ pub(crate) mod tests {
             decide(&dolby_vision(PROFILE_7), 1000, &eight),
             Err(Refusal::HdrDepth(..))
         ));
+    }
+
+    #[test]
+    fn dolby_vision_is_kept_where_it_can_be() {
+        let of = |profile: u8, compat: u8, change: &dyn Fn(&mut Probe, &mut Settings)| {
+            let config = PROFILE_7
+                .replace("_profile\":7", &format!("_profile\":{profile}"))
+                .replace("_id\":6", &format!("_id\":{compat}"))
+                .replace("el_present_flag\":1", "el_present_flag\":0");
+            let mut probe = dolby_vision(&config);
+            let mut settings = Settings::default();
+            change(&mut probe, &mut settings);
+            let d = decide(&probe, 1000, &settings).unwrap();
+            (d.dovi.map(|dovi| dovi.made()), d.dropped)
+        };
+        let hlg = |p: &mut Probe| p.streams[0].color_transfer = Some("arib-std-b67".into());
+        assert_eq!(of(8, 1, &|_, _| {}), (Some("10.1".into()), vec![]));
+        assert_eq!(of(8, 4, &|p, _| hlg(p)), (Some("10.4".into()), vec![]));
+        let lost = |name: &str| (None, vec![format!("Dolby Vision profile {name} RPU")]);
+        let drop = |_: &mut Probe, s: &mut Settings| s.video.dolby_vision = DolbyVision::Drop;
+        assert_eq!(of(8, 1, &drop), lost("8.1"));
+        // A base layer that is not what the record says, an SDR one, and another codec.
+        assert_eq!(of(8, 1, &|p, _| hlg(p)), lost("8.1"));
+        assert_eq!(of(8, 2, &|_, _| {}), lost("8.2"));
+        let av1 = |p: &mut Probe, _: &mut Settings| p.streams[0].codec_name = Some("av1".into());
+        assert_eq!(of(10, 1, &av1), lost("10.1"));
+        // QTGMC makes two frames of one.
+        let fields = |p: &mut Probe, _: &mut Settings| p.streams[0].field_order = Some("tt".into());
+        assert_eq!(of(8, 1, &fields), lost("8.1"));
+    }
+
+    #[test]
+    fn a_result_needs_its_dolby_vision_record() {
+        let dovi = Dovi {
+            profile: 7,
+            compat: 6,
+        };
+        let record = |text: &str| -> SideData { serde_json::from_str(text).unwrap() };
+        let good = PROFILE_7
+            .replace("_profile\":7", "_profile\":10")
+            .replace("_id\":6", "_id\":1")
+            .replace("el_present_flag\":1", "el_present_flag\":0");
+        assert_eq!(dovi.check(Some(&record(&good))), None);
+        assert!(
+            dovi.check(Some(&record(PROFILE_7)))
+                .unwrap()
+                .contains("not profile 10.1")
+        );
+        assert!(dovi.check(None).is_some());
     }
 
     #[test]

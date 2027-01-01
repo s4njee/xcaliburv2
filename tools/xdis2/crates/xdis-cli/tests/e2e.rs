@@ -5660,7 +5660,7 @@ fn doctor_checks_the_remote_agent_and_the_returned_encode() {
 
 /// An HDR10 source whose mastering display and light levels are in its pictures only, with a
 /// Dolby Vision 8.1 layer: every chunk and the published file carry the HDR10 metadata, and the
-/// plan says the RPU is dropped.
+/// plan says what happens to the RPU, which these settings leave out.
 #[test]
 fn an_hdr10_source_publishes_with_its_metadata() {
     let f = Fixture::new();
@@ -5690,7 +5690,7 @@ fn an_hdr10_source_publishes_with_its_metadata() {
             .unwrap()
             .replace(
                 "video = { chunk_seconds = 5 }",
-                "video = { chunk_seconds = 5, settings_tag = true }",
+                "video = { chunk_seconds = 5, settings_tag = true, dolby_vision = \"drop\" }",
             ),
     )
     .unwrap();
@@ -5732,6 +5732,89 @@ fn an_hdr10_source_publishes_with_its_metadata() {
         serde_json::from_str(v["tags"]["XDIS_ENCODE_SETTINGS"].as_str().unwrap()).unwrap();
     assert_eq!(tag["hdr"], "HDR10");
     assert_eq!(tag["hdr_dropped"], json!(["Dolby Vision profile 8.1 RPU"]));
+}
+
+/// The plan keeps Dolby Vision unless it is told otherwise.
+#[test]
+fn a_plan_says_what_dolby_vision_becomes() {
+    let f = Fixture::new();
+    let path = f.root().join("library").join(EPISODE);
+    let mut media: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let video = &mut media["streams"][0];
+    video["codec_name"] = json!("hevc");
+    video["field_order"] = json!("progressive");
+    video["pix_fmt"] = json!("yuv420p10le");
+    video["color_transfer"] = json!("smpte2084");
+    video["side_data_list"] = json!([{"side_data_type": "DOVI configuration record", "dv_profile": 7,
+        "rpu_present_flag": 1, "el_present_flag": 1, "bl_present_flag": 1, "dv_bl_signal_compatibility_id": 6}]);
+    std::fs::write(&path, media.to_string()).unwrap();
+    let (src, out) = (f.root().join("library"), f.root().join("out"));
+    let (src, out) = (src.to_str().unwrap(), out.to_str().unwrap());
+    let o = f.run(&["plan", src, "-o", out, "-p", "test"], &[]);
+    let plan = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        plan.contains(
+            "HDR10, Dolby Vision 7.6 to 10.1, drops Dolby Vision profile 7.6 enhancement layer"
+        ),
+        "{plan}"
+    );
+}
+
+/// The real tools on a real clip: set `XDIS2_TEST_RUNTIME` to a runtime bundle and
+/// `XDIS2_TEST_DOLBY_VISION` to a few seconds of HEVC with Dolby Vision 7.6, 8.1 or 8.4. FFmpeg
+/// finds the metadata on every frame of the published file, whose picture is half as high.
+#[test]
+fn a_real_clip_keeps_its_dolby_vision() {
+    let set = |name| std::env::var_os(name).map(PathBuf::from);
+    let (Some(runtime), Some(clip)) = (set("XDIS2_TEST_RUNTIME"), set("XDIS2_TEST_DOLBY_VISION"))
+    else {
+        eprintln!("skipped: XDIS2_TEST_RUNTIME or XDIS2_TEST_DOLBY_VISION is not set");
+        return;
+    };
+    let f = Fixture::new();
+    std::fs::write(
+        f.root().join("xdis2.toml"),
+        format!(
+            "[tools]\nruntime = {:?}\n\n[profile.test]\naudio = {{ mode = \"none\" }}\n\
+             video = {{ chunk_seconds = 5, preset = 12, height = 720, settings_tag = true }}\n",
+            runtime.display().to_string()
+        ),
+    )
+    .unwrap();
+    std::fs::copy(&clip, f.root().join("library").join(EPISODE)).unwrap();
+    f.add();
+    let frames = f.show()["spec"]["decision"]["frames"].as_u64().unwrap();
+    assert!(f.job_run(&[]).status.success());
+    let o = Command::new(runtime.join("bin/ffprobe"))
+        .args(["-v", "error", "-select_streams", "v:0", "-of", "json"])
+        .args(["-show_frames", "-show_streams"])
+        .args([
+            "-show_entries",
+            "frame=pts:frame_side_data=side_data_type:stream=height:stream_side_data",
+        ])
+        .arg(f.output())
+        .output()
+        .unwrap();
+    let out: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let has = |frame: &&Value| {
+        let side = frame["side_data_list"].as_array();
+        side.is_some_and(|s| {
+            s.iter()
+                .any(|d| d["side_data_type"] == "Dolby Vision Metadata")
+        })
+    };
+    let shown = out["frames"].as_array().unwrap();
+    assert_eq!(shown.len() as u64, frames);
+    assert_eq!(shown.iter().filter(has).count() as u64, frames);
+    let side = out["streams"][0]["side_data_list"].as_array().unwrap();
+    let record = side
+        .iter()
+        .find(|d| d["side_data_type"] == "DOVI configuration record");
+    let record = record.expect("a Dolby Vision configuration");
+    assert_eq!(
+        (&record["dv_profile"], &record["el_present_flag"]),
+        (&json!(10), &json!(0))
+    );
 }
 
 /// The same with the real tools: set `XDIS2_TEST_RUNTIME` to a runtime bundle (FFmpeg with

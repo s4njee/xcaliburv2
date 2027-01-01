@@ -1201,6 +1201,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bitvec_helpers"
+version = "4.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52e5938870db620c26a8f329f5735aa3450cedd30f4a4bb98475b1b076d8edae"
+dependencies = [
+ "bitstream-io",
+]
+
+[[package]]
 name = "blackbird"
 version = "0.1.0"
 dependencies = [
@@ -2862,6 +2871,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
+]
+
+[[package]]
+name = "dolby_vision"
+version = "3.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a69c9dc08a829eb0292d12259a9ab679c4ccdccbf6f02798e3cf35fbed75192f"
+dependencies = [
+ "anyhow",
+ "bitvec",
+ "bitvec_helpers",
+ "crc",
+ "tinyvec",
 ]
 
 [[package]]
@@ -15593,6 +15615,7 @@ dependencies = [
 name = "xdis-pipeline"
 version = "0.1.0"
 dependencies = [
+ "dolby_vision",
  "serde",
  "serde_json",
  "sha2 0.10.9",

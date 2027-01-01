@@ -423,7 +423,11 @@ fn track(entry: &[u8], config: &[u8; 24]) -> io::Result<Vec<u8>> {
         }
     }
     let mut mapping = Vec::new();
-    put(&mut mapping, BLOCK_ADD_ID_NAME, b"Dolby Vision configuration");
+    put(
+        &mut mapping,
+        BLOCK_ADD_ID_NAME,
+        b"Dolby Vision configuration",
+    );
     // `dvcC` up to profile 7, `dvvC` from 8 to 10.
     put(&mut mapping, BLOCK_ADD_ID_TYPE, b"dvvC");
     put(&mut mapping, BLOCK_ADD_ID_EXTRA, config);
@@ -486,4 +490,270 @@ pub fn inject(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use dolby_vision::rpu::extension_metadata::blocks::ExtMetadataBlockLevel5;
+    use dolby_vision::rpu::generate::GenerateConfig;
+
+    use super::*;
+
+    fn spec(profile: u8, frames: u64, crop: bool, height: Option<u16>) -> Spec {
+        let mut value = serde_json::json!({
+            "title": "", "source": "/s", "source_id": {"dev": 0, "ino": 0, "size": 0, "mtime_ns": 0},
+            "output": "/o", "settings": {"video": {"height": height}}, "ffmpeg_version": "",
+            "decision": {"video_index": 0, "field_order": "progressive", "qtgmc": false,
+                "rate": "24000/1001", "frames": frames, "pix_fmt": "yuv420p10le",
+                "width": 3840, "height": 2160, "color_args": [], "audio": [], "subtitles": [],
+                "chunks": [], "dovi": {"profile": profile, "compat": 1}}
+        });
+        if crop {
+            value["decision"]["crop"] =
+                serde_json::json!({"width": 3840, "height": 1600, "left": 0, "top": 280});
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// An RPU of profile 8.1 with black bars, which also say which frame it is.
+    fn rpu(left: u16) -> DoviRpu {
+        DoviRpu::profile81_config(&GenerateConfig {
+            level5: ExtMetadataBlockLevel5::from_offsets(left, 0, 280, 284),
+            ..GenerateConfig::default()
+        })
+        .unwrap()
+    }
+
+    /// As FFmpeg lists HEVC packets: in the order they are decoded.
+    fn source(frames: &[(i64, Vec<u8>)]) -> (String, Vec<u8>) {
+        let mut list = String::from("#tb 0: 1/1000\n");
+        let mut data = Vec::new();
+        for (pts, nal) in frames {
+            let size = nal.len() + 4;
+            list.push_str(&format!(
+                "0, 0, {pts:10}, 42, {size:8}, 0x0e442321, F=0x0\n"
+            ));
+            data.extend([0, 0, 0, 1]);
+            data.extend(nal);
+        }
+        (list, data)
+    }
+
+    fn nal(left: u16) -> Vec<u8> {
+        rpu(left).write_hevc_unspec62_nalu().unwrap()
+    }
+
+    fn bars(payload: &[u8]) -> [u16; 4] {
+        let rpu = DoviRpu::parse_itu_t35_dovi_metadata_obu(payload).unwrap();
+        match rpu.vdr_dm_data.unwrap().get_block(5) {
+            Some(ExtMetadataBlock::Level5(b)) => [
+                b.active_area_left_offset,
+                b.active_area_right_offset,
+                b.active_area_top_offset,
+                b.active_area_bottom_offset,
+            ],
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn rpus_follow_the_order_of_the_pictures() {
+        // Decoded as I P B B.
+        let (list, data) = source(&[(0, nal(0)), (125, nal(3)), (42, nal(1)), (83, nal(2))]);
+        let made = payloads(&spec(8, 4, false, None), &list, &data).unwrap();
+        let lefts: Vec<u16> = made.iter().map(|p| bars(p)[0]).collect();
+        assert_eq!(lefts, [0, 1, 2, 3]);
+        // Nothing but the wrapping is new.
+        let parsed = DoviRpu::parse_itu_t35_dovi_metadata_obu(&made[2]).unwrap();
+        assert_eq!(parsed.write_rpu().unwrap(), rpu(2).write_rpu().unwrap());
+
+        let refused =
+            |spec: &Spec, list: &str, data: &[u8]| payloads(spec, list, data).unwrap_err();
+        assert!(refused(&spec(8, 5, false, None), &list, &data).contains("4 frames, not 5"));
+        assert!(refused(&spec(7, 4, false, None), &list, &data).contains("profile 8, not 7"));
+        assert!(refused(&spec(8, 4, false, None), &list, &data[..90]).contains("cut short"));
+        let twice = list.replace("       125,", "        42,");
+        assert!(refused(&spec(8, 4, false, None), &twice, &data).contains("two pictures"));
+        // FFmpeg's "no time".
+        let lost = list.replace("       125,", "-9223372036854775808,");
+        assert!(refused(&spec(8, 4, false, None), &lost, &data).contains("without a time"));
+        let mut broken = data.clone();
+        broken[40] ^= 1;
+        assert!(refused(&spec(8, 4, false, None), &list, &broken).contains("frame 0"));
+    }
+
+    #[test]
+    fn profile_7_loses_its_enhancement_layer() {
+        let mut source_rpu = rpu(0);
+        source_rpu.convert_with_mode(ConversionMode::ToMel).unwrap();
+        assert_eq!(source_rpu.dovi_profile, 7);
+        let (list, data) = source(&[(0, source_rpu.write_hevc_unspec62_nalu().unwrap())]);
+        let made = payloads(&spec(7, 1, false, None), &list, &data).unwrap();
+        let parsed = DoviRpu::parse_itu_t35_dovi_metadata_obu(&made[0]).unwrap();
+        assert_eq!((parsed.dovi_profile, parsed.el_type), (8, None));
+        assert!(parsed.header.disable_residual_flag);
+    }
+
+    #[test]
+    fn black_bars_move_with_the_picture() {
+        let (list, data) = source(&[(0, nal(8))]);
+        let of =
+            |crop, height| bars(&payloads(&spec(8, 1, crop, height), &list, &data).unwrap()[0]);
+        assert_eq!(of(false, None), [8, 0, 280, 284]);
+        // 280 rows are gone at both sides.
+        assert_eq!(of(true, None), [8, 0, 0, 4]);
+        assert_eq!(of(false, Some(1080)), [4, 0, 140, 142]);
+        assert_eq!(of(true, Some(1080)), [4, 0, 0, 2]);
+    }
+
+    /// A temporal unit: a sequence header, the HDR10 light levels, then a frame.
+    fn unit(byte: u8) -> Vec<u8> {
+        vec![
+            0x0A, 2, 7, 7, 0x2A, 6, 1, 3, 0xE8, 0, 97, 0x80, 0x32, 2, byte, 9,
+        ]
+    }
+
+    fn cluster(blocks: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = Vec::new();
+        put(&mut body, 0xE7, &[0]);
+        for (i, packet) in blocks.iter().enumerate() {
+            let block = [&[0x81, 0, i as u8, 0x80][..], packet].concat();
+            if i == 1 {
+                let mut group = Vec::new();
+                put(&mut group, BLOCK, &block);
+                put(&mut group, 0x9B, &[42]);
+                put(&mut body, BLOCK_GROUP, &group);
+            } else {
+                put(&mut body, SIMPLE_BLOCK, &block);
+            }
+        }
+        body
+    }
+
+    fn file(blocks: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        put(&mut out, 0x1A45_DFA3, b"header");
+        out.extend(SEGMENT.to_be_bytes());
+        out.extend([0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        put(&mut out, SEEK_HEAD, b"places");
+        let (mut entry, mut tracks) = (Vec::new(), Vec::new());
+        put(&mut entry, 0xD7, &[1]);
+        // An older configuration, as a published file has.
+        put(&mut entry, BLOCK_ADDITION_MAPPING, b"");
+        put(&mut tracks, TRACK_ENTRY, &entry);
+        put(&mut out, TRACKS, &tracks);
+        put(&mut out, CLUSTER, &cluster(blocks));
+        put(&mut out, CUES, b"places");
+        out
+    }
+
+    #[test]
+    fn every_picture_gets_its_metadata_and_only_that_changes() {
+        let (list, data) = source(&[(0, nal(0)), (83, nal(2)), (42, nal(1))]);
+        let spec = spec(8, 3, false, None);
+        let wanted = payloads(&spec, &list, &data).unwrap();
+        let units = [unit(1), unit(2), unit(3)];
+        let mut made = Vec::new();
+        inject(&spec, &wanted, file(&units).as_slice(), &mut made).unwrap();
+
+        let with: Vec<Vec<u8>> = units
+            .iter()
+            .zip(&wanted)
+            .map(|(unit, payload)| with_payload(unit, payload).unwrap())
+            .collect();
+        // Before the frame, after the sequence header and the light levels.
+        assert_eq!(with[0][..12], units[0][..12]);
+        assert!(with[0].ends_with(&units[0][12..]));
+        let mut expected = file(&with);
+        let places = |id| {
+            let mut element = Vec::new();
+            put(&mut element, id, b"places");
+            element
+        };
+        for gone in [places(SEEK_HEAD), places(CUES)] {
+            let at = expected
+                .windows(gone.len())
+                .position(|w| w == gone)
+                .unwrap();
+            expected.drain(at..at + gone.len());
+        }
+        let (mut entry, mut old, mut new) = (Vec::new(), Vec::new(), Vec::new());
+        put(&mut entry, 0xD7, &[1]);
+        let entry_made = track(&entry, &config(10, 1, (3840, 2160), spec.decision.rate)).unwrap();
+        put(&mut entry, BLOCK_ADDITION_MAPPING, b"");
+        put(&mut old, TRACK_ENTRY, &entry);
+        put(&mut new, TRACK_ENTRY, &entry_made);
+        let (mut old_tracks, mut new_tracks) = (Vec::new(), Vec::new());
+        put(&mut old_tracks, TRACKS, &old);
+        put(&mut new_tracks, TRACKS, &new);
+        let at = expected
+            .windows(old_tracks.len())
+            .position(|w| w == old_tracks)
+            .unwrap();
+        expected.splice(at..at + old_tracks.len(), new_tracks);
+        assert_eq!(made, expected);
+
+        // The file that has it gets the same again, not twice.
+        let mut again = Vec::new();
+        inject(&spec, &wanted, made.as_slice(), &mut again).unwrap();
+        assert_eq!(again, made);
+
+        // What FFmpeg reads back: the metadata units only.
+        let read = |units: &[Vec<u8>]| {
+            let (mut list, mut data) = (String::new(), Vec::new());
+            for (i, unit) in units.iter().enumerate() {
+                let metadata: Vec<u8> = obus(unit)
+                    .unwrap()
+                    .iter()
+                    .filter(|o| o.kind == OBU_METADATA)
+                    .flat_map(|o| unit[o.start..o.end].to_vec())
+                    .collect();
+                list.push_str(&format!("0, {i}, {i}, 1, {}, 0x0\n", metadata.len()));
+                data.extend(metadata);
+            }
+            check(&wanted, &list, &data)
+        };
+        read(&with).unwrap();
+        let swapped = [with[1].clone(), with[0].clone(), with[2].clone()];
+        assert!(read(&swapped).unwrap_err().contains("frame 0"));
+        assert!(read(&units).unwrap_err().contains("frame 0"));
+        assert!(read(&with[..2]).unwrap_err().contains("2 frames, not 3"));
+    }
+
+    #[test]
+    fn a_video_of_another_length_is_refused() {
+        let (list, data) = source(&[(0, nal(0)), (42, nal(1))]);
+        let spec = spec(8, 2, false, None);
+        let wanted = payloads(&spec, &list, &data).unwrap();
+        let run = |units: &[Vec<u8>]| {
+            let file = file(units);
+            inject(&spec, &wanted, file.as_slice(), Vec::new())
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(run(&[unit(1)]).contains("1 pictures"));
+        assert!(run(&[unit(1), unit(2), unit(3)]).contains("more pictures"));
+        let whole = file(&[unit(1), unit(2)]);
+        assert!(inject(&spec, &wanted, &whole[..whole.len() - 25], Vec::new()).is_err());
+        assert!(inject(&spec, &wanted, &b"RIFF"[..], Vec::new()).is_err());
+    }
+
+    #[test]
+    fn the_level_is_the_smallest_that_fits() {
+        let film = Rate::new(24000, 1001).unwrap();
+        let fast = Rate::new(60000, 1001).unwrap();
+        for (size, rate, want) in [
+            ((1280, 720), film, 1),
+            ((1920, 1080), film, 3),
+            ((1920, 1080), fast, 5),
+            ((3840, 1600), film, 6),
+            ((3840, 2160), film, 6),
+            ((3840, 2160), fast, 9),
+        ] {
+            assert_eq!(level(size.0, size.1, rate), want, "{size:?}");
+        }
+        // Profile 10, level 6, RPU and base layer, compatible with HDR10.
+        let record = config(10, 1, (3840, 2160), film);
+        assert_eq!(record[..6], [1, 0, 0x14, 0x35, 0x10, 0]);
+    }
 }

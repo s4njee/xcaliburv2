@@ -808,8 +808,7 @@ impl Agent {
         cancel: &CancelToken,
     ) -> Result<Vec<Vec<u8>>, TaskError> {
         use std::io::{BufReader, BufWriter};
-        let (list, data) =
-            self.units(to, log, cancel, |data| commands::rpus(ctx, data))?;
+        let (list, data) = self.units(to, log, cancel, |data| commands::rpus(ctx, data))?;
         let payloads =
             xdis_pipeline::dovi::payloads(ctx.spec, &list, &data).map_err(check_failed)?;
         let out = std::fs::File::create(to).map_err(process::io_failed)?;

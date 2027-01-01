@@ -1030,6 +1030,7 @@ mod tests {
         let m = argv(&mux(
             &ctx,
             Path::new("/c.ffconcat"),
+            None,
             Some(Path::new("/a.mka")),
             &BTreeMap::from([(0u32, Path::new("/0.srt"))]),
             Some("v3.1.2"),
@@ -1096,6 +1097,7 @@ mod tests {
         let m = argv(&mux(
             &ctx,
             Path::new("/c.ffconcat"),
+            None,
             None,
             &BTreeMap::new(),
             None,
@@ -1186,6 +1188,7 @@ mod tests {
         let m = argv(&mux(
             &ctx,
             Path::new("/c.ffconcat"),
+            None,
             Some(Path::new("/a.mka")),
             &subs,
             None,
@@ -1234,6 +1237,7 @@ mod tests {
             &ctx,
             concat,
             None,
+            None,
             &subs,
             None,
             2,
@@ -1247,6 +1251,20 @@ mod tests {
         );
         assert!(m.contains("-metadata:s:t:2 mimetype=application/x-truetype-font -metadata:s:t:2 filename=Roboto-Medium.ttf"), "{m}");
         assert!(!m.contains("/unused") && m.ends_with("/m.mkv"), "{m}");
+        // With Dolby Vision the picture comes from a file of its own, and the sound does not.
+        let picture = Some(Path::new("/dovi.mkv"));
+        let m = argv(&mux(
+            &ctx,
+            concat,
+            picture,
+            None,
+            &subs,
+            None,
+            2,
+            Path::new("/m.mkv"),
+        ));
+        let m = m.join(" ");
+        assert!(m.contains("-i /dovi.mkv -i /lib/E05.mkv -i /0.srt -i /1.ass -i /out/old.mkv -map 0:v:0 -map 4:a:0 -map 2:s:0"), "{m}");
     }
 
     #[test]
@@ -1255,5 +1273,43 @@ mod tests {
             concat_list(&spec()),
             "ffconcat version 1.0\nfile '00000.mkv'\nduration 99.999900000\nfile '00014.mkv'\nduration 99.999900000\n"
         );
+    }
+
+    #[test]
+    fn dolby_vision_takes_its_own_way_around_the_encoder() {
+        let mut spec = spec();
+        let (tools, layout) = (tools(), Layout::new(Path::new("/s")));
+        let key = (spec.video_key("s"), spec.identity("s"));
+        spec.decision.dovi = Some(xdis_core::Dovi {
+            profile: 8,
+            compat: 1,
+        });
+        // The same chunks in another file.
+        assert_eq!(key.0, spec.video_key("s"));
+        assert_ne!(key.1, spec.identity("s"));
+        let ctx = Ctx {
+            spec: &spec,
+            source: &spec.source,
+            tools: &tools,
+            layout: &layout,
+            job: 7,
+            index: None,
+            lp: None,
+        };
+        let read = argv(&rpus(&ctx, Path::new("/u"))).join(" ");
+        let bsf = "-map 0:0 -c copy -bsf:v filter_units=pass_types=62";
+        assert!(
+            read.ends_with(&format!(
+                "-i /lib/E05.mkv {bsf} -f data /u {bsf} -f framecrc -"
+            )),
+            "{read}"
+        );
+        let joined = argv(&joined_video(&ctx, Path::new("/c"))).join(" ");
+        assert!(
+            joined.contains("-f concat -safe 1 -i /c -map 0:v:0 -c copy"),
+            "{joined}"
+        );
+        let hashed = argv(&stream_hashes(&tools, &spec, Path::new("/f"), false)).join(" ");
+        assert!(hashed.contains("filter_units=remove_types=5"), "{hashed}");
     }
 }
