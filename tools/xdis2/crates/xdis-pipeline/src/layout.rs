@@ -136,6 +136,11 @@ impl Layout {
         self.job_dir(job).join("mux").join("assembled.mkv")
     }
 
+    /// The joined picture with its Dolby Vision, until the mux is done.
+    pub fn dovi(&self, job: i64) -> PathBuf {
+        self.job_dir(job).join("mux").join("dovi.mkv")
+    }
+
     pub fn artifact(&self, job: i64, kind: TaskKind, ordinal: u32) -> Option<PathBuf> {
         Some(match kind {
             TaskKind::Encode => self.chunk(job, ordinal),

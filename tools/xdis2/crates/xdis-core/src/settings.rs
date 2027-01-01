@@ -86,6 +86,17 @@ pub enum Denoise {
     Light,
 }
 
+/// What becomes of a source's Dolby Vision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DolbyVision {
+    /// The joined file has it as profile 10, if the source's can be kept.
+    #[default]
+    Keep,
+    /// Only the HDR10 or HLG picture.
+    Drop,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PixelFormat {
@@ -111,6 +122,8 @@ pub struct Video {
     pub crop: BlackBars,
     #[serde(skip_serializing_if = "is_default")]
     pub denoise: Denoise,
+    #[serde(skip_serializing_if = "is_default")]
+    pub dolby_vision: DolbyVision,
     /// A higher picture is made this high. A crop comes on top: a 4K film without its bars is as
     /// wide as other 1080p films.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,6 +154,7 @@ impl Default for Video {
             deinterlace: Deinterlace::Auto,
             crop: BlackBars::None,
             denoise: Denoise::None,
+            dolby_vision: DolbyVision::Keep,
             height: None,
             script: None,
             crf: 23,

@@ -715,10 +715,12 @@ impl Coordinator {
     }
 
     fn ensure_tasks(&mut self, job: &JobRow) -> Result<()> {
-        // The published file is here, and an older agent would leave out the look or the crop.
-        let subtitles = &job.spec.decision.subtitles;
-        let styled = subtitles.iter().any(|track| track.look.is_some());
-        let mux = if styled || job.spec.decision.crop.is_some() || job.spec.reuse.is_some() {
+        // The published file is here, and an older agent would leave out the look, the crop or
+        // the Dolby Vision.
+        let decision = &job.spec.decision;
+        let styled = decision.subtitles.iter().any(|track| track.look.is_some());
+        let changed = styled || decision.crop.is_some() || decision.dovi.is_some();
+        let mux = if changed || job.spec.reuse.is_some() {
             self.here
         } else {
             self.default_mux

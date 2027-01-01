@@ -11,6 +11,7 @@ mod system;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 
 use xdis_core::piece;
@@ -733,9 +734,15 @@ impl Agent {
             .then(|| self.svt_version())
             .flatten();
         let attached = source_probe.of("attachment").len();
+        let dovi = self.layout.dovi(job);
+        let payloads = match spec.decision.dovi {
+            Some(_) => Some(self.join_dovi(ctx, &concat, &dovi, log, cancel)?),
+            None => None,
+        };
         let mut cmd = commands::mux(
             ctx,
             &concat,
+            payloads.is_some().then_some(dovi.as_path()),
             audio.as_deref(),
             &subs,
             svt.as_deref(),
@@ -748,6 +755,13 @@ impl Agent {
                 progress(&r.now);
             }
         })?;
+        if let Some(payloads) = &payloads {
+            let _ = std::fs::remove_file(&dovi);
+            let (list, data) = self.units(&dovi, log, cancel, |data| {
+                commands::joined_metadata(&self.tools, &part, data)
+            })?;
+            xdis_pipeline::dovi::check(payloads, &list, &data).map_err(check_failed)?;
+        }
         check(&part)?;
         if let Some(reuse) = &spec.reuse {
             let audio = reuse.audio && !spec.decision.audio.is_empty();
@@ -761,6 +775,55 @@ impl Agent {
         }
         std::fs::rename(&part, &dest).map_err(process::io_failed)?;
         manifest(&dest)
+    }
+
+    /// Runs a command that writes metadata units to a file beside `near` and their list to stdout.
+    fn units(
+        &self,
+        near: &Path,
+        log: &Path,
+        cancel: &CancelToken,
+        command: impl FnOnce(&Path) -> Command,
+    ) -> Result<(String, Vec<u8>), TaskError> {
+        let file = near.with_extension("units");
+        let list = Mutex::new(String::new());
+        let done = process::run(&mut command(&file), log, cancel, |line| {
+            let mut list = list.lock().unwrap();
+            list.push_str(line);
+            list.push('\n');
+        })
+        .and_then(|()| std::fs::read(&file).map_err(process::io_failed));
+        let _ = std::fs::remove_file(&file);
+        Ok((list.into_inner().unwrap(), done?))
+    }
+
+    /// Joins the picture with the source's Dolby Vision into `to`, and returns the metadata of
+    /// every frame.
+    fn join_dovi(
+        &self,
+        ctx: &Ctx,
+        concat: &Path,
+        to: &Path,
+        log: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Vec<u8>>, TaskError> {
+        use std::io::{BufReader, BufWriter};
+        let (list, data) =
+            self.units(to, log, cancel, |data| commands::rpus(ctx, data))?;
+        let payloads =
+            xdis_pipeline::dovi::payloads(ctx.spec, &list, &data).map_err(check_failed)?;
+        let out = std::fs::File::create(to).map_err(process::io_failed)?;
+        let mut command = commands::joined_video(ctx, concat);
+        process::run_read(&mut command, log, cancel, |joined| {
+            let joined = BufReader::with_capacity(1 << 20, joined);
+            xdis_pipeline::dovi::inject(ctx.spec, &payloads, joined, BufWriter::new(out))
+        })?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::Other => check_failed(e.to_string()),
+            _ => process::io_failed(e),
+        })?;
+        note(log, &format!("Dolby Vision for {} frames", payloads.len()));
+        Ok(payloads)
     }
 
     /// Whether the text that was read again is complete: compared with the published file's.

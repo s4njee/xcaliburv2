@@ -17,7 +17,7 @@ pub mod state;
 
 pub use config::{Config, ConfigError, QueuePolicy, Recipe, Tools};
 pub use decide::{
-    AudioAction, AudioLabel, AudioTrack, Chunk, Correction, Crop, Decision, Hdr, Refusal,
+    AudioAction, AudioLabel, AudioTrack, Chunk, Correction, Crop, Decision, Dovi, Hdr, Refusal,
     SubAction, SubLook, SubTrack,
 };
 pub use piece::Fingerprint;

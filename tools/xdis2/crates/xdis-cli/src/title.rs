@@ -235,6 +235,14 @@ pub(crate) fn describe(p: &Planned) -> String {
         parts[0].push(' ');
         parts[0].push_str(hdr.name());
     }
+    if let Some(dovi) = &d.dovi {
+        parts.push(format!(
+            "Dolby Vision {}.{} to {}",
+            dovi.profile,
+            dovi.compat,
+            dovi.made()
+        ));
+    }
     if let Some(crop) = &d.crop {
         parts.push(format!(
             "cropped to {}x{} from {}x{}",

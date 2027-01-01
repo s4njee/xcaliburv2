@@ -7,6 +7,7 @@ use crate::naming::channels_label;
 use crate::probe::{Probe, SideData, Stream};
 use crate::rate::Rate;
 use crate::settings::{
+    DolbyVision,
     AudioMode, Deinterlace, Schedule, Settings, SubtitleMode, SubtitleStyle, TrackNames,
 };
 
@@ -184,8 +185,11 @@ pub struct Decision {
     /// A PQ or HLG source: what the encoder is told and every result is checked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<Hdr>,
-    /// What the source has that the output will not, said by `plan`: Dolby Vision RPUs and
-    /// enhancement layers, HDR10+ dynamic metadata.
+    /// Dolby Vision that goes into the joined file. Chunks never have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dovi: Option<Dovi>,
+    /// What the source has that the output will not, said by `plan`: Dolby Vision enhancement
+    /// layers and RPUs that are not kept, HDR10+ dynamic metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dropped: Vec<String>,
     pub audio: Vec<AudioTrack>,
@@ -207,6 +211,45 @@ pub struct Hdr {
     /// MaxCLL and MaxFALL in cd/m². `None` when the source has none, or says 0, 0: unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<[u16; 2]>,
+}
+
+/// The source's Dolby Vision (G21.6): HEVC with a base layer that other players show too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dovi {
+    /// 7 or 8.
+    pub profile: u8,
+    /// What the base layer is: 1 and 6 HDR10, 4 HLG.
+    pub compat: u8,
+}
+
+impl Dovi {
+    /// The same of the output, which is profile 10 without an enhancement layer.
+    pub fn compat_made(&self) -> u8 {
+        if self.compat == 4 { 4 } else { 1 }
+    }
+
+    /// The output's profile, `10.1` or `10.4`.
+    pub fn made(&self) -> String {
+        format!("10.{}", self.compat_made())
+    }
+
+    /// The configuration record of a result against the plan.
+    pub fn check(&self, record: Option<&SideData>) -> Option<String> {
+        let Some(record) = record else {
+            return Some("no Dolby Vision configuration".into());
+        };
+        let wanted = [
+            ("dv_profile", 10),
+            ("dv_bl_signal_compatibility_id", self.compat_made().into()),
+            ("rpu_present_flag", 1),
+            ("el_present_flag", 0),
+            ("bl_present_flag", 1),
+        ];
+        wanted
+            .iter()
+            .any(|(field, want)| record.int(field) != Some(*want))
+            .then(|| format!("Dolby Vision {:?}, not profile {}", record.fields, self.made()))
+    }
 }
 
 const MASTERING_FIELDS: [&str; 10] = [
@@ -503,7 +546,8 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         None if qtgmc => "yuv420p10le".to_string(),
         None => source_format,
     };
-    let (hdr, dropped) = hdr(probe, video)?;
+    let keep = settings.video.dolby_vision == DolbyVision::Keep && !qtgmc;
+    let (hdr, dovi, dropped) = hdr(probe, video, keep)?;
     if let Some(h) = &hdr
         && pix_fmt != "yuv420p10le"
     {
@@ -669,6 +713,7 @@ pub fn decide(probe: &Probe, packets: u64, settings: &Settings) -> Result<Decisi
         tag_frames: hdr.is_none() && converted(&color_args),
         color_args,
         hdr,
+        dovi,
         dropped,
         audio,
         subtitles,
@@ -690,11 +735,18 @@ pub fn sub_look(stream: &Stream) -> SubLook {
     }
 }
 
-/// The HDR the output keeps, and the dynamic metadata it drops. The frame source (BestSource
-/// through `vspipe`) passes pictures only, so Dolby Vision RPUs and HDR10+ records cannot reach
-/// the encoder: the base layer is encoded, as HDR10, HLG or SDR, and `plan` says what is gone.
-fn hdr(probe: &Probe, video: &Stream) -> Result<(Option<Hdr>, Vec<String>), Refusal> {
+/// The HDR the output keeps, its Dolby Vision, and the dynamic metadata it drops. The frame source
+/// (BestSource through `vspipe`) passes pictures only: the base layer is encoded, as HDR10, HLG or
+/// SDR. Dolby Vision RPUs go around the encoder to the mux, if `keep`; HDR10+ records are lost.
+fn hdr(
+    probe: &Probe,
+    video: &Stream,
+    keep: bool,
+) -> Result<(Option<Hdr>, Option<Dovi>, Vec<String>), Refusal> {
     let mut dropped = Vec::new();
+    let mut dovi = None;
+    let transfer =
+        known(&video.color_transfer).filter(|t| matches!(*t, "smpte2084" | "arib-std-b67"));
     if let Some(dv) = video.side_data(SideData::DOVI_CONFIG) {
         let profile = dv.int("dv_profile").unwrap_or(-1);
         let compat = dv.int("dv_bl_signal_compatibility_id").unwrap_or(0);
@@ -703,12 +755,30 @@ fn hdr(probe: &Probe, video: &Stream) -> Result<(Option<Hdr>, Vec<String>), Refu
         if !matches!(compat, 1 | 2 | 4 | 6) {
             return Err(Refusal::DolbyVision(name));
         }
-        let what = if dv.int("el_present_flag") == Some(1) {
-            "RPU and enhancement layer"
-        } else {
-            "RPU"
+        let base = match compat {
+            1 | 6 => Some("smpte2084"),
+            4 => Some("arib-std-b67"),
+            _ => None,
         };
-        dropped.push(format!("Dolby Vision {name} {what}"));
+        let usable = video.codec_name.as_deref() == Some("hevc")
+            && dv.int("rpu_present_flag") == Some(1)
+            && base.is_some()
+            && transfer == base;
+        dovi = match (profile, compat) {
+            (7, 1 | 6) | (8, 1 | 4) if keep && usable => Some(Dovi {
+                profile: profile as u8,
+                compat: compat as u8,
+            }),
+            _ => None,
+        };
+        let layer = dv.int("el_present_flag") == Some(1);
+        let what = match (dovi.is_some(), layer) {
+            (true, false) => None,
+            (true, true) => Some("enhancement layer"),
+            (false, true) => Some("RPU and enhancement layer"),
+            (false, false) => Some("RPU"),
+        };
+        dropped.extend(what.map(|what| format!("Dolby Vision {name} {what}")));
     } else if probe.frame_side_data(SideData::DOVI_RPU).is_some()
         || probe.frame_side_data(SideData::DOVI).is_some()
     {
@@ -717,10 +787,8 @@ fn hdr(probe: &Probe, video: &Stream) -> Result<(Option<Hdr>, Vec<String>), Refu
     if probe.frame_side_data(SideData::HDR10_PLUS).is_some() {
         dropped.push("HDR10+ dynamic metadata".into());
     }
-    let Some(transfer) =
-        known(&video.color_transfer).filter(|t| matches!(*t, "smpte2084" | "arib-std-b67"))
-    else {
-        return Ok((None, dropped));
+    let Some(transfer) = transfer else {
+        return Ok((None, None, dropped));
     };
     // Matroska's own record first, then the first pictures' SEI.
     let record = |kind| {
@@ -733,7 +801,7 @@ fn hdr(probe: &Probe, video: &Stream) -> Result<(Option<Hdr>, Vec<String>), Refu
         mastering: record(SideData::MASTERING).and_then(Hdr::read_mastering),
         light: record(SideData::LIGHT).and_then(Hdr::read_light),
     };
-    Ok((Some(hdr), dropped))
+    Ok((Some(hdr), dovi, dropped))
 }
 
 #[cfg(test)]

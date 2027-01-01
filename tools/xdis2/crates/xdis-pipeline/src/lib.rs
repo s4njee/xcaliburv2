@@ -11,6 +11,7 @@ pub mod check;
 pub mod commands;
 pub mod crop;
 pub mod cues;
+pub mod dovi;
 pub mod files;
 pub mod layout;
 pub mod piece;

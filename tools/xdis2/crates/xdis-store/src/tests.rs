@@ -33,6 +33,7 @@ pub(crate) fn spec(output: &str) -> Spec {
             color_args: vec![],
             tag_frames: false,
             hdr: None,
+            dovi: None,
             dropped: Vec::new(),
             audio: vec![],
             subtitles: vec![],

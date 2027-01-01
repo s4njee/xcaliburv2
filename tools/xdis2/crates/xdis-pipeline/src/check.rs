@@ -206,6 +206,9 @@ pub fn check_mux(spec: &Spec, out: &Probe, source: &Probe) -> Result<(), String>
                 ));
             }
             check_hdr(spec, v, &mut problems);
+            if let Some(dovi) = &d.dovi {
+                problems.extend(dovi.check(v.side_data(SideData::DOVI_CONFIG)));
+            }
         }
         _ => problems.push(format!("{} video streams", video.len())),
     }

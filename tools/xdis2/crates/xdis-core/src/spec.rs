@@ -132,13 +132,18 @@ impl Spec {
     /// The job's identity: the video key, the sound and subtitle decisions, and the output
     /// folder. The output's file name is left out, so renaming keeps the work (plan.md G1.5).
     pub fn identity(&self, salt: &str) -> String {
-        let parts = serde_json::json!([
+        let mut parts = serde_json::json!([
             "job/1",
             self.video_key(salt),
             self.decision.audio,
             self.decision.subtitles,
             self.output.parent().map(PathBytes),
         ]);
+        if let Some(dovi) = &self.decision.dovi {
+            // Another file of the same encoded video.
+            let list = parts.as_array_mut().expect("built as a list");
+            list.push(serde_json::json!({ "dovi": dovi }));
+        }
         crate::hash_hex(parts.to_string().as_bytes())
     }
 

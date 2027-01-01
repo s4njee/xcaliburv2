@@ -510,6 +510,9 @@ fn settings_tag(spec: &Spec, svt: Option<&str>) -> String {
         if !spec.decision.dropped.is_empty() {
             tag["hdr_dropped"] = spec.decision.dropped.clone().into();
         }
+        if let Some(dovi) = &spec.decision.dovi {
+            tag["dolby_vision"] = format!("profile {}", dovi.made()).into();
+        }
     }
     if has_opus(spec) {
         tag["audio_codec"] = "Opus".into();
@@ -613,19 +616,72 @@ pub fn stream_hashes(tools: &ResolvedTools, spec: &Spec, file: &Path, audio: boo
         c.args(["-map", "0:a"]);
     }
     c.args(["-c", "copy"]);
-    if let Some(bsf) = colour_bsf(&spec.decision.color_args) {
-        c.args(["-bsf:v:0", &bsf]);
+    let mut bsf: Vec<String> = colour_bsf(&spec.decision.color_args).into_iter().collect();
+    if spec.decision.dovi.is_some() {
+        // The published file may have none.
+        bsf.push("filter_units=remove_types=5".into());
+    }
+    if !bsf.is_empty() {
+        c.args(["-bsf:v:0", &bsf.join(",")]);
     }
     c.args(["-f", "streamhash", "-hash", "md5", "-"]);
     c
 }
 
+/// Dolby Vision's NAL units in HEVC, and every metadata OBU in AV1.
+const RPU_UNITS: &str = "filter_units=pass_types=62";
+const METADATA_UNITS: &str = "filter_units=pass_types=5";
+
+/// The metadata units of each picture of `file`, without decoding: their bytes go to `data`, one
+/// after another, and a list of their times and sizes to stdout.
+fn units(tools: &ResolvedTools, file: &Path, track: &str, bsf: &str, data: &Path) -> Command {
+    let mut c = Command::new(&tools.ffmpeg);
+    c.args(["-nostdin", "-hide_banner", "-v", "error", "-xerror", "-y"]);
+    c.arg("-i").arg(file);
+    c.args(["-map", track, "-c", "copy", "-bsf:v", bsf, "-f", "data"]);
+    c.arg(data);
+    c.args(["-map", track, "-c", "copy", "-bsf:v", bsf, "-f", "framecrc"]);
+    c.arg("-");
+    c
+}
+
+/// The source's Dolby Vision RPUs (`dovi::payloads`).
+pub fn rpus(ctx: &Ctx, data: &Path) -> Command {
+    let track = format!("0:{}", ctx.spec.decision.video_index);
+    units(ctx.tools, ctx.source, &track, RPU_UNITS, data)
+}
+
+/// The metadata of a joined file (`dovi::check`).
+pub fn joined_metadata(tools: &ResolvedTools, file: &Path, data: &Path) -> Command {
+    units(tools, file, "0:v:0", METADATA_UNITS, data)
+}
+
+/// The joined video alone, as Matroska on stdout, for `dovi::inject`.
+pub fn joined_video(ctx: &Ctx, concat: &Path) -> Command {
+    let mut c = Command::new(&ctx.tools.ffmpeg);
+    c.args(["-nostdin", "-hide_banner", "-v", "error", "-xerror"]);
+    joined_input(&mut c, ctx, concat);
+    c.args(["-map", "0:v:0", "-c", "copy", "-map_chapters", "-1"]);
+    c.args(["-avoid_negative_ts", "disabled", "-f", "matroska", "-"]);
+    c
+}
+
+/// The chunks, or the published file that a job reuses.
+fn joined_input(c: &mut Command, ctx: &Ctx, concat: &Path) {
+    match &ctx.spec.reuse {
+        Some(reuse) => c.arg("-i").arg(&reuse.file),
+        None => c.args(["-f", "concat", "-safe", "1", "-i"]).arg(concat),
+    };
+}
+
 /// Joins the chunks, the audio, the subtitles, the chapters and the metadata into one file.
 /// `subs` holds the text of each track that is not copied, by track, and `attached` says how many
 /// attachments the source has. A job that reuses a published file has that in place of `concat`.
+/// `video` is the joined picture with its Dolby Vision, in place of either.
 pub fn mux(
     ctx: &Ctx,
     concat: &Path,
+    video: Option<&Path>,
     audio: Option<&Path>,
     subs: &BTreeMap<u32, &Path>,
     svt: Option<&str>,
@@ -645,10 +701,12 @@ pub fn mux(
         "-progress",
         "pipe:1",
     ]);
-    match &ctx.spec.reuse {
-        Some(reuse) => c.arg("-i").arg(&reuse.file),
-        None => c.args(["-f", "concat", "-safe", "1", "-i"]).arg(concat),
-    };
+    match video {
+        Some(video) => {
+            c.arg("-i").arg(video);
+        }
+        None => joined_input(&mut c, ctx, concat),
+    }
     c.arg("-i").arg(ctx.source);
     let mut next = 2;
     let audio_input = audio.map(|a| {
@@ -666,11 +724,17 @@ pub fn mux(
     }
     let reused_audio =
         ctx.spec.reuse.as_ref().is_some_and(|reuse| reuse.audio) && has_opus(ctx.spec);
+    let mut reused_input = 0;
+    if let (Some(_), true, Some(reuse)) = (video, reused_audio, &ctx.spec.reuse) {
+        // The joined picture has no sound beside it.
+        c.arg("-i").arg(&reuse.file);
+        reused_input = next;
+    }
     c.args(["-map", "0:v:0"]);
     for (i, a) in d.audio.iter().enumerate() {
         let from = match audio_input {
             Some(n) => format!("{n}:a:{i}"),
-            None if reused_audio => format!("0:a:{i}"),
+            None if reused_audio => format!("{reused_input}:a:{i}"),
             None => format!("1:a:{}", a.ordinal),
         };
         c.args(["-map", &from]);
@@ -789,6 +853,7 @@ mod tests {
                 color_args: vec!["-color_range".into(), "tv".into()],
                 tag_frames: false,
                 hdr: None,
+                dovi: None,
                 dropped: Vec::new(),
                 audio: vec![AudioTrack {
                     ordinal: 0,
